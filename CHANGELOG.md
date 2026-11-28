@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.67.0 — 2026-11-28
 
 Template builds grow up: their settings live in `homelab.yaml`, they can tag a VLAN and add root keys, and Debian
 and Rocky can now be built straight from the installer ISO onto LVM. Plus cleaner drift reports and token checks.
