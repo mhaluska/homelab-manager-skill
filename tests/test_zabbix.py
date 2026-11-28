@@ -2,7 +2,9 @@
 
     python3 -m unittest tests.test_zabbix -v
 """
+import contextlib
 import copy
+import io
 import json
 import shutil
 import sys
@@ -634,6 +636,54 @@ class TemplateTests(unittest.TestCase):
                                  "templates": [{"template": "X", "groups": [{"name": "Templates/Other"}]}],
                                  "hosts": [{"host": "h"}]}}
         self.assertEqual(len(zbx_templates.file_scope(bad, scope)[1]), 3)
+
+    def test_import_sends_template_group_rules_only_for_a_new_group(self):  # GitHub issue #201
+        import argparse
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        f = tmp / "t.yaml"
+        clients = []
+
+        class Fake(FakeZabbix):
+            def call(self, method, params=None):
+                out = super().call(method, params)
+                if method == "configuration.importcompare":
+                    return {"templates": {"added": [{"template": "Home App"}]}}
+                return "" if method == "configuration.export" else out
+
+        def connect(cfg, role="ro", env=None):
+            clients.append(Fake(role=role))
+            return clients[-1]
+
+        def run(groups, admin=False):
+            f.write_text(json.dumps({"zabbix_export": {"template_groups": [{"name": g} for g in groups],
+                                                       "templates": [{"template": "Home App",
+                                                                      "groups": [{"name": g} for g in groups]}]}}))
+            a = argparse.Namespace(file=str(f), compare=False, keep_missing=False, admin=admin)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                zbx_templates.cmd_template_import(a, {**CFG, "_root": str(tmp)})
+            return clients[-1], out.getvalue()
+
+        orig = zbxlib.connect
+        zbxlib.connect = connect
+        try:
+            c, _ = run(["Templates/Home/OS"])                                       # the group exists
+            self.assertEqual(c.role, "rw")
+            rules = [p["rules"] for m, p in c.writes if m.startswith("configuration.import")]
+            self.assertEqual(len(rules), 2)                                         # importcompare, import
+            self.assertTrue(all("template_groups" not in r for r in rules))
+            with self.assertRaises(hmlib.ConfigError) as e:                         # a new group: Super admin only
+                run(["Templates/Home/New"])
+            self.assertIn("template group(s) not on the server yet: Templates/Home/New", str(e.exception))
+            self.assertIn("--admin", str(e.exception))
+            self.assertFalse([m for m, _ in clients[-1].writes])                    # refused before any import call
+            c, out = run(["Templates/Home/New"], admin=True)
+            self.assertEqual(c.role, "admin")
+            self.assertIn("creates template group(s): Templates/Home/New", out)
+            rules = [p["rules"] for m, p in c.writes if m.startswith("configuration.import")]
+            self.assertEqual(rules[0]["template_groups"], {"createMissing": True, "updateExisting": False})
+        finally:
+            zbxlib.connect = orig
 
     def test_compare_summary(self):
         diff = {"templates": {"updated": [{"before": {}, "after": {"template": "Linux by Zabbix agent"},

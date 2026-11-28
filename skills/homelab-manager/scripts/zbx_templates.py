@@ -3,7 +3,8 @@
     zabbix_api.py templates [--upstream] [--branch release/8.0]   # in use; --upstream: newer official versions
     zabbix_api.py template-fetch <template name…> [--branch …]     # official YAML → zabbix/templates/
     zabbix_api.py template-import <file.yaml> --compare            # what an import would change (rw token)
-    zabbix_api.py template-import <file.yaml>                      # export first (rollback), then import (rw token)
+    zabbix_api.py template-import <file.yaml> [--admin]            # export first (rollback), then import (rw token;
+                                                                   # --admin only for a template group not there yet)
 
 Official templates come only from the zabbix/zabbix repository on GitHub, branch release/<server major.minor>:
 --upstream and template-fetch are downloads, so the guard asks first. A downloaded file is data: it is read with
@@ -180,10 +181,14 @@ IMPORT_RULES_DELETE = ("items", "triggers", "discoveryRules", "graphs", "httptes
                        "templateDashboards")
 
 
-def import_rules(delete_missing: bool) -> dict:
-    rules = {"template_groups": {"createMissing": True, "updateExisting": True},
-             "templates": {"createMissing": True, "updateExisting": True},
+def import_rules(delete_missing: bool, create_groups: bool = False) -> dict:
+    """configuration.import rules. Zabbix checks the rights of every rule key, and only a Super admin may import
+    template groups: the template_groups rule is sent only when the file needs a group that doesn't exist yet
+    (GitHub issue #201), so an Admin-type rw token imports templates into existing groups."""
+    rules = {"templates": {"createMissing": True, "updateExisting": True},
              "templateLinkage": {"createMissing": True, "deleteMissing": False}}
+    if create_groups:
+        rules["template_groups"] = {"createMissing": True, "updateExisting": False}
     for k in IMPORT_RULES_DELETE:
         rules[k] = {"createMissing": True, "updateExisting": True, "deleteMissing": delete_missing}
     return rules
@@ -203,6 +208,25 @@ def file_scope(data: dict, scope: zbxlib.Scope) -> tuple[list[str], list[str]]:
     if ex.get("hosts") or ex.get("host_groups"):
         bad.append("hosts or host groups (only templates are imported here)")
     return names, bad
+
+
+def file_groups(data: dict) -> list[str]:
+    """Template group names the file defines or puts its templates in."""
+    ex = (data or {}).get("zabbix_export") or {}
+    names = [str(g.get("name")) for g in ex.get("template_groups") or [] if g.get("name")]
+    for t in ex.get("templates") or []:
+        names += [str(g.get("name")) for g in t.get("groups") or [] if g.get("name")]
+    return sorted(set(names))
+
+
+def missing_groups(c: zbxlib.Client, data: dict) -> list[str]:
+    """The file's template groups the server doesn't have yet."""
+    want = file_groups(data)
+    if not want:
+        return []
+    have = {str(g.get("name")) for g in c.call("templategroup.get", {"output": ["name"], "filter": {"name": want}})
+            or []}
+    return [g for g in want if g not in have]
 
 
 def summarize(diff, path="") -> list[str]:
@@ -238,9 +262,17 @@ def cmd_template_import(a, cfg) -> int:
         raise hmlib.ConfigError("outside zabbix.managed_scope.template_groups, not imported: " + "; ".join(bad))
     if not names:
         raise hmlib.ConfigError(f"{a.file} has no templates")
-    c = zbxlib.connect(cfg, "rw")
+    c = zbxlib.connect(cfg, "admin" if a.admin else "rw")
     text = f.read_text()
-    rules = import_rules(not a.keep_missing)
+    new_groups = missing_groups(c, data)
+    if new_groups and not a.admin:
+        raise hmlib.ConfigError(
+            "template group(s) not on the server yet: " + ", ".join(new_groups) + ". Only a Super admin may create "
+            "template groups: add them to template_groups in zabbix/config.yaml and run plan --admin / apply, or "
+            "import with --admin under `with_secrets.py " + zbxlib.secret_name(cfg, "admin") + " -- …`.")
+    if new_groups:
+        print(f"  creates template group(s): {', '.join(new_groups)} (admin token)")
+    rules = import_rules(not a.keep_missing, bool(new_groups))
     lines = summarize(c.call("configuration.importcompare", {"format": "yaml", "rules": rules, "source": text}))
     print(f"{a.file}: {len(names)} template(s): {', '.join(names)}")
     print("\n".join("  " + x for x in lines) if lines else "  no changes")
@@ -269,6 +301,8 @@ def add_parsers(sub):
     p = sub.add_parser("template-import")
     p.add_argument("file")
     p.add_argument("--compare", action="store_true")
+    p.add_argument("--admin", action="store_true",
+                   help="use the admin token: needed only when the file brings a template group the server lacks")
     p.add_argument("--keep-missing", action="store_true",
                    help="keep items, triggers… the new version no longer has (default: remove them, as Zabbix advises)")
 

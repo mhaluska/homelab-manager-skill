@@ -125,7 +125,10 @@ hosts due for deletion; stale hosts in own groups. Report findings in chat; fixe
 - `template-import <file> --compare` shows what an import would change (rw token, nothing changes); then, after
   the user's yes, `template-import <file>` saves the current version to `zabbix/export/rollback-*.yaml` and
   imports (items the new version dropped are removed, as Zabbix advises; `--keep-missing` keeps them). Templates
-  or groups outside `template_groups` are refused. To roll back, import the rollback file.
+  or groups outside `template_groups` are refused. An Admin-type rw token imports into existing template groups;
+  a group the server lacks needs a Super admin: add it to `template_groups` in `zabbix/config.yaml` and
+  plan/apply it first, or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
+  rollback file.
 
 ## Agent 2
 
