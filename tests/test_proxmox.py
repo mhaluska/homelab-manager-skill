@@ -103,7 +103,7 @@ class TokenAclTests(unittest.TestCase):
     def test_old_doc_gets_user_acls_once(self):
         text = self.doc.read_text()
         text = re.sub(r"\nOptional — VM IPs.*?\n```\n", "", text, flags=re.S)  # added in 0.11.0
-        text = re.sub(r"\n### Backup jobs \(optional\).*?\n```\n", "", text, flags=re.S)  # added in 0.17.0
+        text = re.sub(r"\n### Storage-level rights.*?\n```\n", "", text, flags=re.S)  # 0.17.0 (Backup jobs)
         text = re.sub(r"\n### PCI passthrough \(optional\).*?\n```\n", "", text, flags=re.S)  # added in 0.61.0
         old = "\n".join(l for l in text.splitlines() if "--users" not in l) + "\n"
         old = old.split("Both tokens use privilege separation")[0].rstrip("\n") + "\n\n## " + old.split("\n## ", 1)[1]
@@ -1164,6 +1164,44 @@ class ProxmoxTlsAndPermissionTests(unittest.TestCase):
             self.assertIs(ce.check_token_expiry(cfg, now=now, connect=refused)[0]["ok"], False)
         with unittest.mock.patch.object(self.hmlib, "read_secret", side_effect=self.hmlib.ConfigError("locked")):
             self.assertIn("not readable", ce.check_token_expiry(cfg, now=now, connect=connect)[0]["detail"])
+
+    def test_token_privileges(self):  # GitHub issue #185
+        ce = self.check_env
+        cfg = {"proxmox": {"endpoint": "https://pve1.example:8006", "image_storage": "local"},
+               "secrets": {"proxmox-ro": {"service": "homelab/proxmox-ro"}, "proxmox-rw": {"service": "homelab/proxmox-rw"}}}
+        values = {"proxmox-ro": "homelab@pve!ro=s3cret-ro", "proxmox-rw": "homelab@pve!rw=s3cret-rw"}
+        state = {"version": "9.1.4", "root": set(ce.provisioner_privs(9)), "storage": {"Datastore.Audit"}}
+        calls = []
+
+        class Fake:
+            def get(self, path, **params):
+                calls.append(path)
+                if path == "/version":
+                    return {"version": state["version"]}
+                acl = path.split("path=", 1)[1]
+                privs = state["root"] if acl == "%2F" else state["storage"]
+                return {acl: {p: 1 for p in privs}}
+
+        def connect(px, token):
+            self.assertEqual(token, "homelab@pve!rw=s3cret-rw")                         # the provisioning token
+            return Fake()
+        rows = lambda: ce.check_token_privileges(cfg, connect=connect)
+        with unittest.mock.patch.object(self.hmlib, "read_secret", side_effect=lambda c, n: values[n]):
+            row = rows()[0]
+            self.assertIn("/access/permissions?path=%2Fstorage%2Flocal", calls)
+            self.assertIsNone(row["ok"])
+            self.assertIn("no Datastore.Allocate on image storage local", row["detail"])
+            self.assertNotIn("lacks", row["detail"])
+            state["storage"] = {"Datastore.Allocate", "Datastore.AllocateSpace", "Datastore.Audit"}
+            self.assertTrue(rows()[0]["ok"])
+            state["root"] -= {"VM.GuestAgent.Audit"}                                    # role from 0.66.0 on PVE 9
+            row = rows()[0]
+            self.assertIn("lacks VM.GuestAgent.Audit on / (Proxmox VE 9.1.4)", row["detail"])
+            state["version"] = "8.4.1"                                                  # 8.x: VM.Monitor instead
+            self.assertIn("lacks VM.Monitor on /", rows()[0]["detail"])
+            self.assertNotIn("s3cret", json.dumps(rows()))
+        with unittest.mock.patch.object(self.hmlib, "read_secret", side_effect=self.hmlib.ConfigError("no item")):
+            self.assertEqual(rows(), [])                                                # read-only setups
 
     def test_fallback_endpoints(self):  # GitHub issue 98
         from unittest import mock

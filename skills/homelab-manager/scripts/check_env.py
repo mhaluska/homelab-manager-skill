@@ -404,6 +404,75 @@ def check_token_expiry(cfg, now: float | None = None, connect=None):
     return out
 
 
+# The HomelabProvisioner role of docs/proxmox-tokens.md, on / (GitHub issue #185). The guest agent privilege is
+# VM.GuestAgent.Audit on Proxmox VE 9 and VM.Monitor on 8.x.
+PROVISIONER_PRIVS = ("Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Audit SDN.Use Sys.Audit "
+                     "Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit "
+                     "VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.Console "
+                     "VM.Migrate VM.PowerMgmt VM.Snapshot").split()
+STORAGE_PRIVS = ("Datastore.Allocate", "Datastore.AllocateSpace", "Datastore.Audit")
+
+
+def provisioner_privs(major: int) -> list[str]:
+    return PROVISIONER_PRIVS + (["VM.GuestAgent.Audit"] if major >= 9 else ["VM.Monitor"])
+
+
+def _granted(perms) -> set[str]:
+    """Privileges of GET /access/permissions?path=X ({path: {priv: 1}}) that are set."""
+    return {k for v in (perms or {}).values() if isinstance(v, dict) for k, on in v.items() if on}
+
+
+def _perm_path(acl_path: str) -> str:
+    return "/access/permissions?" + urllib.parse.urlencode({"path": acl_path})   # `path` clashes with PVE.get's
+
+
+def check_token_privileges(cfg, connect=None):
+    """The provisioning token's effective rights on / against the documented role, and Datastore.Allocate on the
+    image storage when homelab.yaml names one (deleting a base image's file). Read-only: GET /version and
+    /access/permissions with the token itself. Missing rights are a warning: only the steps that use them fail."""
+    from proxmox_inventory import PVE, PveError
+    if not cfg or not hmlib.get(cfg, "components.proxmox", True):
+        return []
+    try:
+        targets = hmlib.proxmox_sites(cfg)
+    except hmlib.ConfigError:
+        return []   # reported by the TLS check
+    connect = connect or (lambda px, token: PVE(hmlib.pick_endpoint(px), token, hmlib.proxmox_ssl_context(cfg, px)))
+    out = []
+    for px in targets:
+        check = "proxmox:privileges" + (f":{px['_site']}" if px["_site"] and px["_where"] != "proxmox" else "")
+        try:
+            token = hmlib.read_secret(cfg, hmlib.proxmox_token_name(px, "provisioning"))
+        except hmlib.ConfigError:
+            continue   # no provisioning token (read-only setup) or reported by its secret: row
+        try:
+            api = connect(px, token)
+            version = str((api.get("/version") or {}).get("version") or "")
+            major = int(version.split(".")[0]) if version[:1].isdigit() else 9
+            missing = [p for p in provisioner_privs(major) if p not in _granted(api.get(_perm_path("/")))]
+            stores = sorted({str(x) for x in [px.get("image_storage")] + [n.get("image_storage") for n in
+                             (px.get("nodes") or {}).values() if isinstance(n, dict)] if x})
+            no_alloc = [st for st in stores if not set(STORAGE_PRIVS) <= _granted(
+                api.get(_perm_path(f"/storage/{st}")))]
+        except PveError as e:
+            msg = hmlib.clean(str(e), 200)
+            out.append({"check": check, "ok": False if "(401)" in msg else None, "detail": f"rights not checked: {msg}"})
+            continue
+        except hmlib.ConfigError as e:
+            out.append({"check": check, "ok": None, "detail": f"rights not checked: {e}"})
+            continue
+        parts = []
+        if missing:
+            parts.append(f"provisioning token lacks {' '.join(missing)} on / (Proxmox VE {version or '?'}) — add it to "
+                         "HomelabProvisioner for the user and the token (docs/proxmox-tokens.md, run on a node)")
+        if no_alloc:
+            parts.append(f"no Datastore.Allocate on image storage {', '.join(no_alloc)}: removing a base image would "
+                         "leave its file (docs/proxmox-tokens.md \"Storage-level rights\")")
+        out.append({"check": check, "ok": None if parts else True,
+                    "detail": "; ".join(parts) or f"provisioning token has the documented rights (Proxmox VE {version})"})
+    return out
+
+
 def check_tofu_sites(cfg):
     """Several sites: each site's OpenTofu environment refuses another site's token (site.tf), and the state
     settings keep the environments apart."""
@@ -609,7 +678,8 @@ def main(argv):
     results = check_tools(cfg) + check_ssh_agent() + check_gh() + check_keychain_unlocked()
     if "--keychain" in argv:
         results += check_keychain_selftest()
-    results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_tofu_sites(cfg)
+    results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_token_privileges(cfg)
+                + check_tofu_sites(cfg)
                 + check_ansible_targets(cfg)
                 + check_site_ambiguity(cfg)
                 + check_zabbix(cfg)

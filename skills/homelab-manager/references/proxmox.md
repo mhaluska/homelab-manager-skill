@@ -192,7 +192,7 @@ changing anything, show the user the jobs (`jq .backup_jobs discovery/proxmox.js
      out of `exclude`), as its own plan: expect `1 to change` on that job.
 - **Token rights**: the import only reads the job, which the provisioning token may; changing or creating one
   needs more, and without it the API answers 403. Offer the optional
-  grant in the repo's `docs/proxmox-tokens.md` ("Backup jobs": which rights, and why only on the backup storage) —
+  grant in the repo's `docs/proxmox-tokens.md` ("Storage-level rights": which rights, and why only on that storage) —
   the user runs it on a node — or the GUI instead:
   Datacenter → Backup → the job → Edit → add the guests. Re-run `proxmox_inventory.py` and drift afterwards.
 - **Restore test** ("are the backups restorable?"): the repo's `docs/recovery.md` "Restore test": a copy on a

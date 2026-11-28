@@ -86,6 +86,10 @@ its `default_storage` in the Packer vars (`node`, `storage`) and a VMID of its o
 Keep `templates.keep_versions` per distro. A template may be deleted only when no tfvars
 entry references its VMID and no linked clones exist (`--details` shows `base-…` disk
 references). Deletion is an approval item. Bases follow the same rule against templates.
+Removing a `base_images` entry also deletes its downloaded file, which needs `Datastore.Allocate` on the image
+storage (`docs/proxmox-tokens.md` "Storage-level rights"). Without it the destroy stops with a 403 after the base
+VM is gone: offer the grant, or the user deletes the file on the node (`pvesm free <volume>`) and a refresh-only
+apply drops it from the state.
 
 ## Failures
 

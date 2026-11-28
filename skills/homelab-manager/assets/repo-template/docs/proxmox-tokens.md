@@ -47,34 +47,45 @@ role inherited from `/`, so the token loses `VM.Audit` there and the inventory s
 pveum role add HomelabProvisioner -privs "Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit \
   Pool.Audit SDN.Use Sys.Audit Sys.Modify \
   VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType \
-  VM.Config.Memory VM.Config.Network VM.Config.Options VM.Console VM.Migrate VM.PowerMgmt VM.Snapshot"
+  VM.Config.Memory VM.Config.Network VM.Config.Options VM.Console VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt \
+  VM.Snapshot"
 pveum user token add homelab@pve rw --privsep 1 --comment "provisioning"
 pveum acl modify / --users homelab@pve --roles HomelabProvisioner
 pveum acl modify / --tokens 'homelab@pve!rw' --roles HomelabProvisioner
 ```
-`Sys.Modify` is needed only for downloading cloud images to storage (download-url); you can drop it
+That list is for Proxmox VE 9. On **8.x** replace `VM.GuestAgent.Audit` with `VM.Monitor` (8.x has no
+`VM.GuestAgent.*`; 9.x removed `VM.Monitor`). OpenTofu reads a new VM's addresses from the guest agent with it:
+without it a create ends with a 403 warning and no IPs in the state. An existing role takes it with
+`pveum role modify HomelabProvisioner --append 1 --privs VM.GuestAgent.Audit` (8.x: `VM.Monitor`).
+`Sys.Modify` is needed only for downloading cloud images and ISOs to storage (download-url); you can drop it
 and download images manually if you prefer the token not to have it.
-Privilege names change between Proxmox releases (e.g. `VM.Monitor` was removed in 9.x);
-if `pveum role add` rejects one, drop it and note it here.
+Privilege names change between Proxmox releases; if `pveum role add` rejects one, drop it and note it here.
+`check_env.py` compares the token's effective rights with this list (`proxmox:privileges`).
 Keychain service: `homelab/proxmox-rw`.
 
 Narrow it further by granting the ACLs (user and token) on a pool (`/pool/homelab`) and specific
 storages instead of `/` once the layout is settled.
 
-### Backup jobs (optional)
+### Storage-level rights: image storage, backup jobs (optional)
 
-Only if the skill should manage vzdump backup jobs (`proxmox_backup_job`, adding unbacked guests the drift
-report finds). Creating or editing a job needs `Datastore.Allocate` on the job's storage: it also lets the token
-change or remove that storage's definition, so grant it on the backup storage only, never on `/`. An ACL on
-a more specific path replaces the role inherited from `/` there, so the role carries the provisioning
-storage rights too:
+`Datastore.Allocate` on a storage lets the token delete files there and change or remove the storage's
+definition, so grant it per storage, never on `/`:
+- **Image storage** (`defaults.image_datastore`, where OpenTofu downloads base images and ISOs): removing a
+  `base_images` entry deletes its downloaded file. Without the grant the destroy fails with a 403 after the base
+  VM is gone, leaving the file and a stale state entry (then `pvesm free <volume>` on the node and a
+  refresh-only apply).
+- **Backup storage**, only if the skill should manage vzdump backup jobs (`proxmox_backup_job`, adding unbacked
+  guests the drift report finds): creating or editing a job needs it on the job's storage. Pool-based jobs also
+  need `VM.Backup` on `/pool/<pool>`. Without the grant, edit jobs in the GUI (Datacenter → Backup).
+
+An ACL on a more specific path replaces the role inherited from `/` there, so the role carries the provisioning
+storage rights too. Run the two `acl modify` lines once per storage:
 ```bash
-pveum role add HomelabBackupJobs -privs "Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit"
-pveum acl modify /storage/<backup-storage> --users homelab@pve --roles HomelabBackupJobs
-pveum acl modify /storage/<backup-storage> --tokens 'homelab@pve!rw' --roles HomelabBackupJobs
+pveum role add HomelabStorage -privs "Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit"
+pveum acl modify /storage/<storage> --users homelab@pve --roles HomelabStorage
+pveum acl modify /storage/<storage> --tokens 'homelab@pve!rw' --roles HomelabStorage
 ```
-Pool-based jobs also need `VM.Backup` on `/pool/<pool>`. Without this grant, edit jobs in the GUI
-(Datacenter → Backup).
+A role named `HomelabBackupJobs` from an older version of this doc has the same rights: grant that one instead.
 
 ### PCI passthrough (optional)
 
