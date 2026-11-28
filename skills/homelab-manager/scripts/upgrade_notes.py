@@ -90,6 +90,19 @@ def _mentions(root: Path, m: dict) -> bool:
     return False
 
 
+ENV_PREFIX = "tofu/environments/homelab/"   # the template's environment: stands for every environment of a repo
+
+
+def _envs(root: Path, rel: str) -> list[str]:
+    """A condition path in the template's environment, as the repo's environments have it (GitHub issue #180):
+    each tofu/environments/<env>/ with a .tf file; the path itself when the repo has none or it is elsewhere."""
+    if not rel.startswith(ENV_PREFIX):
+        return [rel]
+    base = root / "tofu" / "environments"
+    envs = sorted(d.name for d in base.iterdir() if d.is_dir() and any(d.glob("*.tf"))) if base.is_dir() else []
+    return [f"tofu/environments/{e}/{rel[len(ENV_PREFIX):]}" for e in envs] or [rel]
+
+
 def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset()) -> tuple[bool, dict]:
     """(applies, placeholders) for one note. Files in `replaced` count as replaced with the template already."""
     w, ph = note.get("when") or {}, {"HM": str(HERE.parent)}
@@ -100,11 +113,11 @@ def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset())
     if w.get("config_set") and hmlib.config_value(cfg, w["config_set"]) in (None, "", [], {}):
         return False, ph
     if w.get("file_lacks"):   # any of the files exists and lacks its text
-        lacking = [rel for rel, text in _pairs(w["file_lacks"]) if rel not in replaced and (root / rel).is_file()
-                   and text not in (root / rel).read_text(errors="replace")]
+        lacking = [(rel, f) for rel, text in _pairs(w["file_lacks"]) for f in _envs(root, rel) if f not in replaced
+                   and (root / f).is_file() and text not in (root / f).read_text(errors="replace")]
         if not lacking:
             return False, ph
-        ph["template"], ph["files"] = str(TEMPLATE / lacking[0]), ", ".join(lacking)
+        ph["template"], ph["files"] = str(TEMPLATE / lacking[0][0]), ", ".join(f for _, f in lacking)
     if w.get("file_has"):     # every file exists and has its text
         for rel, text in _pairs(w["file_has"]):
             f = root / rel
@@ -112,8 +125,8 @@ def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset())
                 return False, ph
         ph["template"] = str(TEMPLATE / _pairs(w["file_has"])[0][0])
     if w.get("file_missing"):
-        rel = w["file_missing"]
-        if (root / rel).exists():
+        rel = w["file_missing"]   # missing in the repo, or in any of its environments
+        if all((root / f).exists() for f in _envs(root, rel)):
             return False, ph
         ph["template"] = str(TEMPLATE / rel)
     if w.get("mentions") and not _mentions(root, w["mentions"]):

@@ -698,6 +698,22 @@ class UpgradeNotesTests(unittest.TestCase):
         self.assertIn("[0.12.2 · manual step · tokens-guest-agent-acl-on-root]", out)
         self.assertIn("pveum acl delete /vms --tokens 'homelab@pve!ro' --roles HomelabAgentAudit", out)
 
+    def test_environment_conditions_cover_every_environment(self):   # GitHub issue #180
+        envs = self.d / "tofu/environments"
+        (envs / "homelab").rename(envs / "home")
+        shutil.copytree(envs / "home", envs / "offsite")
+        subprocess.run(["yq", "-i", '.upgrades.reviewed = "0.21.0"', str(self.cfg)], check=True)
+        ids = lambda: [n["id"] for n in json.loads(run("upgrade_notes.py", "--json", cwd=self.d).stdout)]
+        self.assertNotIn("tofu-backup-jobs-file", ids())                 # every environment has backup-jobs.tf
+        self.assertNotIn("tofu-storage-per-node", ids())
+        (envs / "offsite/backup-jobs.tf").unlink()
+        var = envs / "offsite/variables.tf"
+        var.write_text(var.read_text().replace("node_datastores", "per_node"))
+        self.assertIn("tofu-backup-jobs-file", ids())                    # one environment lacks it
+        self.assertIn("tofu-storage-per-node", ids())                    # never applied without a homelab/ (#180)
+        shutil.copy(envs / "home/backup-jobs.tf", envs / "offsite/backup-jobs.tf")
+        self.assertNotIn("tofu-backup-jobs-file", ids())
+
     def test_notes_file_is_well_formed(self):
         notes = json.loads((SCRIPTS.parent / "assets/upgrade-notes.json").read_text())["notes"]
         have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
