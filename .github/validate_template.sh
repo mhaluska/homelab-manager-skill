@@ -41,6 +41,7 @@ export PROXMOX_URL=https://192.0.2.10:8006/api2/json PROXMOX_USERNAME='ci@pve!ci
    proxmox.default_storage=local-lvm templates.build_network.ip=192.0.2.250/24 templates.build_network.gateway=192.0.2.1 \
    templates.build_network.bridge=vmbr0 templates.build_network.vlan=20 templates.build_network.dns=192.0.2.53 \
    'templates.root_ssh_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam ci"]' \
+   'templates.site_env={"CA_URL": "https://ca.example/root.pem"}' \
    >/dev/null && python3 "$ROOT/skills/homelab-manager/scripts/packer_vars.py" >/dev/null) \
   || { echo "packer_vars.py failed"; fail=1; }
 check packer fmt -check -recursive "$REPO/packer"

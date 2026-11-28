@@ -15,7 +15,7 @@ Values (templates: in homelab.yaml; a site's own under sites[].templates):
   iso_storage          templates.iso_storage (ISO builds; their default is `local`)
   build network        templates.build_network: ip (CIDR), gateway, bridge, vlan (ID or network.vlans name), dns.
                        Only the default site uses the top-level one: another site without its own is an error.
-  build settings       sshd_hardening, unattended_updates, cpu_type, root_ssh_keys
+  build settings       sshd_hardening, unattended_updates, cpu_type, root_ssh_keys, site_env (site.d hook)
   ISO builds           lvm {disk_gib, root_gib, swap_gib, vg, fs}, mirrors {debian, rocky}, timezone
 
 --check compares instead of writing (exit 1 when a file is missing or differs); --stdout prints the files.
@@ -36,6 +36,7 @@ import hmlib  # noqa: E402
 VAR_RE = re.compile(r'^\s*variable\s+"([A-Za-z_][\w-]*)"', re.M)
 KEY_RE = re.compile(r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) "
                     r"[A-Za-z0-9+/=]+( .*)?$")
+ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 CPU_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*$")
 FS = ("ext4", "xfs")
 MIRROR_RE = re.compile(r"^https?://[^\s/]+(/[^\s]*)?[^/\s]$")
@@ -50,6 +51,9 @@ def hcl(v) -> str:
         return str(v)
     if isinstance(v, list):
         return "[]" if not v else "[\n" + "".join(f"  {hcl(x)},\n" for x in v) + "]"
+    if isinstance(v, dict):  # keys are environment variable names; packer fmt aligns the "="
+        width = max((len(k) for k in v), default=0)
+        return "{}" if not v else "{\n" + "".join(f"  {k.ljust(width)} = {hcl(x)}\n" for k, x in v.items()) + "}"
     return json.dumps(str(v)).replace("${", "$${").replace("%{", "%%{")
 
 
@@ -156,6 +160,12 @@ def site_values(cfg: dict, root: Path, name: str | None) -> tuple[dict, list[str
         bad.append(f"{where}.root_ssh_keys must be a list of public keys (ssh-ed25519 AAAA… comment)")
     else:
         out["root_ssh_keys"] = [k.strip() for k in keys]
+
+    env = tpl.get("site_env") or {}
+    if not isinstance(env, dict) or any(not ENV_RE.match(str(k)) or isinstance(x, (dict, list)) for k, x in env.items()):
+        bad.append(f"{where}.site_env must map variable names (A-Z, 0-9, _) to plain values")
+    elif env:
+        out["site_env"] = {str(k): hcl(x).strip('"') if isinstance(x, bool) else str(x) for k, x in env.items()}
 
     lvm = tpl.get("lvm") or {}
     if not isinstance(lvm, dict):

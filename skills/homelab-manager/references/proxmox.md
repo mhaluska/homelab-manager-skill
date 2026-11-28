@@ -40,9 +40,14 @@ step (ansible.md), done after the VMs are verified.
 - CPU / memory: in-place update (`~`), may need a reboot to take effect if hotplug is off
   → reboot is an approval item.
 - Disk grow: in-place; then grow the partition/filesystem in the guest (`growpart` +
-  `resize2fs`/`xfs_growfs`, cloud-init does it on next boot for root).
+  `resize2fs`/`xfs_growfs`, cloud-init does it on next boot for root). From an LVM template ("ISO builds" in
+  templates.md) the PV grows at boot and the root LV doesn't: `lvextend -r -L <size> <vg>/root` is a guest change.
 - Disk shrink: **impossible in place** → plan shows replace. Refuse unless the user
   explicitly wants a rebuild.
+- `replicate=` on disks: the provider always writes `replicate=1` and Packer's proxmox-iso `replicate=0`; VMs made
+  by hand have no key (which Proxmox reads as replicate). Neither tool can leave it out. Removing it by hand
+  (`qm set <id> --scsi0 <volume>,<the other options>`, a change for the user's yes) causes no drift. It only
+  matters with storage replication (ZFS): a template's `replicate=0` doesn't reach its clones, OpenTofu sets theirs.
 
 ## Start / stop / reboot
 

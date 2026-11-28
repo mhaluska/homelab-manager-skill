@@ -22,8 +22,9 @@ Secret kinds (secrets.<name>.kind):
   env            plain value → the variable named in secrets.<name>.env (default)
 
 Stopping: the command runs in its own process group, and SIGINT / SIGTERM / SIGHUP to this script go to that whole
-group. So `kill -INT <pid of with_secrets.py>` cancels a Packer build or a tofu run cleanly (Packer's own wrapper
-process ignores INT: only its child cancels and deletes the half-built VM). The exit code is the command's.
+group. So `kill -INT <pid of with_secrets.py>` cancels a Packer build or a tofu run cleanly (Packer and its plugin
+processes all get it, as from Ctrl-C: the build is cancelled and the half-built VM deleted). The exit code is the
+command's.
 """
 from __future__ import annotations
 

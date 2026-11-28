@@ -4,11 +4,13 @@ Two layers, both immutable:
 
 1. **Base** — the official cloud image imported as a Proxmox template by OpenTofu
    (`base_images` in tfvars, VMIDs in `vmid_ranges.base_images`). Name `base-<distro><ver>-<date>`.
-2. **Template** — Packer `proxmox-clone` of a base: updated packages, `qemu-guest-agent`,
+2. **Template** — Packer `proxmox-clone` of a base (`packer/linux`): updated packages, `qemu-guest-agent`,
    `cloud-init`, key-only SSH, cleaned and trimmed. Name `tpl-<distro><ver>-<date>`, VMIDs in `vmid_ranges.templates`.
 
+Or, for an LVM root, a template straight from the installer ISO ("ISO builds" below), without a base.
+
 Build settings, `templates.sshd_hardening` and `templates.unattended_updates` in homelab.yaml (a site's own
-under `sites[].templates`), go into the site's pkrvars file (step 3): `sshd_hardening` (default true: a drop-in
+under `sites[].templates`), go into the site's pkrvars file (`packer_vars.py`, step 3): `sshd_hardening` (default true: a drop-in
 `/etc/ssh/sshd_config.d/01-homelab.conf` with `PasswordAuthentication no`, `PermitRootLogin prohibit-password`;
 cloud-init keys keep working) and `unattended_updates` (`distro` by default: as the image ships, which on Ubuntu
 installs security updates; `security`: automatic security updates on every distro, never a reboot; `off`: only
@@ -28,9 +30,10 @@ never rebuilds existing VMs.
 | Debian 13 | `https://cloud.debian.org/images/cloud/trixie/<YYYYMMDD-NNNN>/debian-13-genericcloud-amd64-<YYYYMMDD-NNNN>.qcow2` | `SHA512SUMS` | `debian` |
 | Ubuntu 24.04 | `https://cloud-images.ubuntu.com/noble/<YYYYMMDD>/noble-server-cloudimg-amd64.img` (qcow2) | `SHA256SUMS` | `ubuntu` |
 
-List the directory (`curl -fsSL <dir>/`) for the newest dated build. Rocky 10 and other x86-64-v3 distros are not in
-the template: they don't boot on the `x86-64-v2-AES` CPU type the base and the VMs use (a VM entry can set
-`cpu_type`, the base and Packer can't yet).
+List the directory (`curl -fsSL <dir>/`) for the newest dated build. Rocky 10 and other x86-64-v3 distros don't
+boot on the `x86-64-v2-AES` CPU type: build with `cpu_type = "x86-64-v3"` (`packer/rocky-iso/distros/rocky10`
+sets it; `templates.cpu_type` for a clone build) on a node whose CPU has AVX2, and give the VM entries
+`cpu_type = "x86-64-v3"` too.
 
 Use a dated URL in tfvars, never `latest`: the checksum is of one build, and `latest` moves on. `checksum` is required (`checksum_algorithm = "sha512"` for
 Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch the checksum file with `curl -fsSL`
@@ -50,9 +53,12 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
    drift report's Storage section flags a base whose storage can't take it) and set `defaults.image_datastore`.
    If no storage has it, adding `import` to one is a storage change for the user's yes. Proxmox accepts the
    plan either way and fails only at apply.
-3. Generate `packer/linux/site.pkrvars.hcl` from `homelab.yaml` (node, storage,
-   `templates.build_network`, `templates.sshd_hardening` and `templates.unattended_updates`, each its default
-   when unset). Build IP must be free: check `discovery/network.json` and ping it first.
+3. `python3 $HM/scripts/packer_vars.py` writes `site.pkrvars.hcl` in every build directory from `homelab.yaml`
+   (`templates:` — node, storage, `build_network` with `vlan` and `dns`, the build settings above, `cpu_type`,
+   `root_ssh_keys`, the ISO keys), each its default when unset. Never write these files by hand: they are
+   gitignored and regenerated, so a value belongs in `homelab.yaml` (`config_set.py`). `--check` says whether
+   they are current. It stops with the reason on a value Packer would refuse (gateway outside the subnet, VLAN
+   not in `network.vlans`, no node). Build IP must be free: check `discovery/network.json` and ping it first.
 4. Next template VMID in range, `build_date=$(date +%Y%m%d)`. If a template with that name
    already exists (second build today), append `-2`; never use `-force`.
 5. ```bash
@@ -69,15 +75,57 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
 8. Existing VMs keep their old template. Offer — don't do — moving tfvars defaults for
    *new* VMs to the new template.
 
+## Root access, the site hook
+
+- `templates.root_ssh_keys`: root logs in with these keys. They go to `/etc/ssh/authorized_keys/root` (sshd reads
+  it beside `~/.ssh/authorized_keys`; `cleanup.sh` deletes every `~/.ssh/authorized_keys`), and cloud-init's
+  `disable_root` is off. Empty (default): root has no keys; `sshd_hardening` still allows root by key only.
+- A root password (console login): a crypt hash (`openssl passwd -6`), never in homelab.yaml. Store it as a
+  keychain secret of kind `env` with `env: PKR_VAR_root_password_hash` and add its name to the build's
+  `with_secrets.py` call. Without it root stays locked.
+- `packer/linux/scripts/site.d/*.sh`: this repo's own build steps (agents, CA certificates, …), run as root in
+  every build after provisioning and before `cleanup.sh`, in name order. They belong to the user: the skill
+  never replaces them. Non-secret settings for them go in `templates.site_env`; `HM_BUILD` and `HM_DISTRO` say
+  which build runs. Prefer a key in homelab.yaml when one exists; a hook is for what the skill has none for.
+
+## ISO builds (LVM)
+
+`packer/debian-iso` (netinst + preseed) and `packer/rocky-iso` (boot ISO + kickstart; `distros/rocky9`,
+`rocky10`) install from the ISO onto LVM: VG `debian`/`rhel`, LV `root` and LV `swap` at exact sizes. Clones grow
+the partition and the PV to their disk; the root LV keeps its size (`lvextend -r` when needed). Packer can't
+set the tablet device: VMs get theirs from OpenTofu (`tablet_device`). Same steps as above, no base and no
+`base_vm_id`, with these `templates` keys:
+
+- `lvm`: `disk_gib` (25), `root_gib` (10), `swap_gib` (2), `fs` (ext4 on Debian, xfs on Rocky). VM entries
+  from the template need a disk of at least `disk_gib` (the drift report flags a smaller one).
+- `iso_storage`: a file storage with `iso` content on the build node (`local` by default); Proxmox downloads
+  the pinned ISO itself. `mirrors.debian` / `mirrors.rocky`: package mirror during the install (no trailing
+  slash). `timezone` (Etc/UTC).
+- `build_network.dns` is required: the installer resolves the mirror with it.
+- The installer fetches its preseed/kickstart over HTTP from this Mac, on a port 8100–8199: the build network
+  must reach the Mac there (routing, firewall). Check before the first build; a build that waits at the
+  installer's network step until the SSH timeout is that.
+- Pin the ISO in `distros/` (point release, checksum from `SHA512SUMS` / `CHECKSUM`), never `current` or `latest`.
+
+## Stopping or watching a build
+
+- Stop: `kill -INT <pid of with_secrets.py>`. The signal reaches Packer, which cancels and deletes the
+  half-built VM. Never `kill -9`: that leaves the VM (see Failures).
+- Stuck downloading the ISO or image: `pvesh get /nodes/<node>/tasks --typefilter download` shows the task;
+  stopping it (`pvesh delete /nodes/<node>/tasks/<UPID>`) needs the user's yes.
+- The installer's screen: `qm monitor <vmid>` then `screendump /tmp/<vmid>.ppm` on the node (read-only), or the
+  web console.
+
 ## Another site
 
 Templates are per Proxmox: a site with its own (proxmox.md "Several sites") builds its own, from its own bases
 (`base_images` in its environment's tfvars). Use that site everywhere above: its snapshot
-(its part of `discovery/proxmox.json`), VMIDs with `--next-vmid templates --site <site>`, its `templates.build_network`
-when the site entry sets one (a free IP in its ranges), its token. Generate `packer/linux/site-<site>.pkrvars.hcl`
-with `site = "<site>"` and the site's node, storage, build network and build settings (`sites[].templates` keys
-override the top-level `templates` ones), and pass it instead of `site.pkrvars.hcl`:
-the build fails at once if the token is another site's. Record the site in the `docs/templates.md` row.
+(its part of `discovery/proxmox.json`), VMIDs with `--next-vmid templates --site <site>`, its token.
+`packer_vars.py --site <site>` (or `--all`) writes `site-<site>.pkrvars.hcl` with `site = "<site>"`: pass it
+instead of `site.pkrvars.hcl`, and the build fails at once if the token is another site's. `sites[].templates`
+keys override the top-level `templates` ones, except `build_network`, `node`, `storage` and `iso_storage`: the
+top-level ones are the default site's, so another site sets its own `build_network` (a free IP in its ranges)
+or `packer_vars.py` stops with an error. Record the site in the `docs/templates.md` row.
 
 ## A node with its own storage
 
@@ -99,7 +147,9 @@ apply drops it from the state.
 
 ## Failures
 
-- SSH timeout: build IP wrong/taken, bridge/VLAN wrong, or image default user mismatch.
+- SSH timeout: build IP wrong/taken, bridge wrong, a missing VLAN tag (`templates.build_network.vlan` on a
+  VLAN-aware bridge whose untagged traffic goes elsewhere), or image default user mismatch. ISO builds: the
+  installer couldn't fetch its preseed/kickstart (ports 8100–8199 on the Mac) or the mirror (`build_network.dns`).
 - `403`: provisioning token lacks `VM.Clone`/`Datastore.AllocateSpace` on the storage — granted to
   both the token and its user (privilege separation).
 - Cloud-init didn't run: base lacks a cloud-init drive — `cloud-image-base` adds one; a base

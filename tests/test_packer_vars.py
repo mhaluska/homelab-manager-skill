@@ -36,6 +36,7 @@ class PackerVarsTests(unittest.TestCase):
 
     def test_one_site_writes_each_build_directory(self):
         self.set("templates.build_network.vlan=Build", f'templates.root_ssh_keys=["{KEY}"]',
+                 'templates.site_env={"CA_URL": "https://ca.example/root.pem", "AGENT": true}',
                  "templates.lvm.root_gib=12", "templates.lvm.fs=xfs", "templates.mirrors.rocky=https://mirror.example/rocky")
         r = self.pv()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -49,6 +50,7 @@ class PackerVarsTests(unittest.TestCase):
         self.assertIn('build_dns          = "192.0.2.53"', linux)
         self.assertIn(f'root_ssh_keys = [\n  "{KEY}",\n]', linux)
         self.assertNotIn("site ", linux.split("\n", 2)[2])            # one site: no site check
+        self.assertIn('site_env = {\n  CA_URL = "https://ca.example/root.pem"\n  AGENT  = "true"\n}', linux)
         self.assertNotIn("root_lv_mib", linux)                        # only what packer/linux declares
         self.assertNotIn("rocky_mirror", linux)
         rocky = self.read("rocky-iso")
@@ -71,6 +73,7 @@ class PackerVarsTests(unittest.TestCase):
                  ('templates.root_ssh_keys=["not a key"]', "must be a list of public keys"),
                  ("templates.lvm.disk_gib=8", "too small for root and swap"),
                  ("templates.mirrors.debian=https://deb.example/debian/", "without a trailing slash"),
+                 ('templates.site_env={"ca-url": "x"}', "site_env must map variable names"),
                  ("templates.node=", "no build node")]
         for pair, msg in cases:
             with self.subTest(pair):
