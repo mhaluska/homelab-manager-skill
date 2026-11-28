@@ -207,6 +207,32 @@ def quality(c: zbxlib.Client, s: dict, r: dict, now: int) -> dict:
     return out
 
 
+def site_group_findings(c: zbxlib.Client, cfg: dict, s: dict) -> list[str]:
+    """zabbix.site_groups that group windows can't be trusted with (GitHub issue #196): a site's groups that hold
+    no host, and managed hosts of a site that sit outside its groups (e.g. in another site's subgroups)."""
+    sg = s["z"].get("site_groups") or {}
+    if not isinstance(sg, dict) or not sg:
+        return []
+    rows = c.call("hostgroup.get", {"output": ["groupid", "name"], "selectHosts": ["hostid"]}) or []
+
+    def under(name: str, groups: list) -> bool:
+        return any(name == g or name.startswith(g + "/") for g in groups)
+
+    trees = {str(k): [str(g) for g in (v if isinstance(v, list) else [v])] for k, v in sg.items() if v}
+    out = []
+    for key, groups in sorted(trees.items()):
+        if not {h["hostid"] for r in rows if under(r["name"], groups) for h in r.get("hosts") or []}:
+            out.append(f"site {key}: {', '.join(groups)} hold no host — a window on them would mute nothing")
+    inv, _ = hmlib.load_ansible(Path(cfg["_root"]))
+    for n, zh in sorted(s["managed"].items()):
+        st = hmlib.target_site(cfg, inv, n)
+        key = hmlib.site_key(st) if st else None
+        names = zbxlib.host_group_names(zh)
+        if key in trees and not any(under(g, trees[key]) for g in names):
+            out.append(f"{n} (site {key}) is in {', '.join(names)}, outside its site groups {', '.join(trees[key])}")
+    return out
+
+
 def capacity(c: zbxlib.Client, s: dict, r: dict, now: int) -> list[dict]:
     """File systems whose used percentage, fitted linearly over trend_days, reaches disk_full_pct within
     disk_forecast_days (or is above it already)."""
@@ -276,6 +302,10 @@ def render_report(version: str, q: dict, cap: list[dict], r: dict, n_hosts: int)
             "Stale, or missing from the inventory: add them to the inventory, or decommission them.")
     section("Ambiguous matches", [f"{a['inventory']} → {', '.join(a['candidates'])} ({a['why']})" for a in q["ambiguous"]],
             "Set the host var zabbix_host_name for them.")
+    if q.get("site_groups") is not None:
+        section("Site groups", q["site_groups"],
+                "zabbix.site_groups that a node-reboot window can't be trusted with: move the hosts into their "
+                "site's groups (zabbix/config.yaml), or fix zabbix.site_groups.")
     return "\n".join(lines)
 
 
@@ -285,6 +315,8 @@ def cmd_report(a, cfg) -> int:
     r = report_settings(s["z"])
     now = int(time.time())
     q = quality(c, s, r, now)
+    if s["z"].get("site_groups"):
+        q["site_groups"] = site_group_findings(c, cfg, s)
     cap = capacity(c, s, r, now)
     text = render_report(c.version(), q, cap, r, len(s["managed"]))
     print(f"Zabbix report: {len(cap)} file system(s) filling up, {len(q['silent'])} agent(s) not available, "

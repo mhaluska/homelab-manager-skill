@@ -8,7 +8,8 @@
 #   zabbix_phase: done    wait (zabbix_settle seconds, default 600) until every agent answers again and no new
 #                         problem at that severity started since `check`; the window closes either way
 # zabbix_hosts: the inventory hosts the gate and window cover (default: this host). Proxmox guest names that
-# are inventory short names count too.
+# are inventory short names count too. zabbix_guests_of: a Proxmox node whose plan's guests the window adds,
+# and for a standalone node its site's zabbix.site_groups: every host at the location, matched or not (#196).
 - name: Zabbix hosts of this step
   ansible.builtin.set_fact:
     hm_zbx_hosts: "{{ zabbix_hosts | default([inventory_hostname]) }}"
@@ -32,7 +33,9 @@
 
 - name: Zabbix maintenance window
   ansible.builtin.command:
-    argv: "{{ hm_zbx_cmd + ['maintenance', 'start', '--name', hm_zbx_window, '--hosts'] + hm_zbx_hosts }}"
+    argv: >-
+      {{ hm_zbx_cmd + ['maintenance', 'start', '--name', hm_zbx_window]
+         + (['--guests-of', zabbix_guests_of] if zabbix_guests_of is defined else []) + ['--hosts'] + hm_zbx_hosts }}
     chdir: "{{ playbook_dir }}/../.."
   delegate_to: localhost
   become: false

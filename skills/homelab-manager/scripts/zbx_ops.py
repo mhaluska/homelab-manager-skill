@@ -1,7 +1,7 @@
 """Zabbix around changes: maintenance windows, health gates for patching, acknowledging problems (#169, #170).
 
     zabbix_api.py maintenance list
-    zabbix_api.py maintenance start --hosts H… [--guests-of NODE] [--hours 2] [--name N]     (rw token)
+    zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N]  (rw)
     zabbix_api.py maintenance stop --name N                                                 (rw token)
     zabbix_api.py gate --phase pre|post --hosts H… [--min high] [--since EPOCH] [--settle 600]  (ro token)
     zabbix_api.py ack <host> --message M [--commit REF] [--close] [--min warning]           (rw token)
@@ -9,6 +9,9 @@
 Hosts are inventory names; only managed Zabbix hosts (matched, in scope) are touched, the rest is listed and
 skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
 zabbix.maintenance_hours, at most 24 h): a failed run can't leave alerts muted. Others' windows are only listed.
+--groups G…: a window on host groups (own groups, managed_scope.host_groups), each with every group under it, so it
+mutes every host there, inventory-matched or not; refused when it would cover no host. --guests-of a standalone
+node adds its site's zabbix.site_groups (GitHub issue #196).
 """
 from __future__ import annotations
 
@@ -44,15 +47,54 @@ def managed_hosts(c: zbxlib.Client, cfg: dict, names: list[str]) -> tuple[dict[s
     return found, sorted(asked for n, asked in want.items() if n not in found)
 
 
-def guests_of(root: Path, node: str) -> list[str]:
-    """Names of the running guests that patching a Proxmox node stops or moves, from its pve_node_plan.py plan
-    (discovery/pve-patch.json). A guest name that is also an inventory name gets a window too."""
+def guests_of(root: Path, node: str) -> tuple[list[str], dict]:
+    """(names of the running guests that patching a Proxmox node stops, keeps until the reboot or moves, the plan)
+    from its pve_node_plan.py plan (discovery/pve-patch.json). A guest name that is also an inventory name gets a
+    window too."""
     for plans in hmlib.site_parts(hmlib.discovery_file(root, "pve-patch"), "pve_node_plan.py").values():
         plan = (plans or {}).get(node) if isinstance(plans, dict) else None
         if isinstance(plan, dict):
             return [str(g["name"]) for g in plan.get("guests") or []
-                    if g.get("name") and g.get("action") in ("stop", "migrate", "ha")]
+                    if g.get("name") and g.get("action") in ("stop", "keep", "migrate", "ha")], plan
     raise hmlib.ConfigError(f"no patch plan for node {node} in discovery/pve-patch.json: run pve_node_plan.py {node}")
+
+
+def site_groups(cfg: dict, site_name: str | None) -> list[str]:
+    """zabbix.site_groups[<site>]: the host groups of a location, for windows that cover every host there (a
+    standalone node's reboot takes them all down), inventory-matched or not (GitHub issue #196)."""
+    sg = zbxlib.settings(cfg).get("site_groups") or {}
+    v = sg.get(hmlib.site_key(hmlib.site(cfg, site_name or None))) if isinstance(sg, dict) else None
+    return [str(x) for x in (v if isinstance(v, list) else [v] if v else [])]
+
+
+def group_tree(c: zbxlib.Client, cfg: dict, wanted: list[str]) -> tuple[list[dict], set[str], list[str]]:
+    """(host groups of the window, their host IDs, groups left out as outside the scope): each group and every
+    group under it (G and G/…), since a Zabbix window covers only a group's direct members and site parent groups
+    often hold none. Only own groups (managed_scope.host_groups): a shared group's other hosts are not ours."""
+    scope = zbxlib.Scope(zbxlib.settings(cfg))
+    rows = c.call("hostgroup.get", {"output": ["groupid", "name"], "selectHosts": ["hostid"]}) or []
+    under = lambda r, g: r["name"] == g or r["name"].startswith(g + "/")
+    missing = [g for g in wanted if not any(under(r, g) for r in rows)]
+    if missing:
+        raise hmlib.ConfigError(f"no host group {', '.join(missing)} (nor one under it) on the server")
+    tree = [r for r in rows if any(under(r, g) for g in wanted)]
+    inside = [r for r in tree if scope.own_group(r["name"])]
+    if not inside:
+        raise hmlib.ConfigError(f"{', '.join(wanted)}: outside zabbix.managed_scope.host_groups, no window for them")
+    hostids = {str(h["hostid"]) for r in inside for h in r.get("hosts") or []}
+    return inside, hostids, sorted(r["name"] for r in tree if r not in inside)
+
+
+def unmatched_zabbix_hosts(c: zbxlib.Client, names: list[str], covered: set[str]) -> list[str]:
+    """Zabbix hosts named like guests that match no inventory host (a VM not onboarded yet): no host window for
+    them, so name them before the window opens (GitHub issue #196)."""
+    if not names:
+        return []
+    want = {n.split(".")[0].lower() for n in names}
+    return sorted(h["host"] for h in c.call("host.get", {"output": ["hostid", "host", "name"]}) or []
+                  if str(h["hostid"]) not in covered
+                  and ({str(h.get("host") or "").split(".")[0].lower(), str(h.get("name") or "").split(".")[0].lower()}
+                       & want))
 
 
 def cmd_maintenance(a, cfg) -> int:
@@ -74,8 +116,8 @@ def cmd_maintenance(a, cfg) -> int:
     c = zbxlib.connect(cfg, "rw")
     name = PREFIX + (a.name or time.strftime("patch %Y-%m-%d %H:%M"))
     existing = next((r for r in c.call("maintenance.get", {"output": ["maintenanceid", "name"],
-                                                            "selectHosts": ["hostid"], "filter": {"name": name}}) or []),
-                    None)
+                                                            "selectHosts": ["hostid"], "selectHostGroups": ["groupid"],
+                                                            "filter": {"name": name}}) or []), None)
     if a.action == "stop":
         if not a.name:
             raise hmlib.ConfigError("maintenance stop needs --name (the name it was started with)")
@@ -86,33 +128,58 @@ def cmd_maintenance(a, cfg) -> int:
         print(f"Closed maintenance window {name!r}.")
         return 0
     names = list(a.hosts or [])
+    groups = list(getattr(a, "groups", None) or [])
+    guests = []
     if a.guests_of:
-        names += [n for n in guests_of(Path(cfg["_root"]), a.guests_of) if n not in names]
-    if not names:
-        raise hmlib.ConfigError("maintenance start needs --hosts (and/or --guests-of NODE)")
+        guests, plan = guests_of(Path(cfg["_root"]), a.guests_of)
+        names += [n for n in guests if n not in names]
+        if plan.get("standalone"):
+            sg = site_groups(cfg, plan.get("site"))
+            groups += [g for g in sg if g not in groups]
+            print(f"  {a.guests_of} is a standalone node: its reboot takes the whole location down — "
+                  + (f"site groups {', '.join(sg)} (zabbix.site_groups) are in the window" if sg else
+                     "set zabbix.site_groups for its site so the window covers hosts the inventory doesn't know"))
+    if not names and not groups:
+        raise hmlib.ConfigError("maintenance start needs --hosts, --groups and/or --guests-of NODE")
     hours = float(a.hours or z.get("maintenance_hours") or 2)
     if not 0 < hours <= MAX_HOURS:
         raise hmlib.ConfigError(f"--hours must be between 0 and {MAX_HOURS}")
-    found, skipped = managed_hosts(c, cfg, names)
+    group_rows, group_hosts, outside = group_tree(c, cfg, groups) if groups else ([], set(), [])
+    if groups and not group_hosts:
+        raise hmlib.ConfigError(f"host groups {', '.join(r['name'] for r in group_rows)} hold no host: a window on "
+                                "them would mute nothing (are the site's hosts in another group?). No window opened.")
+    if outside:
+        print(f"  outside managed_scope.host_groups, left out: {', '.join(outside)}")
+    found, skipped = managed_hosts(c, cfg, names) if names else ({}, [])
     if skipped:
-        print(f"  not managed Zabbix hosts (no window for them): {', '.join(skipped)}")
-    if not found:
+        print(f"  not managed Zabbix hosts (no host window for them): {', '.join(skipped)}")
+    loose = unmatched_zabbix_hosts(c, [n for n in guests if n in skipped], group_hosts)
+    if loose:
+        print(f"  WARNING: Zabbix host(s) {', '.join(loose)} match no inventory host and stay unmuted: a group window "
+              "covers them (--groups, or zabbix.site_groups for a standalone node)")
+    if not found and not group_rows:
         print("No managed Zabbix host among them: no maintenance window opened.")
         return 0
     now = int(time.time())
     till = now + int(hours * 3600)
     hostids = sorted({zh["hostid"] for zh in found.values()}
                      | {h["hostid"] for h in (existing or {}).get("hosts") or []})
+    groupids = sorted({r["groupid"] for r in group_rows}
+                      | {g["groupid"] for g in (existing or {}).get("hostgroups") or []})
     params = {"name": name, "active_since": now - 60, "active_till": till, "maintenance_type": 0,
               "description": "Opened by homelab-manager for a patch run; ends by itself.",
               "hosts": [{"hostid": h} for h in hostids],
               "timeperiods": [{"timeperiod_type": 0, "start_date": now - 60, "period": till - now + 60}]}
+    if groupids:
+        params["groups"] = [{"groupid": g} for g in groupids]
     if existing:
         c.call("maintenance.update", {"maintenanceid": existing["maintenanceid"], **params})
     else:
         c.call("maintenance.create", params)
-    print(f"Maintenance window {name!r} open for {len(hostids)} host(s) until "
-          f"{time.strftime('%H:%M', time.localtime(till))}: {', '.join(sorted(found))}")
+    covered = len(set(hostids) | group_hosts)
+    print(f"Maintenance window {name!r} open for {covered} host(s) until "
+          f"{time.strftime('%H:%M', time.localtime(till))}: {', '.join(sorted(found)) or '-'}"
+          + (f"; groups {', '.join(r['name'] for r in group_rows)} ({len(group_hosts)} host(s))" if group_rows else ""))
     return 0
 
 
@@ -184,6 +251,7 @@ def add_parsers(sub):
     p.add_argument("action", choices=["list", "start", "stop"])
     p.add_argument("--hosts", nargs="*")
     p.add_argument("--guests-of")
+    p.add_argument("--groups", nargs="*", help="host groups (and every group under each) in managed_scope.host_groups")
     p.add_argument("--hours", type=float)
     p.add_argument("--name")
     p = sub.add_parser("gate")

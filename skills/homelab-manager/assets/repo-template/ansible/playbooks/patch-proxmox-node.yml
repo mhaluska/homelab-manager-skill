@@ -291,6 +291,7 @@
       vars:
         zabbix_phase: window
         zabbix_hosts: "{{ [inventory_hostname] + hm_zbx_guests }}"
+        zabbix_guests_of: "{{ pve_node }}"    # a standalone node: its site's zabbix.site_groups too (#196)
         hm_zbx_guests: >-
           {{ plan.guests | selectattr('status', 'equalto', 'running') | selectattr('action', 'in', ['stop', 'keep', 'migrate', 'ha'])
              | map(attribute='name') | select | list }}

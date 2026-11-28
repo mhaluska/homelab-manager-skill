@@ -172,6 +172,8 @@ zabbix:                      # monitoring component (references/monitoring.md); 
     psk_identity: ""
   patch_gate_severity: high  # patching stops on open problems at this severity or above (patch playbooks with -e zabbix=true)
   maintenance_hours: 2       # maintenance windows the skill opens end by themselves after this
+  site_groups: {}            # {<site>: [host group, …]} a location's groups (each with its subgroups): a standalone
+                             # node's reboot window covers every host there (maintenance start --guests-of)
   decommission_days: 30      # a decommissioned host is offered for deletion after this many days
 
 # Keychain items (login keychain, account = $USER). Values are never stored in Git.

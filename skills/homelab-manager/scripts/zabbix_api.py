@@ -17,7 +17,7 @@ Read-only (token zabbix-ro):
 Writes (token zabbix-rw, the guard asks; zabbix-admin for objects only a Super admin may change):
     zabbix_api.py plan [--out zabbix/plan.json] [--admin]   # diff of zabbix/config.yaml against the server (rw token reads)
     zabbix_api.py apply zabbix/plan.json                    # exactly that plan, refused if the server changed since
-    zabbix_api.py maintenance start --hosts H… [--guests-of NODE] [--hours 2] [--name N] | stop --name N
+    zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix
     zabbix_api.py template-import <file.yaml> [--compare] [--admin]  # rollback copy, then import (--compare: diff only;
                                                             # --admin: only for a template group the server lacks)

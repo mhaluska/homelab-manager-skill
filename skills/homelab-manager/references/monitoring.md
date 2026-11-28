@@ -100,12 +100,21 @@ guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.j
 `with_secrets.py zabbix-rw -- ansible-playbook …` (tasks/zabbix.yml), per host:
 1. **Gate before**: open, unacknowledged problems at `zabbix.patch_gate_severity` (high) or above stop the run
    before anything changes. Show them; `-e zabbix_gate=ignore` only after the user's yes.
-2. **Maintenance window** `homelab-manager patch <host>` (for a Proxmox reboot run also the guests it moves or
-   stops). It ends by itself after `zabbix.maintenance_hours` (2, at most 24): a failed run never leaves alerts muted.
+2. **Maintenance window** `homelab-manager patch <host>` (for a Proxmox reboot run also the guests it moves,
+   stops or keeps until the reboot; on a standalone node also its site's `zabbix.site_groups`, since the whole
+   location goes down). It ends by itself after `zabbix.maintenance_hours` (2, at most 24): a failed run never
+   leaves alerts muted.
 3. **Gate after**: up to `zabbix_settle` seconds (600) until every agent answers and no new problem at that
    severity started; then the window closes either way, so a broken host alerts.
-By hand: `maintenance start --hosts H… [--guests-of NODE] [--hours N] --name N` / `stop --name N`,
+By hand: `maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours N] --name N` / `stop --name N`,
 `gate --phase pre|post --hosts H…`. Windows other people opened are listed, never changed.
+Host windows cover only managed hosts (matched to the inventory). A Zabbix host the inventory doesn't know yet (a
+Windows VM not onboarded) stays unmuted; `--guests-of` names such hosts with a warning. A **group window**
+(`--groups G…`, own groups in `managed_scope.host_groups`) covers every host in G and in every group under it:
+Zabbix itself mutes only a group's direct members, and a site's parent group often holds none. It prints how
+many hosts it covers and refuses a window that would cover none. `zabbix.site_groups: {<site>: [G…]}` names
+each location's groups. `report` lists a site's groups that hold no host and managed hosts outside their site's
+groups (e.g. in another site's subgroups), where a group window would mute nothing.
 
 ## Reports
 

@@ -450,7 +450,7 @@ class OpsTests(unittest.TestCase):
 
     def args(self, **kw):
         import argparse
-        base = {"action": "start", "hosts": [], "guests_of": None, "hours": None, "name": None, "phase": "pre",
+        base = {"action": "start", "hosts": [], "groups": [], "guests_of": None, "hours": None, "name": None, "phase": "pre",
                 "min": None, "since": None, "settle": 0, "host": None, "message": "", "commit": None, "close": False}
         return argparse.Namespace(**{**base, **kw})
 
@@ -471,6 +471,74 @@ class OpsTests(unittest.TestCase):
         self.assertLessEqual(params["active_till"] - params["active_since"], 2 * 3600 + 60)
         with self.assertRaises(hmlib.ConfigError):
             zbx_ops.cmd_maintenance(self.args(hosts=["web1"], hours=48), CFG)
+
+    def test_group_windows_cover_subgroups_and_refuse_empty(self):  # GitHub issue #196
+        self.c.data["hostgroup"] = [
+            {"groupid": "100", "name": "Home/KVM", "hosts": [{"hostid": "10001"}, {"hostid": "10004"}]},
+            {"groupid": "103", "name": "Home", "hosts": []},                  # a site parent holds no host
+            {"groupid": "104", "name": "Home/LXC/Win", "hosts": [{"hostid": "10009"}]},
+            {"groupid": "105", "name": "Homer", "hosts": [{"hostid": "10008"}]},    # not under Home
+            {"groupid": "106", "name": "Empty", "hosts": []},
+            {"groupid": "101", "name": "Linux servers", "hosts": [{"hostid": "10002"}]}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(groups=["Home"], name="site home", hours=2), CFG)
+        (method, params), = self.c.writes
+        self.assertEqual(method, "maintenance.create")
+        self.assertEqual(params["groups"], [{"groupid": "100"}, {"groupid": "103"}, {"groupid": "104"}])
+        self.assertEqual(params["hosts"], [])
+        self.assertIn("open for 3 host(s)", out.getvalue())
+        cfg = copy.deepcopy(CFG)
+        cfg["zabbix"]["managed_scope"]["host_groups"] += ["Empty"]
+        with self.assertRaises(hmlib.ConfigError) as e:
+            zbx_ops.cmd_maintenance(self.args(groups=["Empty"], hours=2), cfg)
+        self.assertIn("hold no host", str(e.exception))
+        for groups, msg in ((["Linux servers"], "outside zabbix.managed_scope.host_groups"), (["Nope"], "no host group Nope")):
+            with self.assertRaises(hmlib.ConfigError) as e:
+                zbx_ops.cmd_maintenance(self.args(groups=groups, hours=2), CFG)
+            self.assertIn(msg, str(e.exception))
+        self.assertEqual(len(self.c.writes), 1)
+
+    def test_standalone_node_window_adds_site_groups_and_names_loose_hosts(self):  # GitHub issue #196
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "discovery").mkdir()
+        (d / "discovery/pve-patch.json").write_text(json.dumps({"sites": {"default": {"pve1": {
+            "node": "pve1", "standalone": True, "site": "",
+            "guests": [{"name": "web1", "action": "stop"}, {"name": "win1", "action": "stop"},
+                       {"name": "rtr", "action": "keep"}]}}}}))
+        self.c.data["host"].append(host("10009", "win1.home.arpa", ["Home/Win"], []))
+        self.c.data["hostgroup"] = [{"groupid": "100", "name": "Home/KVM", "hosts": [{"hostid": "10001"}]},
+                                    {"groupid": "107", "name": "Home/Win", "hosts": [{"hostid": "10009"}]}]
+        cfg = {**copy.deepcopy(CFG), "_root": str(d)}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(guests_of="pve1", name="patch pve1", hours=2), cfg)
+        self.assertIn("set zabbix.site_groups", out.getvalue())
+        self.assertIn("WARNING: Zabbix host(s) win1.home.arpa match no inventory host", out.getvalue())
+        self.assertNotIn("groups", self.c.writes[-1][1])
+        cfg["zabbix"]["site_groups"] = {"default": ["Home"]}
+        self.c.data["hostgroup"].append({"groupid": "103", "name": "Home", "hosts": []})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(guests_of="pve1", name="patch pve1b", hours=2), cfg)
+        params = self.c.writes[-1][1]
+        self.assertEqual(params["groups"], [{"groupid": "100"}, {"groupid": "103"}, {"groupid": "107"}])
+        self.assertIn("site groups Home (zabbix.site_groups) are in the window", out.getvalue())
+        self.assertNotIn("WARNING", out.getvalue())                         # the group window covers win1
+        self.assertEqual(zbx_ops.guests_of(d, "pve1")[0], ["web1", "win1", "rtr"])   # kept guests go down too
+
+    def test_report_flags_site_groups_that_mute_nothing(self):  # GitHub issue #196
+        self.c.data["hostgroup"] = [{"groupid": "100", "name": "Home/KVM", "hosts": [{"hostid": "10001"}]},
+                                    {"groupid": "110", "name": "Off", "hosts": []}]
+        cfg = {**copy.deepcopy(CFG), "sites": [{"name": "home"}, {"name": "off", "ranges": ["10.0.0.0/24"]}]}
+        cfg["zabbix"]["site_groups"] = {"home": ["Home"], "off": ["Off"]}
+        s = {"z": zbxlib.settings(cfg), "managed": {"web1": base_data()["host"][0]}}
+        orig = hmlib.load_ansible
+        hmlib.load_ansible = lambda root: (copy.deepcopy(INV), "")
+        try:
+            got = zbx_reports.site_group_findings(self.c, cfg, s)
+        finally:
+            hmlib.load_ansible = orig
+        self.assertIn("site off: Off hold no host — a window on them would mute nothing", got)
+        self.assertIn("web1 (site off) is in Home/KVM, outside its site groups Off", got)
 
     def test_stop_deletes_only_its_own_window(self):
         self.c.data["maintenance"] = [{"maintenanceid": "7", "name": "homelab-manager patch web1", "hosts": []}]
