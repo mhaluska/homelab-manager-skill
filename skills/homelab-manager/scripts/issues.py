@@ -845,6 +845,21 @@ def follow_ups(num: int, cfg) -> list[int]:
     return out
 
 
+def not_fixed_message(items, have: str) -> str:
+    """What `fixed` says when the release fixes nothing: no reported entry open at all (#192) reads differently
+    from open reported entries this release doesn't fix."""
+    reported = [i for i in items if i["status"] == "reported"]
+    unreported = [i["id"] for i in items if i["status"] == "open"]
+    more = (f" ({len(unreported)} open {'entry' if len(unreported) == 1 else 'entries'} not reported yet: "
+            f"{', '.join(unreported[:5])}{', …' if len(unreported) > 5 else ''} — `issues.py report` sends them)"
+            if unreported else "")
+    if not reported:
+        return f"No reported entry is open: nothing for a release to fix{more}."
+    n = len(reported)
+    return (f"{n} reported {'entry is' if n == 1 else 'entries are'} open; none is fixed by the installed "
+            f"release ({have}){more}.")
+
+
 def cmd_fixed(a, cfg):
     path = issues_path(cfg)
     items = load(path)
@@ -853,7 +868,7 @@ def cmd_fixed(a, cfg):
     for i, v in fixed:
         print(f"{i['id']}  #{i['github_number']} fixed in {v}  {i['title']}")
     if not fixed:
-        print(f"None of the reported entries is fixed by the installed release ({have}).")
+        print(not_fixed_message(items, have))
     if a.github:
         ids = {i["id"] for i, _ in fixed}
         closed = closed_on_github(items, cfg)

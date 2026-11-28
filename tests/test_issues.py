@@ -675,8 +675,21 @@ class FixedIssuesTests(unittest.TestCase):
         i = self.m.find(self.m.load(self.path), "SKILL-001")
         self.assertEqual(i["status"], "resolved")
         self.assertIn("fixed in homelab-manager 0.11.0 (#9)", i["body"])
-        self.assertIn("None of the reported entries", run("issues.py", "fixed", cwd=self.d).stdout)
+        self.assertIn("reported entries are open; none is fixed by the installed release",
+                      run("issues.py", "fixed", cwd=self.d).stdout)
         self.assertIn("Up to date", run("init_repo.py", str(self.d), "--sync-managed", "--dry-run", cwd=self.d).stdout)
+
+    def test_fixed_message_tells_none_open_apart(self):
+        """#192: no reported entry open reads differently from open ones this release doesn't fix."""
+        rows = [{"id": "SKILL-001", "status": "resolved"}, {"id": "SKILL-002", "status": "open"}]
+        msg = self.m.not_fixed_message(rows, "1.0.0")
+        self.assertTrue(msg.startswith("No reported entry is open"), msg)
+        self.assertIn("1 open entry not reported yet: SKILL-002", msg)
+        self.assertIn("issues.py report", msg)
+        msg = self.m.not_fixed_message(rows[:1], "1.0.0")
+        self.assertEqual(msg, "No reported entry is open: nothing for a release to fix.")
+        msg = self.m.not_fixed_message([{"id": "SKILL-003", "status": "reported"}], "1.0.0")
+        self.assertEqual(msg, "1 reported entry is open; none is fixed by the installed release (1.0.0).")
 
     def test_github_closed_as_completed(self):
         fake = self.d / "fake-gh"
