@@ -23,9 +23,12 @@ All lifecycle changes go through OpenTofu (`tofu/environments/<env>/homelab.auto
 3. Present: name, VMID, node, template, 4 vCPU / 8 GiB / disk, network, IP, then apply
    (`with_secrets.py proxmox-rw $STATE -- tofu apply plan.tfplan`).
 4. Verify: guest agent reports an IP (refresh snapshot with `--details` or `tofu refresh`
-   output), `ssh <admin_user>@<ip> true` via the agent, cloud-init finished
-   (`cloud-init status --wait`).
-5. `tofu_to_inventory.py`, commit tfvars + inventory: `vm: add <name> (4c/8G, rocky9)`.
+   output), SSH as the user Ansible will use: the `ansible_user` of the host's groups in the inventory
+   (`group_vars/linux.yml`, e.g. `root` with the template's keys), else `defaults.admin_user`. The admin user's
+   `ssh_public_keys` may be other systems' keys the Mac's agent doesn't hold, so `Permission denied` as that
+   user alone says nothing about the VM. Then cloud-init finished (`cloud-init status --wait`).
+5. `tofu_to_inventory.py`, then `ansible <name> -m ansible.builtin.ping` (user, key and jump host exactly as
+   later runs resolve them), commit tfvars + inventory: `vm: add <name> (4c/8G, rocky9)`.
 
 ## Several similar VMs ("three Kubernetes worker nodes")
 
