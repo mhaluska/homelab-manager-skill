@@ -55,7 +55,9 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
    plan either way and fails only at apply.
 3. `python3 $HM/scripts/packer_vars.py` writes `site.pkrvars.hcl` in every build directory from `homelab.yaml`
    (`templates:` — node, storage, `build_network` with `vlan` and `dns`, the build settings above, `cpu_type`,
-   `root_ssh_keys`, the ISO keys), each its default when unset. Never write these files by hand: they are
+   `root_ssh_keys`, the ISO keys, `disk_cache` for the ISO builds' disk: `none` by default, e.g. `writeback` to
+   match the VMs), each its default when unset. A clone build (`packer/linux`) keeps the base image's disk and its
+   cache mode. Never write these files by hand: they are
    gitignored and regenerated, so a value belongs in `homelab.yaml` (`config_set.py`). `--check` says whether
    they are current. It stops with the reason on a value Packer would refuse (gateway outside the subnet, VLAN
    not in `network.vlans`, no node). Build IP must be free: check `discovery/network.json` and ping it first.
@@ -125,7 +127,9 @@ Templates are per Proxmox: a site with its own (proxmox.md "Several sites") buil
 instead of `site.pkrvars.hcl`, and the build fails at once if the token is another site's. `sites[].templates`
 keys override the top-level `templates` ones, except `build_network`, `node`, `storage` and `iso_storage`: the
 top-level ones are the default site's, so another site sets its own `build_network` (a free IP in its ranges)
-or `packer_vars.py` stops with an error. Record the site in the `docs/templates.md` row.
+or `packer_vars.py` stops with an error. A site that builds no templates simply has no `sites[].templates`
+block: `--all` skips it with a note (and `--all --check` stays a usable health check). Record the site in the
+`docs/templates.md` row.
 
 ## A node with its own storage
 

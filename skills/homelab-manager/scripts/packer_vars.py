@@ -16,8 +16,12 @@ Values (templates: in homelab.yaml; a site's own under sites[].templates):
   build network        templates.build_network: ip (CIDR), gateway, bridge, vlan (ID or network.vlans name), dns.
                        Only the default site uses the top-level one: another site without its own is an error.
   build settings       sshd_hardening, unattended_updates, cpu_type, root_ssh_keys, site_env (site.d hook)
+  disk_cache           the template disk's cache mode (ISO builds; none, directsync, writethrough, writeback,
+                       unsafe; their default is none). Clone builds keep the base image's disk as it is.
   ISO builds           lvm {disk_gib, root_gib, swap_gib, vg, fs}, mirrors {debian, rocky}, timezone
 
+--all covers every site with a Proxmox except another site without its own sites[].templates block: that site
+builds no templates and is skipped with a note (GitHub issue #194); --site NAME still reports what it lacks.
 --check compares instead of writing (exit 1 when a file is missing or differs); --stdout prints the files.
 The files are gitignored: they hold the build address and keys, and this script makes them again at any time.
 """
@@ -39,6 +43,7 @@ KEY_RE = re.compile(r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-(ssh-ed2551
 ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 CPU_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*$")
 FS = ("ext4", "xfs")
+DISK_CACHE = ("none", "directsync", "writethrough", "writeback", "unsafe")   # Proxmox's cache modes
 MIRROR_RE = re.compile(r"^https?://[^\s/]+(/[^\s]*)?[^/\s]$")
 TZ_RE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$")
 
@@ -155,6 +160,11 @@ def site_values(cfg: dict, root: Path, name: str | None) -> tuple[dict, list[str
             out["cpu_type"] = str(tpl["cpu_type"])
         else:
             bad.append(f"{where}.cpu_type {tpl['cpu_type']!r} is not a CPU type (x86-64-v2-AES, x86-64-v3, host)")
+    if tpl.get("disk_cache"):
+        if tpl["disk_cache"] in DISK_CACHE:
+            out["disk_cache"] = str(tpl["disk_cache"])
+        else:
+            bad.append(f"{where}.disk_cache {tpl['disk_cache']!r} must be one of {', '.join(DISK_CACHE)}")
     keys = tpl.get("root_ssh_keys") or []
     if not isinstance(keys, list) or any(not isinstance(k, str) or not KEY_RE.match(k.strip()) for k in keys):
         bad.append(f"{where}.root_ssh_keys must be a list of public keys (ssh-ed25519 AAAA… comment)")
@@ -209,6 +219,11 @@ def site_values(cfg: dict, root: Path, name: str | None) -> tuple[dict, list[str
     return out, bad
 
 
+def builds_templates(st: dict) -> bool:
+    """The default site always may; another site only with its own sites[].templates block (GitHub issue #194)."""
+    return bool(st["default"] or isinstance(st["settings"].get("templates"), dict))
+
+
 def render(st: dict, values: dict, wanted: set[str], rel_dir: str) -> str:
     label = f"site {st['name']}" if st["name"] else "the site"
     head = (f"# Generated from homelab.yaml ({label}: proxmox, templates) by packer_vars.py of the homelab-manager "
@@ -226,7 +241,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--site", help="site name (default: the default site)")
-    g.add_argument("--all", action="store_true", help="every site with a Proxmox")
+    g.add_argument("--all", action="store_true", help="every site with a Proxmox that builds templates")
     ap.add_argument("--check", action="store_true", help="compare instead of writing")
     ap.add_argument("--stdout", action="store_true", help="print the files instead of writing them")
     a = ap.parse_args(argv)
@@ -249,8 +264,12 @@ def run(a) -> int:
     rc = 0
     for name in targets:
         st = hmlib.site(cfg, name)
-        values, bad = site_values(cfg, root, name)
         title = hmlib.site_title(st) if st["name"] else "default site"
+        if a.all and not builds_templates(st):
+            print(f"{title}: skipped — no sites[{st['name']}].templates block, so it builds no templates "
+                  "(add one to build on this site)", file=sys.stderr)
+            continue
+        values, bad = site_values(cfg, root, name)
         if bad:
             print(f"{title}: not written —\n" + "\n".join(f"  - {b}" for b in bad), file=sys.stderr)
             rc = 1

@@ -1,4 +1,4 @@
-"""packer_vars.py: the Packer site files from homelab.yaml (GitHub issues #181, #182, #189)."""
+"""packer_vars.py: the Packer site files from homelab.yaml (GitHub issues #181, #182, #189, #193, #194)."""
 import os
 import shutil
 import sys
@@ -37,7 +37,8 @@ class PackerVarsTests(unittest.TestCase):
     def test_one_site_writes_each_build_directory(self):
         self.set("templates.build_network.vlan=Build", f'templates.root_ssh_keys=["{KEY}"]',
                  'templates.site_env={"CA_URL": "https://ca.example/root.pem", "AGENT": true}',
-                 "templates.lvm.root_gib=12", "templates.lvm.fs=xfs", "templates.mirrors.rocky=https://mirror.example/rocky")
+                 "templates.lvm.root_gib=12", "templates.lvm.fs=xfs", "templates.mirrors.rocky=https://mirror.example/rocky",
+                 "templates.disk_cache=writeback")
         r = self.pv()
         self.assertEqual(r.returncode, 0, r.stderr)
         for build in ("linux", "debian-iso", "rocky-iso"):
@@ -53,6 +54,8 @@ class PackerVarsTests(unittest.TestCase):
         self.assertIn('site_env = {\n  CA_URL = "https://ca.example/root.pem"\n  AGENT  = "true"\n}', linux)
         self.assertNotIn("root_lv_mib", linux)                        # only what packer/linux declares
         self.assertNotIn("rocky_mirror", linux)
+        self.assertNotIn("disk_cache", linux)                         # #193: a clone keeps the base image's disk
+        self.assertIn('disk_cache         = "writeback"', self.read("debian-iso"))
         rocky = self.read("rocky-iso")
         self.assertIn("root_lv_mib        = 12288", rocky)
         self.assertIn('root_fs            = "xfs"', rocky)
@@ -73,6 +76,7 @@ class PackerVarsTests(unittest.TestCase):
                  ('templates.root_ssh_keys=["not a key"]', "must be a list of public keys"),
                  ("templates.lvm.disk_gib=8", "too small for root and swap"),
                  ("templates.mirrors.debian=https://deb.example/debian/", "without a trailing slash"),
+                 ("templates.disk_cache=fast", "disk_cache 'fast' must be one of none, directsync"),
                  ('templates.site_env={"ca-url": "x"}', "site_env must map variable names"),
                  ("templates.node=", "no build node")]
         for pair, msg in cases:
@@ -98,6 +102,14 @@ class PackerVarsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("set sites[offsite].templates.build_network", r.stderr)
         self.assertIn("is not used for another site", r.stderr)
+        self.assertEqual(list((self.d / "packer/linux").glob("site-offsite*")), [])
+        # #194: a site without its own templates block builds none: --all skips it, --site still says why
+        r = self.pv("--all", "--check")
+        self.assertNotIn("not written", r.stderr)
+        self.assertIn("offsite: skipped — no sites[offsite].templates block", r.stderr)
+        self.assertNotIn("site-offsite", r.stdout)
+        self.assertEqual(self.pv("--all").returncode, 0)
+        self.assertEqual(self.pv("--all", "--check").returncode, 0)
         self.assertEqual(list((self.d / "packer/linux").glob("site-offsite*")), [])
         self.set("sites[offsite].templates.build_network.ip=198.51.100.250/24",
                  "sites[offsite].templates.build_network.gateway=198.51.100.1",
