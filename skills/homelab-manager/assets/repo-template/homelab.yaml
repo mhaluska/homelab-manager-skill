@@ -81,15 +81,26 @@ defaults:
   vm: {cores: 2, memory_mib: 2048, disk_gib: 20}
   lxc: {cores: 1, memory_mib: 512, disk_gib: 8}
 
-templates:
+templates:                                  # packer_vars.py writes the Packer site files from this block
   naming: "tpl-{distro}{version}-{date}"   # e.g. tpl-rocky9-20261116
   keep_versions: 3                          # older unused versions may be removed (with approval)
-  build_network:                            # static IP for Packer builds (cloud images have no guest agent yet)
-    ip: ""                                  # e.g. 10.0.10.250/24
+  node: ""                                  # build node; empty = proxmox.default_node
+  storage: ""                               # template disk storage; empty = that node's default_storage
+  build_network:                            # static IP for Packer builds (cloud images have no guest agent yet);
+    ip: ""                                  #   per site: another site sets its own (sites[].templates), e.g. 10.0.10.250/24
     gateway: ""
     bridge: ""
+    vlan: ""                                # VLAN tag of the build NIC (ID or network.vlans name); empty = untagged
+    dns: ""                                 # DNS server of the build VM; empty = the node's (ISO builds need one)
   sshd_hardening: true                      # new templates allow SSH keys only (no password logins)
   unattended_updates: distro                # distro (as the image ships) | security | off (patch playbooks only)
+  cpu_type: ""                              # empty = x86-64-v2-AES (Rocky 10: x86-64-v3); host = the node's CPU
+  root_ssh_keys: []                         # public keys for root logins on VMs from new templates (empty: none)
+  # ISO builds only (packer/debian-iso, packer/rocky-iso: LVM layout; references/templates.md "ISO builds")
+  iso_storage: ""                           # file storage with iso content for the ISO download; empty = local
+  lvm: {disk_gib: 25, root_gib: 10, swap_gib: 2}   # also vg (default debian / rhel) and fs (ext4 / xfs)
+  mirrors: {debian: "", rocky: ""}          # install mirrors; empty = deb.debian.org / dl.rockylinux.org
+  timezone: ""                              # empty = Etc/UTC
 
 opentofu:
   environment: homelab

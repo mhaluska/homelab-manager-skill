@@ -250,16 +250,25 @@ def config_value(cfg: dict, key: str, default=None):
     return get(cfg, key, default)
 
 
+# templates keys that name one site's network or Proxmox objects: another site never inherits the top-level (the
+# default site's) value, which would build on the wrong network or a node that isn't there (GitHub issue #189)
+SITE_ONLY_TEMPLATE_KEYS = ("build_network", "node", "storage", "iso_storage")
+
+
 def site_config(cfg: dict, name: str | None = None) -> dict:
-    """cfg as seen from one site: its own vmid_ranges / vmid_scheme / templates in place of the top-level ones."""
+    """cfg as seen from one site: its own vmid_ranges / vmid_scheme / templates in place of the top-level ones.
+    A site other than the default inherits the top-level templates keys except SITE_ONLY_TEMPLATE_KEYS."""
     s = site(cfg, name)
     out = dict(cfg)
+    if not s["default"] and isinstance(cfg.get("templates"), dict):
+        out["templates"] = {k: v for k, v in cfg["templates"].items() if k not in SITE_ONLY_TEMPLATE_KEYS}
     for k, v in s["settings"].items():
-        out[k] = {**cfg[k], **v} if k == "templates" and isinstance(cfg.get(k), dict) else v
+        out[k] = {**out[k], **v} if k == "templates" and isinstance(out.get(k), dict) else v
     return out
 
 
-# Packer build settings under templates: (and sites[].templates), written into the site's pkrvars file (#158)
+# Packer build settings under templates: (and sites[].templates), written into the site's pkrvars file (#158) by
+# packer_vars.py (#189)
 TEMPLATE_BUILD = {"sshd_hardening": (True, False), "unattended_updates": ("distro", "security", "off")}
 
 

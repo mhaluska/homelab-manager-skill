@@ -43,6 +43,8 @@ discovery/zabbix-upstream/
 .vscode/
 .idea/
 
-# Packer build manifests are summarised into docs/templates.md
+# Packer build manifests are summarised into docs/templates.md; site variables come from homelab.yaml
+# (packer_vars.py) and hold the build address and keys
 packer/**/manifest.json
 packer/**/site.pkrvars.hcl
+packer/**/site-*.pkrvars.hcl

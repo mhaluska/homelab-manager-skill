@@ -356,6 +356,9 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
     tokens = token_user_acls(target)
     if tokens:
         out.append(tokens)
+    ignore = site_pkrvars_ignore(target)
+    if ignore:
+        out.append(ignore)
     site_files = discovery_site_files(target)
     if site_files:
         out.append(site_files)
@@ -365,6 +368,25 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
             out.append(stale_key)
     # a file replaced whole needs none of the older patches to it
     return out[:first] + [o for o in out[first:] if not any(o[0].startswith(r + ":") for r in replaced)]
+
+
+SITE_PKRVARS_IGNORE = "packer/**/site-*.pkrvars.hcl"
+
+
+def site_pkrvars_ignore(target: Path):
+    """Until 0.66.0 .gitignore covered site.pkrvars.hcl only: another site's site-<name>.pkrvars.hcl (build address,
+    root keys) could be committed (GitHub issue #189)."""
+    f = target / ".gitignore"
+    if not f.is_file() or not (target / "packer").is_dir():
+        return None
+    if SITE_PKRVARS_IGNORE in f.read_text().splitlines():
+        return None
+
+    def patch():
+        cur = f.read_text().splitlines()
+        at = cur.index("packer/**/site.pkrvars.hcl") + 1 if "packer/**/site.pkrvars.hcl" in cur else len(cur)
+        hmlib.atomic_write(f, "\n".join(cur[:at] + [SITE_PKRVARS_IGNORE] + cur[at:]) + "\n")
+    return (f".gitignore: add {SITE_PKRVARS_IGNORE} (the Packer variables of other sites: build address, keys)", patch)
 
 
 def discovery_site_files(target: Path):

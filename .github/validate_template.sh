@@ -35,18 +35,25 @@ check tofu -chdir="$REPO/tofu/environments/homelab" test -no-color
 
 step "Packer"
 export PROXMOX_URL=https://192.0.2.10:8006/api2/json PROXMOX_USERNAME='ci@pve!ci' PROXMOX_TOKEN=00000000-0000-0000-0000-000000000000
-# per-site and per-build values the skill passes from homelab.yaml (documentation addresses only)
-site_vars=(-var node=pve1 -var storage=local-lvm -var bridge=vmbr0 -var build_ip=192.0.2.250/24
-           -var build_gateway=192.0.2.1 -var base_vm_id=9000 -var vm_id=9100 -var build_date=20260101)
+# the site file as packer_vars.py writes it from homelab.yaml (documentation addresses only), plus the per-build
+# values the skill passes (base_vm_id only where the build clones a base)
+(cd "$REPO" && python3 "$ROOT/skills/homelab-manager/scripts/config_set.py" proxmox.default_node=pve1 \
+   proxmox.default_storage=local-lvm templates.build_network.ip=192.0.2.250/24 templates.build_network.gateway=192.0.2.1 \
+   templates.build_network.bridge=vmbr0 templates.build_network.vlan=20 templates.build_network.dns=192.0.2.53 \
+   'templates.root_ssh_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam ci"]' \
+   >/dev/null && python3 "$ROOT/skills/homelab-manager/scripts/packer_vars.py" >/dev/null) \
+  || { echo "packer_vars.py failed"; fail=1; }
 check packer fmt -check -recursive "$REPO/packer"
 for dir in "$REPO"/packer/*/; do
   [ -n "$(ls "$dir"/*.pkr.hcl 2>/dev/null)" ] || continue
   check packer init "$dir" >/dev/null
+  build_vars=(-var-file="$dir"site.pkrvars.hcl -var vm_id=9100 -var build_date=20260101)
+  grep -q 'variable "base_vm_id"' "$dir"*.pkr.hcl && build_vars+=(-var base_vm_id=9000)
   vars=("$dir"distros/*.pkrvars.hcl)
   if [ -e "${vars[0]}" ]; then
-    for v in "${vars[@]}"; do check packer validate "${site_vars[@]}" -var-file="$v" "$dir"; done
+    for v in "${vars[@]}"; do check packer validate -var-file="$v" "${build_vars[@]}" "$dir"; done
   else
-    check packer validate "${site_vars[@]}" "$dir"
+    check packer validate "${build_vars[@]}" "$dir"
   fi
 done
 

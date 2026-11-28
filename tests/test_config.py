@@ -133,7 +133,7 @@ class ConfigSetTests(unittest.TestCase):
 
     def test_scalars_inline_maps_new_keys_and_delete(self):
         r = run("config_set.py", "site.domain=home.arpa", "proxmox.verify_tls=false", "defaults.vm.cores=4",
-                'defaults.ssh_public_keys=["ssh-ed25519 AAAA me@mac"]', "templates.build_network.dns+=10.0.10.1",
+                'defaults.ssh_public_keys=["ssh-ed25519 AAAA me@mac"]', "templates.build_network.search+=10.0.10.1",
                 "--delete", "discovery.ignore_unmanaged", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('  domain: "home.arpa"        # e.g. home.arpa\n', self.f.read_text())
@@ -141,7 +141,7 @@ class ConfigSetTests(unittest.TestCase):
         cfg = json.loads(yq(".", self.f))
         self.assertEqual(cfg["defaults"]["vm"], {"cores": 4, "memory_mib": 2048, "disk_gib": 20})
         self.assertEqual(cfg["defaults"]["ssh_public_keys"], ["ssh-ed25519 AAAA me@mac"])
-        self.assertEqual(cfg["templates"]["build_network"]["dns"], ["10.0.10.1"])
+        self.assertEqual(cfg["templates"]["build_network"]["search"], ["10.0.10.1"])
         self.assertEqual(cfg["discovery"], None)
         self.assertEqual(len(self.f.read_text().splitlines()), len(self.orig.splitlines()))
 
