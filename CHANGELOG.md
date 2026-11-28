@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.68.0 — 2026-11-28
 
 Safer patching on standalone Proxmox nodes and clearer reboots, a baseline for new LXC containers, Zabbix
 maintenance windows for whole group trees, and a handful of fixes for multi-site setups.
