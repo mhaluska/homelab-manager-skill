@@ -13,7 +13,8 @@ patch-linux.yml uses it when an LXC guest it rebooted comes back stopped instead
 for LXC) and waits up to --timeout seconds; a guest still running then is left running and reported (exit 1),
 never forced. `stop` is the hard way, like pulling the power: only when a shutdown did not work, with the user's
 yes. A guest that is already stopped is left alone (GitHub issue #155).
---site NAME: a guest of another site's Proxmox (sites: in homelab.yaml), with that site's tokens.
+--site NAME: a guest of another site's Proxmox (sites: in homelab.yaml), with that site's tokens. Without it, a
+guest that is an inventory host takes its site from the inventory, like pve_snapshot.py (GitHub issue #197).
 """
 from __future__ import annotations
 
@@ -88,17 +89,19 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="status: print {guest: status} as JSON")
     ap.add_argument("--timeout", type=int, help="start: seconds to wait for running (default 120); "
                                                 "shutdown: seconds the guest gets to shut down (default 180)")
-    ap.add_argument("--site", help="the site whose Proxmox holds the guests (default: the default site)")
+    ap.add_argument("--site", help="the site whose Proxmox holds the guests (default: from the inventory, else the "
+                                   "default site)")
     a = ap.parse_args()
     try:
         cfg = hmlib.load_config()
-        px = hmlib.proxmox_site(cfg, a.site)
+        site = a.site or hmlib.infer_site(cfg, a.guests, prog="pve_guest")
+        px = hmlib.proxmox_site(cfg, site)
         secret = hmlib.proxmox_token_name(px, "read_only" if a.action == "status" else "provisioning")
         pve = PVE(hmlib.pick_endpoint(px), hmlib.read_secret(cfg, secret), hmlib.proxmox_ssl_context(cfg, px))
     except hmlib.ConfigError as e:
         print(f"pve_guest: {e}", file=sys.stderr)
         return 3
-    guests = find_guests(pve, a.guests)
+    guests = find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
     if a.action == "status":
         res = {w: status(pve, g) for w, g in zip(a.guests, guests)}
         print(json.dumps(res, indent=2) if a.json else "\n".join(f"{w}: {s}" for w, s in res.items()))

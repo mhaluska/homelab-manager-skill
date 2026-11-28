@@ -824,6 +824,33 @@ def target_site(cfg: dict, managed: dict, key: str) -> dict | None:
     return site_of_address(cfg, str((found[1].get("ansible_host") if found else None) or key))
 
 
+def infer_site(cfg: dict, guests: list[str], managed: dict | None = None, prog: str = "") -> str | None:
+    """The site of guests named without --site (GitHub issue #83): the inventory site_<name> group of a guest
+    that is an inventory host, else the site whose ranges hold its ansible_host. VMIDs and unknown names say
+    nothing. None: the default site. Guests of different sites are refused (VMIDs repeat across sites). Used by
+    every script that takes guests and --site (pve_snapshot.py, pve_guest.py: #197); prog names it in the note."""
+    names = [g for g in guests if not g.isdigit()]
+    if len(sites(cfg)) < 2 or not names:
+        return None
+    if managed is None:
+        managed, _ = load_ansible(Path(cfg["_root"]))
+    found = {g: st for g in names if (st := target_site(cfg, managed, g))}
+    by_site = sorted({st["name"] for st in found.values()})
+    if len(by_site) > 1:
+        raise ConfigError("guests of different sites (" + ", ".join(f"{g}: {st['name']}" for g, st
+                          in sorted(found.items())) + "): run once per site with --site.")
+    if not by_site or found[next(iter(found))]["default"]:
+        return None
+    print(f"{prog or 'homelab-manager'}: site {by_site[0]} (from the inventory; --site to override)", file=sys.stderr)
+    return by_site[0]
+
+def site_hint(cfg: dict, site_name: str | None) -> str:
+    """For a guest not found: which site's Proxmox was asked, when there are several (GitHub issue #197)."""
+    if len(sites(cfg)) < 2:
+        return ""
+    name = site(cfg, site_name)["name"] or "default"
+    return f"(asked site {name}'s Proxmox; a guest of another site: --site NAME)"
+
 # --------------------------------------------------------------------------- scan scope
 
 def _networks(items, ranges: bool = False) -> list:

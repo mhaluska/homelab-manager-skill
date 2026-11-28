@@ -493,6 +493,27 @@ class PveSnapshotTests(unittest.TestCase):  # issue 37
         self.assertIn("guests of different sites (jump: offsite, web01: lab)", str(e.exception))
         self.assertIsNone(self.s.infer_site({"_root": "/x", "proxmox": {"endpoint": "x"}}, ["jump"], managed))
 
+    def test_pve_guest_takes_the_site_from_the_inventory(self):  # GitHub issue #197
+        import hmlib
+        import pve_guest
+        cfg = {"_root": "/nonexistent", "proxmox": {"endpoint": "https://pve1.example:8006"},
+               "sites": [{"name": "home"}, {"name": "offsite", "proxmox": {"endpoint": "https://pve-off.example:8006"}}]}
+        managed = {"jump": {"ansible_host": "10.0.0.9", "_groups_all": ["linux", "site_offsite"]}}
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(hmlib.infer_site(cfg, ["jump"], managed, "pve_guest"), "offsite")
+        self.assertIn("pve_guest: site offsite (from the inventory", err.getvalue())
+        self.assertIn("hmlib.infer_site(cfg, a.guests", (SCRIPTS / "pve_guest.py").read_text())
+        self.assertIs(pve_guest.find_guests, self.s.find_guests)
+        hint = hmlib.site_hint(cfg, None)
+        self.assertEqual(hint, "(asked site home's Proxmox; a guest of another site: --site NAME)")
+        self.assertEqual(hmlib.site_hint({"_root": "/x", "proxmox": {"endpoint": "x"}}, None), "")
+        with self.assertRaises(SystemExit) as e:
+            self.s.find_guests(self.pve, ["nope"], hint)
+        self.assertEqual(str(e.exception), "No VM or container 'nope' in the cluster. " + hint)
+        with self.assertRaises(SystemExit) as e:
+            self.s.find_guests(self.pve, ["tpl"], hint)
+        self.assertNotIn("--site", str(e.exception))                     # a template: not a site question
+
     def test_resolves_guests_by_vmid_or_name(self):
         gs = self.s.find_guests(self.pve, ["web01", "901"])
         self.assertEqual([(g["vmid"], g["type"], g["node"]) for g in gs], [(101, "qemu", "pve1"), (901, "lxc", "pve2")])

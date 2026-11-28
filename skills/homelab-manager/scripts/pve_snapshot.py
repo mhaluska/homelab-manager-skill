@@ -71,12 +71,13 @@ def resolve(pve: PVE, wanted: list[str]) -> tuple[dict[str, dict], dict[str, str
     return found, problems
 
 
-def find_guests(pve: PVE, wanted: list[str]) -> list[dict]:
-    """Resolve VMIDs or names to cluster resources; exits on the first one that isn't a snapshottable guest."""
+def find_guests(pve: PVE, wanted: list[str], hint: str = "") -> list[dict]:
+    """Resolve VMIDs or names to cluster resources; exits on the first one that isn't a snapshottable guest.
+    hint: added to a "No VM or container" answer (which site was asked, GitHub issue #197)."""
     found, problems = resolve(pve, wanted)
     for w in wanted:
         if w in problems:
-            raise SystemExit(problems[w])
+            raise SystemExit(problems[w] + (f" {hint}" if hint and problems[w].startswith("No VM") else ""))
     return [found[w] for w in wanted]
 
 
@@ -144,23 +145,7 @@ def label(g: dict) -> str:
 
 
 def infer_site(cfg: dict, guests: list[str], managed: dict | None = None) -> str | None:
-    """The site of guests named without --site (GitHub issue #83): the inventory site_<name> group of a guest
-    that is an inventory host, else the site whose ranges hold its ansible_host. VMIDs and unknown names say
-    nothing. None: the default site. Guests of different sites are refused (VMIDs repeat across sites)."""
-    names = [g for g in guests if not g.isdigit()]
-    if len(hmlib.sites(cfg)) < 2 or not names:
-        return None
-    if managed is None:
-        managed, _ = hmlib.load_ansible(Path(cfg["_root"]))
-    found = {g: st for g in names if (st := hmlib.target_site(cfg, managed, g))}
-    by_site = sorted({st["name"] for st in found.values()})
-    if len(by_site) > 1:
-        raise hmlib.ConfigError("guests of different sites (" + ", ".join(f"{g}: {st['name']}" for g, st
-                                in sorted(found.items())) + "): run once per site with --site.")
-    if not by_site or found[next(iter(found))]["default"]:
-        return None
-    print(f"pve_snapshot: site {by_site[0]} (from the inventory; --site to override)", file=sys.stderr)
-    return by_site[0]
+    return hmlib.infer_site(cfg, guests, managed, "pve_snapshot")
 
 
 def main() -> int:
@@ -209,7 +194,7 @@ def main() -> int:
             for w, why in res["no_snapshot"].items():
                 print(f"{w}: can't be snapshotted — {why}")
         return 0 if not (res["not_a_guest"] or res["no_snapshot"]) else 1
-    guests = find_guests(pve, a.guests)
+    guests = find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
 
     if a.action == "list":
         for g in guests:
