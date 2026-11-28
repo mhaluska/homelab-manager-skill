@@ -299,6 +299,79 @@ def storage_findings(px: dict, snap: dict) -> list[str] | None:
     return found
 
 
+NO_FILES = {"zfspool", "zfs", "lvm", "lvmthin", "rbd", "iscsi", "iscsidirect"}   # block storage: no import/iso files
+
+
+def _hcl_obj(text: str):
+    """An HCL object literal `{…}` as {name: value}: nested objects as dicts, quoted strings unquoted, anything
+    else as its raw text. Attributes end at a newline or a comma (`{ a = 1, b = "x" }`)."""
+    import tofu_import_plan as tip
+    masked = tip.mask(text)
+    if masked[:1] != "{":
+        return None
+    depth, a, b = 0, list(text), list(masked)
+    for i, c in enumerate(masked):    # commas between attributes become newlines (same length: spans stay valid)
+        depth += (c in "{[(") - (c in "}])")
+        if c == "," and depth == 1:
+            a[i] = b[i] = "\n"
+    text, masked = "".join(a), "".join(b)
+    out = {}
+    for k, vs, ve in tip.assignments(text, masked, 1, tip.closing(masked, 0)):
+        v = text[vs:ve].strip()
+        out[k] = _hcl_obj(v) if v.startswith("{") else v[1:-1] if len(v) >= 2 and v[0] == v[-1] == '"' else v
+    return out
+
+
+def base_image_storage(tfvars_text: str) -> list[tuple[str, str, str, str]]:
+    """[(base image, node, storage, content type)] where each base_images entry of an environment downloads its
+    file: the module's choice (node_datastores[node].image_datastore, defaults.image_datastore, the node's or the
+    default datastore). Node '' = defaults.node unset."""
+    import tofu_import_plan as tip
+    _, blocks = tip.top(tfvars_text)
+    val = lambda k: _hcl_obj(tfvars_text[slice(*blocks[k])]) if k in blocks else None
+    obj = lambda v: v if isinstance(v, dict) else {}
+    s = lambda v: v if isinstance(v, str) else ""
+    d = obj(val("defaults"))
+    out = []
+    for name, e in obj(val("base_images")).items():
+        e = obj(e)
+        node = s(e.get("node")) or s(d.get("node"))
+        nd = obj(obj(d.get("node_datastores")).get(node))
+        store = next((v for v in (s(nd.get("image_datastore")), s(d.get("image_datastore")),
+                                  s(nd.get("datastore")), s(d.get("datastore"))) if v), "")
+        out.append((name, node, store, s(e.get("content_type")) or "import"))
+    return out
+
+
+def image_storage_findings(env_dir: Path, snap: dict) -> list[str]:
+    """Base images whose storage is missing on the node or can't hold the download (GitHub issue #183): Proxmox
+    accepts the plan and fails only at apply."""
+    f = env_dir / "homelab.auto.tfvars"
+    if not f.is_file() or not snap.get("storage"):
+        return []
+    store = {(s.get("node"), s.get("storage")): s for s in snap["storage"]}
+    found, seen = [], set()
+    for name, node, st, need in base_image_storage(f.read_text(errors="replace")):
+        if not node or not st or (node, st, need) in seen:
+            continue
+        seen.add((node, st, need))
+        s = store.get((node, st))
+        fit = sorted(x.get("storage") for x in snap["storage"] if x.get("node") == node
+                     and need in str(x.get("content") or "").split(","))
+        alt = f" ({', '.join(f'`{x}`' for x in fit)} on {node} takes it)" if fit else \
+              f" (none on {node} does: adding `{need}` to a dir/NFS/CIFS storage is a storage change for the user's yes)"
+        if s is None:
+            found.append(f"- base image `{name}`: storage `{st}` is not on {node}.")
+        elif need not in str(s.get("content") or "").split(","):
+            how = (f"a {s.get('type')} storage can't hold `{need}` files — set defaults.image_datastore to a "
+                   f"dir/NFS/CIFS storage that takes it" if s.get("type") in NO_FILES
+                   else f"it doesn't take `{need}` content ({s.get('content') or 'none'}) — add it, or set "
+                        "defaults.image_datastore to a storage that takes it")
+            found.append(f"- base image `{name}` downloads to `{st}` on {node}: {how}{alt}. The plan passes, "
+                         "the apply fails.")
+    return found
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--env")
@@ -449,8 +522,10 @@ def main():
 
     for st, p in snaps:
         found = storage_findings(st["proxmox"] or {}, p)
-        if found is None:
+        img = image_storage_findings(root / "tofu" / "environments" / hmlib.tofu_env(cfg, st["name"]), p)
+        if found is None and not img:
             continue
+        found = (found or []) + img
         L += [f"## Storage{in_site(st)}", ""]
         if found:
             issues += len(found)

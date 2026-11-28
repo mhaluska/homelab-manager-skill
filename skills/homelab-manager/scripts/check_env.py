@@ -514,6 +514,42 @@ def check_tofu_sites(cfg):
     return out
 
 
+def check_tofu_defaults(cfg):
+    """Each environment's tfvars `defaults` against homelab.yaml `defaults` (GitHub issue #183): a site scaffolded
+    before admin_user / ssh_public_keys were set keeps them empty, and new VMs get no admin user or keys.
+    Only reports; tfvars are user data."""
+    if not cfg or not hmlib.get(cfg, "components.proxmox", True):
+        return []
+    try:
+        all_sites = hmlib.sites(cfg)
+    except hmlib.ConfigError:
+        return []
+    import tofu_import_plan as tip
+    want_user = str(hmlib.get(cfg, "defaults.admin_user", "") or "")
+    want_keys = hmlib.get(cfg, "defaults.ssh_public_keys", []) or []
+    root, out = Path(cfg["_root"]), []
+    for st in all_sites:
+        env = hmlib.tofu_env(cfg, st["name"])
+        f = root / "tofu" / "environments" / env / "homelab.auto.tfvars"
+        if not f.is_file():
+            continue
+        tv = tip.read_tfvars(f.read_text(errors="replace"))
+        if not tv["has_defaults"]:
+            continue
+        d, gaps = tv["defaults"], []
+        if want_user and not d.get("admin_user"):
+            gaps.append(f'admin_user = "{hmlib.clean(want_user, 40)}"')
+        keys = d.get("ssh_public_keys")
+        if want_keys and (keys in (None, [], "[]") or (isinstance(keys, str) and not keys.strip("[] \n\t"))):
+            gaps.append(f"ssh_public_keys = homelab.yaml defaults.ssh_public_keys ({len(want_keys)} key(s))")
+        if gaps:
+            out.append({"check": f"tofu:defaults:{env}", "ok": None,
+                        "detail": f"tofu/environments/{env}/homelab.auto.tfvars defaults leave empty what homelab.yaml "
+                                  f"sets — new VMs get no admin user or keys; copy in (with the user's yes): "
+                                  + "; ".join(gaps)})
+    return out
+
+
 # Targets need a Python that the controller's ansible-core still supports. EL8 ships Python 3.6, which
 # ansible-core 2.17 dropped: such hosts need e.g. python3.12 from AppStream and ansible_python_interpreter.
 EL8_GROUP = re.compile(r"^(el|rhel|rocky|alma|almalinux|centos|centos_?stream|ol|oracle|oraclelinux)_?8$", re.I)
@@ -679,7 +715,7 @@ def main(argv):
     if "--keychain" in argv:
         results += check_keychain_selftest()
     results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_token_privileges(cfg)
-                + check_tofu_sites(cfg)
+                + check_tofu_sites(cfg) + check_tofu_defaults(cfg)
                 + check_ansible_targets(cfg)
                 + check_site_ambiguity(cfg)
                 + check_zabbix(cfg)

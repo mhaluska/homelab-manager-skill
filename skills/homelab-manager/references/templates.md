@@ -44,6 +44,12 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
 2. Base still current? If the distro has a newer point release, add a new `base_images`
    entry (new name + VMID) → plan (`+2`: download + VM) → apply with approval.
    Otherwise reuse the existing base — package updates happen in Packer anyway.
+   The download needs a file storage on the node with `import` content (`iso` for `.img` entries with
+   `content_type = "iso"`): a dir/NFS/CIFS storage, never a zfspool or LVM, which the module falls back to when
+   `defaults.image_datastore` is unset. Check the snapshot's storage content (`proxmox_inventory.py` lists it; the
+   drift report's Storage section flags a base whose storage can't take it) and set `defaults.image_datastore`.
+   If no storage has it, adding `import` to one is a storage change for the user's yes. Proxmox accepts the
+   plan either way and fails only at apply.
 3. Generate `packer/linux/site.pkrvars.hcl` from `homelab.yaml` (node, storage,
    `templates.build_network`, `templates.sshd_hardening` and `templates.unattended_updates`, each its default
    when unset). Build IP must be free: check `discovery/network.json` and ping it first.

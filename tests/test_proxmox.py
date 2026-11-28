@@ -1203,6 +1203,58 @@ class ProxmoxTlsAndPermissionTests(unittest.TestCase):
         with unittest.mock.patch.object(self.hmlib, "read_secret", side_effect=self.hmlib.ConfigError("no item")):
             self.assertEqual(rows(), [])                                                # read-only setups
 
+    def test_base_image_storage(self):  # GitHub issue #183: a zfspool can't hold the download, found at apply only
+        import drift_report
+        tfvars = """defaults = {
+  node      = "pve1"
+  datastore = "tank"   # zfspool
+  node_datastores = {
+    pve2 = { datastore = "pve2-zfs", image_datastore = "pve2-dir" }
+  }
+}
+base_images = {
+  "base-debian13-a" = { distro = "debian", vm_id = 9000 }
+  "base-rocky9-b" = {
+    distro       = "rocky"
+    node         = "pve2"
+    content_type = "iso"
+  }
+}
+"""
+        self.assertEqual(drift_report.base_image_storage(tfvars),
+                         [("base-debian13-a", "pve1", "tank", "import"), ("base-rocky9-b", "pve2", "pve2-dir", "iso")])
+        snap = {"storage": [{"node": "pve1", "storage": "tank", "type": "zfspool", "content": "images"},
+                            {"node": "pve1", "storage": "local", "type": "dir", "content": "iso,import"},
+                            {"node": "pve2", "storage": "pve2-dir", "type": "dir", "content": "vztmpl"}]}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "homelab.auto.tfvars").write_text(tfvars)
+            found = drift_report.image_storage_findings(Path(d), snap)
+            self.assertEqual(len(found), 2, found)
+            self.assertIn("a zfspool storage can't hold `import` files", found[0])
+            self.assertIn("(`local` on pve1 takes it)", found[0])
+            self.assertIn("doesn't take `iso` content (vztmpl)", found[1])
+            self.assertIn("adding `iso` to a dir/NFS/CIFS storage is a storage change", found[1])
+            (Path(d) / "homelab.auto.tfvars").write_text(tfvars.replace('datastore = "tank"', 'datastore = "tank"\n'
+                                                                        '  image_datastore = "local"'))
+            self.assertEqual(len(drift_report.image_storage_findings(Path(d), snap)), 1)   # pve1 fixed
+
+    def test_tofu_defaults_left_empty(self):  # GitHub issue #183
+        ce = self.check_env
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d, "tofu/environments/homelab")
+            env.mkdir(parents=True)
+            f = env / "homelab.auto.tfvars"
+            f.write_text('defaults = {\n  node = "pve1"\n  admin_user      = "" # TODO\n  ssh_public_keys = []\n}\n')
+            cfg = {"_root": d, "proxmox": {"endpoint": "https://pve1.example:8006"},
+                   "defaults": {"admin_user": "ops", "ssh_public_keys": ["ssh-ed25519 AAAA k"]}}
+            rows = ce.check_tofu_defaults(cfg)
+            self.assertEqual(rows[0]["check"], "tofu:defaults:homelab")
+            self.assertIn('admin_user = "ops"', rows[0]["detail"])
+            self.assertIn("ssh_public_keys = homelab.yaml defaults.ssh_public_keys (1 key(s))", rows[0]["detail"])
+            f.write_text('defaults = {\n  admin_user = "ops"\n  ssh_public_keys = [\n    "ssh-ed25519 AAAA k",\n  ]\n}\n')
+            self.assertEqual(ce.check_tofu_defaults(cfg), [])
+            self.assertEqual(ce.check_tofu_defaults({**cfg, "defaults": {}}), [])      # nothing set in homelab.yaml
+
     def test_fallback_endpoints(self):  # GitHub issue 98
         from unittest import mock
         h, ce = self.hmlib, self.check_env
