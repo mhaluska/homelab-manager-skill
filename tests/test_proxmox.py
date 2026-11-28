@@ -1149,6 +1149,58 @@ class PveNodePlanTests(unittest.TestCase):  # issue 23
         self.assertEqual(plans()["offsite"]["pve1"]["site"], "offsite")      # kept
 
 
+class LxcBaselineTests(unittest.TestCase):  # GitHub issue #191
+    PB = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/lxc-baseline.yml"
+    SH = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/files/lxc-baseline.sh"
+
+    def test_script_runs_in_the_container_never_on_the_node(self):
+        pb = self.PB.read_text()
+        self.assertIn("argv: [pct, exec, \"{{ item }}\", --, /bin/bash, -s]", pb)       # the script on stdin
+        self.assertIn("stdin: \"{{ hm_settings }}\\n{{ lookup('ansible.builtin.file', 'files/lxc-baseline.sh') }}\"", pb)
+        self.assertNotIn("proxmox_pct_remote", pb)
+        pw = pb.split("- name: Root's console password")[1].split("- name:")[0]
+        self.assertIn("no_log: true", pw)
+        self.assertNotIn("root_password_hash", pb.split("hm_settings: |")[1].split("root_password_hash:")[0])
+        sh = self.SH.read_text()
+        self.assertIn("is-system-running", sh.split("dnf -y upgrade")[0])          # first-boot jobs before apt
+        self.assertIn("make-ssl-cert generate-default-snakeoil --force-overwrite", sh)
+        self.assertLess(sh.index("install -d -m 755 /run/sshd"), sh.index("\nsshd -t\n"))
+        self.assertIn("openssh-server", sh.split("debian|ubuntu)")[0])               # stock Rocky has no sshd
+        self.assertEqual(subprocess.run(["bash", "-n", str(self.SH)]).returncode, 0)
+
+    def test_settings_from_the_nodes_site(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("needs ansible-playbook")
+        play = json.loads(subprocess.run(["yq", "-o=json", ".", str(self.PB)], capture_output=True, text=True,
+                                         check=True).stdout)[0]
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "ansible/playbooks").mkdir(parents=True)
+        (d / "homelab.yaml").write_text(json.dumps({
+            "defaults": {"admin_user": "ops", "ssh_public_keys": ["ssh-ed25519 AAAA a", "ssh-ed25519 BBBB b"]},
+            "templates": {"root_ssh_keys": ["ssh-ed25519 CCCC root"], "unattended_updates": "security"},
+            "sites": [{"name": "home"}, {"name": "off", "templates": {"sshd_hardening": False,
+                                                                     "unattended_updates": "off"}}]}))
+        keep = ("homelab", "hm_site", "hm_site_tpl", "tpl", "hm_nl", "hm_settings")
+        (d / "ansible/playbooks/t.yml").write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {k: play["vars"][k] for k in keep},
+            "tasks": [{"ansible.builtin.copy": {"dest": str(d / "out"), "content": "{{ hm_settings }}"}}]}]))
+        for groups, want in (([], {"HM_SSHD_HARDENING": "1", "HM_UNATTENDED_UPDATES": "security"}),
+                             (["site_off"], {"HM_SSHD_HARDENING": "0", "HM_UNATTENDED_UPDATES": "off"})):
+            r = subprocess.run(["ansible-playbook", "ansible/playbooks/t.yml",
+                                "-e", json.dumps({"group_names": groups})], cwd=d, capture_output=True, text=True,
+                               timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout[-1500:])
+            env = dict(line.split("=", 1) for line in (d / "out").read_text().splitlines() if line)
+            got = subprocess.run(["bash", "-c", "\n".join(f"{k}={v}" for k, v in env.items())
+                                  + '\nprintf %s "$HM_ADMIN_KEYS" | base64 -d; echo; echo "$HM_ADMIN_USER";'
+                                  ' printf %s "$HM_ROOT_SSH_KEYS" | base64 -d'], capture_output=True, text=True).stdout
+            self.assertEqual(got, "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b\nops\nssh-ed25519 CCCC root", groups)
+            for k, v in want.items():
+                self.assertEqual(env[k].strip("'"), v, (groups, k))
+
+
 class PveNodePlaybookUpgradeTests(unittest.TestCase):  # issue 23
     def test_new_playbook_offered_to_existing_repos(self):
         d = Path(tempfile.mkdtemp())

@@ -126,6 +126,22 @@ on storage is refused (never overwritten): use its `template_file_id`, or import
 (`id = "<node>/<storage>:vztmpl/<file>"`, opentofu.md "Imports"). An entry still named by a container can't be
 removed; switch that container to the same file's `template_file_id` first (it is ignored after creation anyway).
 
+**Baseline for a new container** ("LXC templates like my VM templates"): LXC has no cloud-init and Packer builds no
+containers; Proxmox sets only hostname, network, DNS and root's keys. Don't build own container templates (`pct
+template`): they go stale. After `tofu apply`, with the container running, `ansible-playbook
+playbooks/lxc-baseline.yml -e proxmox_node=<node's inventory host> -e vmids=<vmid>[,…]` (`--check` first; the guard
+asks) gives it the state of a VM from the templates: packages updated, openssh-server/sudo/python3 (stock Rocky
+images have no sshd), `defaults.admin_user` with `defaults.ssh_public_keys` and passwordless sudo,
+`templates.root_ssh_keys`, `sshd_hardening`, `unattended_updates` (the node's site's values), and root's console
+password when run under the templates' root-password secret (`PKR_VAR_root_password_hash`). It runs on the node
+and sends `files/lxc-baseline.sh` to `pct exec <vmid> -- /bin/bash -s` on stdin, so the container needs no SSH yet
+and no line can run on the node itself (Proxmox doesn't quote a `pct exec` command line: a multi-line command
+through `community.proxmox.proxmox_pct_remote` runs its later lines on the node). It waits for the first boot to
+finish before apt (Proxmox's Debian/Ubuntu images regenerate a shared snakeoil key in a first-boot job that apt's
+debconf lock makes fail; it regenerates the key if that job failed) and creates `/run/sshd` for socket-activated
+sshd (Ubuntu 24.04). Debian, Ubuntu and RHEL-family containers; run it again any time. Then add the container to
+the inventory and check it with `ansible <name> -m ansible.builtin.ping`.
+
 ## Importing existing resources
 
 For guests listed as "Not managed by OpenTofu" in the drift report:

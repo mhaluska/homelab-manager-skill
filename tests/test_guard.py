@@ -950,6 +950,14 @@ class GuardConfigTests(unittest.TestCase):
                     f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example"):
             self.assertIsNone(self.d(cmd), cmd)
 
+    def test_lxc_baseline_and_group_windows_ask(self):  # GitHub issues #191, #196
+        for cmd in ("ansible-playbook playbooks/lxc-baseline.yml -e proxmox_node=pve1 -e vmids=3001",
+                    "python3 /p/with_secrets.py root-hash -- ansible-playbook playbooks/lxc-baseline.yml -e vmids=1",
+                    "python3 /p/with_secrets.py zabbix-rw -- python3 /p/zabbix_api.py maintenance start --groups Home"):
+            self.assertEqual(self.d(cmd), "ask", cmd)
+        self.assertIsNone(self.d("ansible-playbook playbooks/lxc-baseline.yml -e vmids=3001 --check"))
+        self.assertIsNone(self.d("ansible-playbook playbooks/ping.yml -e target=lxc-baseline"))
+
     def test_pve_guest_shutdown_and_stop_ask(self):  # GitHub issue #155
         for cmd in ("python3 /p/pve_guest.py shutdown web01", "python3 /p/pve_guest.py shutdown 101 --timeout 300",
                     "python3 /p/pve_guest.py stop web01 --site offsite", "python3 /p/pve_guest.py --site b stop 101"):

@@ -1,0 +1,97 @@
+# The template baseline for new LXC containers (GitHub issue #191).
+#
+#   ansible-playbook playbooks/lxc-baseline.yml -e proxmox_node=<inventory host of the node> -e vmids=<vmid>[,<vmid>…]
+#   root's console password too: under `with_secrets.py <the templates' root-password secret> -- ansible-playbook …`
+#
+# LXC has no cloud-init and Packer builds no containers: Proxmox sets only the hostname, network, DNS and root's
+# keys. This brings a running container made from a stock template (tfvars `containers`, `lxc_templates`) to the
+# state of a VM from the templates: packages updated, openssh-server, sudo and python3 installed (stock Rocky images
+# have no sshd), defaults.admin_user with defaults.ssh_public_keys and passwordless sudo, templates.root_ssh_keys for
+# root, templates.sshd_hardening and templates.unattended_updates (the node's site's values, from homelab.yaml),
+# and root's console password when PKR_VAR_root_password_hash is set (the same keychain secret as the builds).
+#
+# It runs on the Proxmox node (SSH as for patch-proxmox-node.yml) and sends files/lxc-baseline.sh to
+# `pct exec <vmid> -- /bin/bash -s` on stdin, after the settings: the container needs no SSH, no Python and no
+# extra collection, and no line of the script can run on the node itself (a pct exec command line is not quoted
+# by Proxmox). Debian, Ubuntu and RHEL-family containers. --check only shows what it would do. Safe to run again.
+- name: Template baseline for new LXC containers
+  hosts: "{{ proxmox_node | default('__no_node__') }}"
+  gather_facts: false
+  become: true
+  vars:
+    homelab: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../homelab.yaml', errors='ignore') or '{}') | from_yaml or {} }}"
+    hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+    hm_site_tpl: >-
+      {{ ((homelab.sites | default([], true) | selectattr('name', 'equalto', hm_site) | first | default({})).templates
+          | default({}, true)) if hm_site else {} }}
+    # a site inherits the top-level build settings (as packer_vars.py does) and overrides them with its own
+    tpl: "{{ homelab.templates | default({}, true) | combine(hm_site_tpl if hm_site_tpl is mapping else {}) }}"
+    hm_vmids: "{{ (vmids | default('') | string).split(',') | map('trim') | select | list }}"
+    hm_nl: "\n"    # a real newline: '\n' inside the block below would join with a backslash and an n
+    hm_settings: |
+      HM_ADMIN_USER={{ (homelab.defaults.admin_user | default('', true)) | quote }}
+      HM_ADMIN_KEYS={{ (homelab.defaults.ssh_public_keys | default([], true) | join(hm_nl)) | b64encode | quote }}
+      HM_ROOT_SSH_KEYS={{ (tpl.root_ssh_keys | default([], true) | join(hm_nl)) | b64encode | quote }}
+      HM_SSHD_HARDENING={{ '0' if tpl.sshd_hardening is defined and tpl.sshd_hardening is sameas false else '1' }}
+      HM_UNATTENDED_UPDATES={{ (tpl.unattended_updates | default('distro', true)) | quote }}
+    root_password_hash: "{{ lookup('ansible.builtin.env', 'PKR_VAR_root_password_hash') }}"
+
+  tasks:
+    - name: One Proxmox node and the containers' VMIDs
+      ansible.builtin.assert:
+        that:
+          - proxmox_node is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname in groups['proxmox_nodes'] | default([])
+          - hm_vmids | length > 0
+          - hm_vmids | reject('match', '^[0-9]+$') | list | length == 0
+          - tpl.unattended_updates | default('distro', true) in ['distro', 'security', 'off']
+        fail_msg: >-
+          Pass -e proxmox_node=<one host of the proxmox_nodes group> -e vmids=<vmid>[,<vmid>…] (the containers on that
+          node); templates.unattended_updates must be distro, security or off.
+        quiet: true
+
+    - name: The root password hash is a crypt hash
+      ansible.builtin.assert:
+        that: root_password_hash is match('^[$](6|y|2b)[$][^:\s]+$')
+        fail_msg: PKR_VAR_root_password_hash is not a crypt hash ($6$…, $y$…, $2b$…).
+        quiet: true
+      no_log: true
+      when: root_password_hash | length > 0
+
+    - name: Each one is a running container on this node, with bash
+      ansible.builtin.shell: pct status {{ item }} && pct exec {{ item }} -- test -x /bin/bash
+      loop: "{{ hm_vmids }}"
+      register: hm_ct
+      changed_when: false
+      check_mode: false
+      failed_when: hm_ct.rc != 0 or 'running' not in hm_ct.stdout
+      # not running: start it first (tfvars started = true, or pct start); no /bin/bash: Alpine and other images
+      # without it are not covered
+
+    - name: Baseline in each container (files/lxc-baseline.sh)
+      ansible.builtin.command:
+        argv: [pct, exec, "{{ item }}", --, /bin/bash, -s]
+        stdin: "{{ hm_settings }}\n{{ lookup('ansible.builtin.file', 'files/lxc-baseline.sh') }}"
+      loop: "{{ hm_vmids }}"
+      register: hm_baseline
+
+    - name: Root's console password (PKR_VAR_root_password_hash)
+      ansible.builtin.command:
+        argv: [pct, exec, "{{ item }}", --, chpasswd, -e]
+        stdin: "root:{{ root_password_hash }}"
+      loop: "{{ hm_vmids }}"
+      no_log: true
+      when: root_password_hash | length > 0
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }}: {{ (item.stdout_lines | default([]) | select('match', '^lxc-baseline: ') | list | last
+                               | default('lxc-baseline: would run (check mode)'))[14:] }}{{
+             ', root password set' if root_password_hash | length > 0 and not ansible_check_mode else '' }}.
+          Next: add it to the inventory and reach it as {{ homelab.defaults.admin_user | default('root', true) }}
+          (ansible <name> -m ansible.builtin.ping).
+      loop: "{{ hm_baseline.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
