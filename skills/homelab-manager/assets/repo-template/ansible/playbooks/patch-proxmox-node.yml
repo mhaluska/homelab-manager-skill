@@ -16,6 +16,12 @@
 #   ha       → HA node maintenance mode moves them off and back
 #   stop     → clean shutdown in reverse startup order (never forced; if one fails, the stopped ones are
 #              started again and nothing reboots), started again after the reboot
+#   keep     → keeps running until the reboot (host var pve_keep_running on the node, e.g. the router or firewall
+#              VM the control path runs through): Proxmox shuts it down during the reboot, onboot brings it back
+# The control path (GitHub issue #195): before anything stops, a reboot run asks the node how it reaches this
+# machine (`ip route get`) and refuses when the next hop is a guest it would stop: stopping it would cut the run
+# off with every guest down. Shutdown and the emptiness check have their own time limits, so a cut connection
+# fails instead of hanging; when the node is unreachable then, the run says how to recover by hand.
 # Before anything stops: every LVM-thin pool on the node must be healthy with metadata room; -e thin_check=true
 # also runs thin_check on a metadata snapshot of each (GitHub issue #91, references/patching.md "LVM-thin pools").
 # Finally every guest that ran before must run again (on this node, unless -e migrate_back=false).
@@ -55,6 +61,7 @@
       {%- endfor -%}
       {{ ns.key }}
     plan_ids: "{{ plan.guests | map(attribute='vmid') | list }}"
+    plan_keep: "{{ plan.keep_running | default([]) }}"
     plan_running: "{{ plan.guests | selectattr('status', 'equalto', 'running') | map(attribute='vmid') | list }}"
     by_action: "{{ plan.guests | groupby('action') | items2dict(key_name=0, value_name=1) }}"
     # start one guest unless it runs; a guest that another start (onboot, HA) brought up meanwhile makes
@@ -135,6 +142,14 @@
           (running {{ live_guests | selectattr('status', 'equalto', 'running') | map(attribute='vmid') | sort }}),
           plan {{ plan_ids | sort }} (running {{ plan_running | sort }}). Refresh proxmox_inventory.py --details
           and pve_node_plan.py, show the new plan.
+
+    - name: The plan keeps running what pve_keep_running lists
+      ansible.builtin.assert:
+        that: (pve_keep_running | default([])) | map('int') | sort == plan_keep | sort
+        fail_msg: >-
+          pve_keep_running on {{ inventory_hostname }} is {{ pve_keep_running | default([]) }}, the plan keeps
+          {{ plan_keep }} running: run pve_node_plan.py {{ pve_node }}{{ (' --site ' ~ hm_site) if hm_site else '' }}
+          again and show the new plan.
 
     - name: Record the state before patching (state_before in the node's plan)
       ansible.builtin.copy:
@@ -277,9 +292,40 @@
         zabbix_phase: window
         zabbix_hosts: "{{ [inventory_hostname] + hm_zbx_guests }}"
         hm_zbx_guests: >-
-          {{ plan.guests | selectattr('status', 'equalto', 'running') | selectattr('action', 'in', ['stop', 'migrate', 'ha'])
+          {{ plan.guests | selectattr('status', 'equalto', 'running') | selectattr('action', 'in', ['stop', 'keep', 'migrate', 'ha'])
              | map(attribute='name') | select | list }}
       when: zabbix | default(false) | bool and hm_do_reboot | bool
+
+    # Asked as the login user: sudo drops SSH_CLIENT. No address (a local connection): nothing to check.
+    - name: How the node reaches this machine (the control path)
+      ansible.builtin.shell: |
+        c=$(printf '%s' "${SSH_CLIENT:-}" | cut -d' ' -f1)
+        [ -n "$c" ] || exit 0
+        echo "client $c"
+        ip -o route get "$c" | sed -n 's/.* via \([^ ]*\).*/via \1/p'
+      become: false
+      register: pve_path
+      changed_when: false
+      check_mode: false
+      when: hm_do_reboot | bool
+
+    - name: The control path does not run through a guest this run stops
+      ansible.builtin.assert:
+        that: hm_path_guests | length == 0
+        fail_msg: >-
+          {{ pve_node }} reaches this machine ({{ hm_client }}) through {{ hm_via }}, the address of guest(s)
+          {{ hm_path_guests | map(attribute='vmid') | join(', ') }} ({{ hm_path_guests | map(attribute='name') | join(', ') }}),
+          which this run would stop: the run would lose the node with every guest down. Nothing was stopped. Keep it
+          running for the reboot (host var pve_keep_running: [{{ hm_path_guests | map(attribute='vmid') | join(', ') }}]
+          on {{ inventory_hostname }}, then pve_node_plan.py again), or run over an address that doesn't depend on it
+          (-e ansible_host=<out-of-band address>).
+      vars:
+        hm_client: "{{ (pve_path.stdout_lines | default([]) | select('match', '^client ') | first | default('client ?'))[7:] }}"
+        hm_via: "{{ (pve_path.stdout_lines | default([]) | select('match', '^via ') | first | default('via '))[4:] }}"
+        hm_path_guests: >-
+          {{ by_action.stop | default([]) | selectattr('ips', 'defined') | selectattr('ips', 'contains', hm_via) | list
+             if hm_via else [] }}
+      when: hm_do_reboot | bool
 
     - name: Move guests off, reboot, bring them back
       when: hm_do_reboot | bool and not ansible_check_mode
@@ -314,11 +360,13 @@
         # (GitHub issue #90).
         - name: Shut down pinned guests and confirm the node is empty
           block:
+            # a time limit of its own: a connection cut by a stopped guest fails here instead of hanging (#195)
             - name: Shutdown (reverse startup order, never forced)
               ansible.builtin.command: >-
                 {{ 'qm' if (plan.guests | selectattr('vmid', 'equalto', item) | first).type == 'vm' else 'pct' }}
                 shutdown {{ item }} --timeout {{ pve_shutdown_timeout | default(180) }}
               loop: "{{ plan.stop_order }}"
+              timeout: "{{ (plan.stop_order | length) * ((pve_shutdown_timeout | default(180) | int) + 60) + 60 }}"
 
             # /cluster/resources comes from pvestatd and lags ~10 s behind a shutdown or migration: poll it
             - name: Nothing runs on the node any more
@@ -327,10 +375,30 @@
               changed_when: false
               until: >-
                 pve_empty.stdout | from_json | selectattr('node', 'equalto', pve_node)
-                | selectattr('status', 'equalto', 'running') | list | length == 0
+                | selectattr('status', 'equalto', 'running') | rejectattr('vmid', 'in', plan_keep) | list | length == 0
               retries: 12
               delay: 10
+              timeout: 300
           rescue:
+            - name: Is the node still reachable?
+              ansible.builtin.ping:
+              register: pve_alive
+              timeout: 60
+              ignore_errors: true
+              ignore_unreachable: true
+
+            - name: The node is unreachable (recover by hand)
+              ansible.builtin.fail:
+                msg: >-
+                  {{ ansible_failed_task.name }} failed and {{ pve_node }} no longer answers: the connection was cut,
+                  likely by a guest that carried it, so the stopped guests ({{ plan.stop_order }}) could not be started
+                  again. Recover by hand: log in over an out-of-band address (a public IP, IPMI/BMC, the console),
+                  start the guests in startup order (`qm start` / `pct start`, the carrying guest first) or reboot the
+                  node so onboot starts them; HA maintenance{{ ' is still on: ha-manager crm-command node-maintenance
+                  disable ' ~ pve_node if by_action.ha | default([]) | length > 0 else ' was not used' }}. Then keep
+                  that guest running for the reboot: host var pve_keep_running.
+              when: pve_alive is failed or pve_alive is unreachable
+
             - name: Start again what was stopped (startup order)
               ansible.builtin.shell: "{{ hm_start_guest }}"
               loop: "{{ plan.stop_order | reverse | list }}"
@@ -399,9 +467,9 @@
                 hm_reboot_failed_msg: ''
                 hm_reboot_failed_check: "{{ ansible_failed_result.msg | default('failed') | truncate(200) }}"
 
-        - name: Start pinned guests that did not start by themselves (startup order)
+        - name: Start pinned and kept guests that did not start by themselves (startup order)
           ansible.builtin.shell: "{{ hm_start_guest }}"
-          loop: "{{ by_action.stop | default([]) | sort(attribute='startup_order') }}"
+          loop: "{{ (by_action.stop | default([]) + by_action.keep | default([])) | sort(attribute='startup_order') }}"
           loop_control:
             label: "{{ item.vmid }}"
           vars:
@@ -444,7 +512,7 @@
         zabbix_phase: done
         zabbix_hosts: "{{ [inventory_hostname] + (hm_zbx_guests if hm_do_reboot | bool else []) }}"
         hm_zbx_guests: >-
-          {{ plan.guests | selectattr('status', 'equalto', 'running') | selectattr('action', 'in', ['stop', 'migrate', 'ha'])
+          {{ plan.guests | selectattr('status', 'equalto', 'running') | selectattr('action', 'in', ['stop', 'keep', 'migrate', 'ha'])
              | map(attribute='name') | select | list }}
       when: zabbix | default(false) | bool
 
@@ -457,6 +525,7 @@
           migrated={{ planned_migrate if did_reboot | bool else [] }},
           ha={{ planned_ha if did_reboot | bool else [] }},
           stopped_and_restored={{ plan.stop_order if did_reboot | bool else [] }}
+          {%- if plan_keep %}, kept_running={{ plan_keep }} (down only during the reboot itself){% endif %}
           {%- if not did_reboot | bool %}, planned_migrate={{ planned_migrate }}, planned_ha={{ planned_ha }},
           planned_stop={{ plan.stop_order }}{% endif %},
           restart_pending={{ restart_pending | default([]) }},

@@ -957,7 +957,7 @@ class PveNodePlanTests(unittest.TestCase):  # issue 23
         self.assertIn("reboot: \"{{ 'if_required' if allow_reboot | bool else 'never' }}\"", pb)
         self.assertIn("that: reboot in ['never', 'if_required', 'always']", pb)
         self.assertNotIn("allow_reboot | bool and", pb)                 # every reboot gate goes through hm_do_reboot
-        self.assertEqual(pb.count("when: hm_do_reboot | bool\n"), 2)     # failed-unit gate, LVM-thin pools
+        self.assertEqual(pb.count("when: hm_do_reboot | bool\n"), 4)     # failed-unit gate, LVM-thin pools, control path (2)
         self.assertEqual(pb.count("when: hm_do_reboot | bool and not ansible_check_mode\n"), 2)
         self.assertLess(pb.index("include_tasks: tasks/restart-check.yml"), pb.index("needs_reboot: \"{{ pve_reboot_flag"))
         result = pb.split("- name: Result")[1].split("\n    - name:")[0]
@@ -1046,6 +1046,86 @@ class PveNodePlanTests(unittest.TestCase):  # issue 23
         self.assertIn("Do NOT patch", r.stdout)
         self.assertFalse((d / "discovery/pve-patch.json").exists())
 
+
+    def test_keep_running_guests_stay_up_for_the_reboot(self):  # GitHub issue #195
+        self.inv["guests"][2]["config"]["onboot"] = 1                       # 103: a pinned router with onboot
+        self.inv["guests"][2]["ips"] = [{"ip": "10.0.0.1", "source": "agent"}]
+        plan, blockers = self.p.make_plan(self.inv, "pve1", keep=[103, "101"])
+        self.assertEqual(blockers, [])
+        acts = self.actions(plan)
+        self.assertEqual(acts[103][0], "keep")
+        self.assertEqual(acts[101][0], "migrate")                           # a guest that moves needs no keeping
+        self.assertEqual(plan["keep_running"], [103])
+        self.assertNotIn(103, plan["stop_order"])
+        self.assertEqual(next(r for r in plan["guests"] if r["vmid"] == 103)["ips"], ["10.0.0.1"])
+        _, blockers = self.p.make_plan(self.inv, "pve1", keep=[102])        # no onboot: it would not come back
+        self.assertTrue(any("guest 102" in b and "no onboot" in b for b in blockers), blockers)
+        _, blockers = self.p.make_plan(self.inv, "pve1", keep=[999, "x"])
+        self.assertTrue(any("lists 999, not a guest on pve1" in b for b in blockers), blockers)
+        self.assertTrue(any("'x' is not a VMID" in b for b in blockers), blockers)
+        # the CLI reads the node's host var; a standalone node without one gets the hint
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        run("init_repo.py", str(d), "--components", "proxmox,ansible", cwd=d)
+        alone = {**self.inv, "cluster": None, "nodes": self.inv["nodes"][:1]}
+        (d / "discovery/proxmox.json").write_text(json.dumps(alone))
+        r = run("pve_node_plan.py", "pve1", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("list it in the node's host var pve_keep_running", r.stdout)
+        hosts = d / "ansible/inventory/managed/hosts.yml"
+        hosts.write_text(hosts.read_text().replace(
+            "    proxmox_nodes:       # hypervisors: patched one at a time, with guests migrated first\n      hosts: {}",
+            "    proxmox_nodes:       # hypervisors: patched one at a time, with guests migrated first\n"
+            "      hosts:\n        pve1.example.lan: {pve_keep_running: [103]}"))
+        r = run("pve_node_plan.py", "pve1", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("keep  (pve_keep_running", r.stdout)
+        self.assertNotIn("list it in the node's host var", r.stdout)
+        plan = json.loads((d / "discovery/pve-patch.json").read_text())["sites"]["default"]["pve1"]
+        self.assertEqual(plan["keep_running"], [103])
+        self.assertNotIn(103, plan["stop_order"])
+
+    def test_playbook_keeps_the_control_path_and_fails_fast(self):  # GitHub issue #195
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/patch-proxmox-node.yml").read_text()
+        self.assertIn("that: (pve_keep_running | default([])) | map('int') | sort == plan_keep | sort", pb)
+        self.assertLess(pb.index("- name: The control path does not run through a guest"),
+                        pb.index("- name: Move guests off, reboot, bring them back"))
+        shut = pb.split("- name: Shut down pinned guests and confirm the node is empty")[1].split("- name: Reboot\n")[0]
+        self.assertIn("timeout: \"{{ (plan.stop_order | length)", shut)
+        self.assertIn("rejectattr('vmid', 'in', plan_keep)", shut)
+        rescue = shut.split("rescue:")[1]
+        self.assertLess(rescue.index("ansible.builtin.ping"), rescue.index("- name: Start again what was stopped"))
+        self.assertIn("ignore_unreachable: true", rescue)
+        self.assertIn("by_action.keep | default([])", pb.split("- name: Start pinned and kept guests")[1])
+        if not shutil.which("ansible-playbook"):
+            return
+        play = json.loads(subprocess.run(["yq", "-o=json", ".", "-"], input=pb, capture_output=True, text=True,
+                                         check=True).stdout)[0]
+        check = next(t for t in play["tasks"] if t.get("name", "").startswith("The control path does not run"))
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        guests = [{"vmid": 100, "name": "router", "action": "stop", "ips": ["192.0.2.1", "10.9.0.1"]},
+                  {"vmid": 101, "name": "web", "action": "stop", "ips": ["192.0.2.10"]},
+                  {"vmid": 102, "name": "old", "action": "stop"},                    # a plan from before #195
+                  {"vmid": 103, "name": "fw", "action": "keep", "ips": ["192.0.2.2"]}]
+        (d / "t.yml").write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {"pve_node": "pve1", "hm_do_reboot": True,
+                     "plan": {"guests": guests},
+                     "by_action": "{{ plan.guests | groupby('action') | items2dict(key_name=0, value_name=1) }}"},
+            "tasks": [{"ansible.builtin.set_fact": {"pve_path": {"stdout_lines": "{{ lines.split('|') | select | list }}"}}},
+                      check]}]))
+        for lines, ok in (("client 10.0.5.9|via 192.0.2.1", False),    # through the router this run stops
+                          ("client 10.0.5.9|via 192.0.2.2", True),     # through a kept guest
+                          ("client 192.0.2.50", True),                  # same subnet: no next hop
+                          ("", True),                                   # a local connection: nothing to check
+                          ("client 10.0.5.9|via 192.0.2.254", True)):   # a physical gateway
+            r = subprocess.run(["ansible-playbook", "t.yml", "-e", json.dumps({"lines": lines})], cwd=d, capture_output=True,
+                               text=True, timeout=300)
+            self.assertEqual(r.returncode == 0, ok, (lines, r.stdout[-1500:]))
+            if not ok:
+                self.assertIn("guest(s) 100 (router), which this run would stop", r.stdout)
+                self.assertIn("pve_keep_running: [100]", r.stdout)
 
     def test_other_site_and_standalone_node(self):  # issue 52
         d = Path(tempfile.mkdtemp())

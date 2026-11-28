@@ -232,7 +232,13 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
    the node: shut down cleanly, started again after), **stays-stopped**. `--no-migrate` stops instead
    of migrating. Migration needs compatible CPU types; HA guests on local disks need replication.
    A standalone node (no cluster) has nowhere to move guests: every running one is down during the reboot —
-   say so and agree a time with the user. In a cluster whose `proxmox.endpoint` is only this node, the scripts
+   say so and agree a time with the user. **A guest the control path runs through** (a router or firewall VM
+   that routes this Mac's way to the node) must not be stopped first: the run would lose the node with every
+   guest down and nothing to start them again. List it in the node's host var `pve_keep_running: [<vmid>]`
+   (it needs onboot) and plan again: the plan shows **keep**, the guest runs until the reboot itself, Proxmox
+   shuts it down with the node and onboot starts it. Not sure which guest it is? The reboot run checks
+   (`ip route get` on the node toward this Mac) and refuses before anything stops when the next hop is a guest it
+   would stop, naming it. Another way: run over an out-of-band address (`-e ansible_host=<public or BMC-side IP>`). In a cluster whose `proxmox.endpoint` is only this node, the scripts
    lose the API while it reboots: suggest adding another node's address (references/proxmox.md, API endpoints).
 2. Approval for the node and the plan.
 3. Upgrade only (guests keep running), reports `reboot_needed` and the plan as `planned_migrate` /
@@ -252,7 +258,11 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
    onboot start (`pve-guests`, with its startup delays; up to `pve_guests_timeout` seconds, default 1800), restores them,
    migrates them back (`-e migrate_back=false` leaves them where they are) and asserts every guest that ran runs again.
    A guest that won't shut down cleanly, or a node that still runs guests ~2 minutes later, aborts the run before
-   the reboot, with the stopped ones started again and HA maintenance off.
+   the reboot, with the stopped ones started again and HA maintenance off. Shutdown and that check have time
+   limits, so a cut connection fails instead of hanging; if the node no longer answers then, the run says so
+   instead of trying to start guests it can't reach. Recover by hand: log in over an out-of-band address (public
+   IP, BMC, console), start the guests in startup order (the one that carries the path first) or reboot the node
+   so onboot starts them, turn HA maintenance off if it was on, then add that guest to `pve_keep_running`.
    A new failed unit (not disabled) stops the reboot run before anything moves, while every guest still runs;
    once it is fixed, or the user accepts it, run again with `-e failed_units_accept=<unit>,<unit>`. After the
    reboot the units are compared again; one that fails then (`failed_after_reboot`) fails the run only at the end,
