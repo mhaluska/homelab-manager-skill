@@ -50,6 +50,35 @@ run "vm_defaults_unchanged" {
     condition     = proxmox_virtual_environment_vm.this.description == "Managed by OpenTofu (homelab-infrastructure)"
     error_message = "VM description default changed"
   }
+  assert {
+    condition     = length(proxmox_virtual_environment_vm.this.initialization[0].dns) == 0
+    error_message = "VM must not get an empty dns block (a change in every plan, #187)"
+  }
+}
+
+run "vm_dns_applied" {
+  command = plan
+  module {
+    source = "../../modules/proxmox-vm"
+  }
+  variables {
+    name            = "app02"
+    node            = "pve1"
+    vm_id           = 102
+    template_vm_id  = 9050
+    datastore       = "local-zfs"
+    bridge          = "vmbr0"
+    ipv4_address    = "192.0.2.22/24"
+    ipv4_gateway    = "192.0.2.1"
+    admin_user      = "admin"
+    ssh_public_keys = []
+    dns_servers     = ["192.0.2.53"]
+    dns_domain      = "lab.example"
+  }
+  assert {
+    condition     = proxmox_virtual_environment_vm.this.initialization[0].dns[0].domain == "lab.example"
+    error_message = "VM dns not applied"
+  }
 }
 
 run "lxc_defaults_unchanged" {

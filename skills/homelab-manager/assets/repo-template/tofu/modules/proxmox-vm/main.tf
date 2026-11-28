@@ -187,9 +187,13 @@ resource "proxmox_virtual_environment_vm" "this" {
           }
         }
       }
-      dns {
-        servers = length(var.dns_servers) > 0 ? var.dns_servers : null
-        domain  = var.dns_domain
+      # only with servers or a domain: an empty dns {} is not stored by Proxmox and shows as a change in every plan
+      dynamic "dns" {
+        for_each = length(var.dns_servers) > 0 || var.dns_domain != null ? [1] : []
+        content {
+          servers = length(var.dns_servers) > 0 ? var.dns_servers : null
+          domain  = var.dns_domain
+        }
       }
       # A user-data snippet replaces the built-in user data (the provider refuses both), so it must create the
       # admin user and keys itself. Vendor data merges with it.
