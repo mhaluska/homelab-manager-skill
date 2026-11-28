@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased
+
+Safer patching on standalone Proxmox nodes and clearer reboots, a baseline for new LXC containers, Zabbix
+maintenance windows for whole group trees, and a handful of fixes for multi-site setups.
+
+### New
+- **A baseline for new LXC containers.** `playbooks/lxc-baseline.yml` brings a container made from a stock
+  template to the state of a VM from your templates: packages updated, SSH, sudo and Python installed, your admin
+  user and keys, root keys, sshd hardening and automatic updates from `homelab.yaml`. It works through `pct exec`
+  on the node, so the container needs no SSH yet. ([#191](https://github.com/mhaluska/homelab-manager-skill/issues/191))
+- **Maintenance windows for a group and everything under it.** `zabbix_api.py maintenance start --groups G`
+  mutes every host in G and its subgroups, and `zabbix.site_groups` lets a standalone node's patch run mute its
+  whole site. The report flags hosts filed under another site's groups. ([#196](https://github.com/mhaluska/homelab-manager-skill/issues/196))
+- **Reboot instead of restarting stale services.** `ansible.reboot_on_stale_services: true` makes `patch-linux.yml`
+  reboot a host whose services still run old libraries, rather than restarting them one by one. ([#199](https://github.com/mhaluska/homelab-manager-skill/issues/199))
+
+### Improved
+- **Every reboot says why.** `patch-linux.yml` names the reason (kernel, `reboot=always`, stale services) per host,
+  runs a host's `pre_reboot_command` first and waits its `reboot_timeout`, for hosts such as Kubernetes nodes
+  that take long to shut down. ([#198](https://github.com/mhaluska/homelab-manager-skill/issues/198))
+- **Template imports with the everyday token.** `zabbix_api.py template-import` now uses the read-write token and
+  asks for `--admin` only when the file brings a template group Zabbix doesn't have yet. ([#201](https://github.com/mhaluska/homelab-manager-skill/issues/201))
+- **A disk cache setting for ISO templates.** `templates.disk_cache` in `homelab.yaml` (per site too) sets the
+  build disk's cache mode, so you no longer edit `variables.pkr.hcl`. ([#193](https://github.com/mhaluska/homelab-manager-skill/issues/193))
+- **Checking a new VM the way Ansible will.** The create-VM steps log in as the inventory's user and finish with
+  an Ansible ping. ([#200](https://github.com/mhaluska/homelab-manager-skill/issues/200))
+
+### Fixed
+- **Patching a node no longer cuts off its own connection.** `patch-proxmox-node.yml` refuses to stop the guest
+  your SSH session runs through (such as a router VM on a standalone node), keeps guests listed in
+  `pve_keep_running` up until the reboot, and stops with recovery steps if the node can't be reached
+  afterwards. ([#195](https://github.com/mhaluska/homelab-manager-skill/issues/195))
+- **`packer_vars.py --all` with a site that builds no templates.** Such a site is skipped with a note instead of
+  failing the whole run. ([#194](https://github.com/mhaluska/homelab-manager-skill/issues/194))
+- **`pve_guest.py` finds guests on other sites.** It takes the site from the inventory, and a guest it can't find
+  gets a hint to pass `--site`. ([#197](https://github.com/mhaluska/homelab-manager-skill/issues/197))
+- **Clearer "not fixed yet" for skill issues.** `issues.py fixed` tells "nothing reported is open" apart from
+  "open, but not fixed by the installed release", and names unreported entries. ([#192](https://github.com/mhaluska/homelab-manager-skill/issues/192))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces unedited playbooks and suggests the rest: copying `lxc-baseline.yml`, moving
+  a hand-set ISO `disk_cache` into `homelab.yaml`, and filling `zabbix.site_groups` on multi-site setups.
+- A standalone node whose router or VPN guest carries your SSH path needs `pve_keep_running: [<vmid>]` in its
+  host_vars; `pve_node_plan.py` points it out.
+
 ## 0.67.0 — 2026-11-28
 
 Template builds grow up: their settings live in `homelab.yaml`, they can tag a VLAN and add root keys, and Debian
