@@ -1,4 +1,5 @@
 """packer_vars.py: the Packer site files from homelab.yaml (GitHub issues #181, #182, #189)."""
+import os
 import shutil
 import sys
 import tempfile
@@ -115,6 +116,33 @@ class PackerVarsTests(unittest.TestCase):
         cfg = hmlib.load_config(self.d)
         self.assertNotIn("node", hmlib.site_config(cfg, "offsite")["templates"])     # site-only keys stay home's
         self.assertEqual(hmlib.site_config(cfg, "home")["templates"]["node"], "pve1")
+
+
+class WithSecretsSignalTests(unittest.TestCase):  # GitHub issue #190
+    def test_interrupt_reaches_the_child_of_a_wrapper_that_ignores_it(self):
+        import signal
+        import subprocess
+        sys.path.insert(0, str(SCRIPTS))
+        import with_secrets
+        # like Packer: the wrapper catches INT and waits for its plugin child, which stops on INT
+        child = ("import time\ntry:\n    print('ready', flush=True)\n    time.sleep(60)\n"
+                 "except KeyboardInterrupt:\n    raise SystemExit(3)")
+        wrapper = ("import signal, subprocess, sys; signal.signal(signal.SIGINT, lambda *a: None); "
+                   f"c = subprocess.Popen([sys.executable, '-c', {child!r}]); sys.exit(10 + c.wait())")
+        saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        proc = subprocess.Popen([sys.executable, "-c", wrapper], stdout=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        try:
+            with_secrets.forward_signals(proc)
+            self.assertEqual(proc.stdout.readline().strip(), "ready")
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)      # what an INT to with_secrets.py does
+            self.assertEqual(proc.wait(timeout=20), 13)               # the child stopped, then the wrapper
+        finally:
+            for s, h in saved.items():
+                signal.signal(s, h)
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.stdout.close()
 
 
 if __name__ == "__main__":

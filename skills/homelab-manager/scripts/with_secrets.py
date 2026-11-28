@@ -20,10 +20,15 @@ Secret kinds (secrets.<name>.kind):
                  (OpenTofu S3 state backend — MinIO, Garage, AWS)
   user_password  value "user:password" → <ENV>_USER, <ENV>_PASSWORD, ENV = secrets.<name>.env (e.g. BMC)
   env            plain value → the variable named in secrets.<name>.env (default)
+
+Stopping: the command runs in its own process group, and SIGINT / SIGTERM / SIGHUP to this script go to that whole
+group. So `kill -INT <pid of with_secrets.py>` cancels a Packer build or a tofu run cleanly (Packer's own wrapper
+process ignores INT: only its child cancels and deletes the half-built VM). The exit code is the command's.
 """
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -92,12 +97,27 @@ def main(argv: list[str]) -> int:
     except hmlib.ConfigError as e:
         print(f"with_secrets: {e}", file=sys.stderr)
         return 3
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                            start_new_session=True)
+    forward_signals(proc)
     assert proc.stdout
     for line in proc.stdout:
         sys.stdout.write(hmlib.redact(line, secrets))
         sys.stdout.flush()
     return proc.wait()
+
+
+def forward_signals(proc: subprocess.Popen) -> None:
+    """INT / TERM / HUP to this script go to the command's whole process group, so a wrapper process that ignores
+    them (Packer's) doesn't keep its child running; the output is still read (and redacted) until it ends
+    (GitHub issue #190)."""
+    def forward(signum, _frame):
+        try:
+            os.killpg(proc.pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, forward)
 
 
 if __name__ == "__main__":
