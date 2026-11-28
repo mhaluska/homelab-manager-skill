@@ -1,7 +1,7 @@
 # Rolling Linux patching with health checks.
 #
 #   ansible-playbook playbooks/patch-linux.yml -e target=<group|host> [-e security_only=true]
-#       [-e reboot=never|if_required|always] [-e restart_services=true]
+#       [-e reboot=never|if_required|always] [-e restart_services=true] [-e reboot_on_stale_services=true]
 #       [-e snapshot=true -e hm_scripts=$HM/scripts [-e snapshot_missing=skip]] [-e autoremove=false] [-e purge=true]
 #       [-e clean_cache=true] [-e patch_min_free_mb=500]
 #       [-e pre_hook=… -e post_hook=… -e health_check=…] [-e order=vip_holder_last -e vip=<ip>]
@@ -24,7 +24,15 @@
 # should come back from a clean boot). A reboot is required for a newer kernel than the running one (also on
 # plain Debian, which has no /var/run/reboot-required), needs-restarting -r or the reboot-required flag.
 # Services still using replaced binaries or libraries are reported as restart_pending; restart_services=true
-# restarts them (except restart_exclude) when the host is not rebooted anyway.
+# restarts them (except restart_exclude: dbus, logind) when the host is not rebooted anyway.
+# reboot_on_stale_services (-e, else ansible.reboot_on_stale_services in homelab.yaml; GitHub issue #199): with
+# reboot=if_required a host also reboots when services still run replaced code after that restart, so no host is
+# left on old code (with restart_services=true that is only dbus/logind; without it, any stale service). The
+# result line says why each host rebooted: kernel, needs-restarting, the flag file, stale services or always.
+# Slow shutdowns (GitHub issue #198): the reboot gets reboot_timeout seconds (host/group var, default 900; LXC
+# guests lxc_reboot_timeout) for shutdown and boot together, and a host var pre_reboot_command (a shell command
+# run with sudo right before the reboot, e.g. `k0s stop` on single-node Kubernetes) makes the shutdown clean; it
+# runs only when the host really reboots, and a failure stops the run before the reboot.
 # snapshot=true: first checks that every target can be snapshotted (pve_snapshot.py / lxd_snapshot.py check)
 # and refuses otherwise, before anything is snapshotted or patched; -e snapshot_missing=skip patches those
 # without one. Hosts with the host var lxd_host are LXD/Incus instances (e.g. on a NAS): lxd_snapshot.py.
@@ -290,6 +298,9 @@
     allow_reboot: false
     reboot: "{{ 'if_required' if allow_reboot | bool else 'never' }}"
     restart_services: false
+    reboot_on_stale_services: >-
+      {{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../../homelab.yaml', errors='ignore') or '{}')
+          | from_yaml or {}).ansible.reboot_on_stale_services | default(false, true) }}
     snapshot: false
     autoremove: true
     purge: false
@@ -398,11 +409,37 @@
     - name: Reboot required, services still running replaced code
       ansible.builtin.include_tasks: tasks/restart-check.yml
 
+    # Before the reboot decision (GitHub issue #199): what a restart can't fix is what reboot_on_stale_services
+    # reboots for. A host that reboots anyway (kernel, flag, reboot=always) skips the restarts.
+    - name: Restart services still running replaced code (only with restart_services=true)
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ restart_pending | difference(restart_exclude) }}"
+      when: restart_services | bool and not (reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool))
+
+    - name: Services left to restart, and whether and why to reboot
+      ansible.builtin.set_fact:
+        restart_pending: "{{ hm_left }}"
+        hm_reboot_why: >-
+          {{ ['reboot=always'] if reboot == 'always'
+             else (reboot_reasons if reboot == 'if_required' and needs_reboot | bool
+                   else ((['stale services: ' ~ hm_left | join(', ')] if hm_left | length > 0 else [])
+                         if reboot == 'if_required' and reboot_on_stale_services | bool else [])) }}
+      vars:
+        hm_left: >-
+          {{ restart_pending if reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool)
+             else (restart_pending | intersect(restart_exclude) if restart_services | bool else restart_pending) }}
+
+    - name: Pre-reboot command (host var pre_reboot_command, e.g. k0s stop)
+      ansible.builtin.shell: "{{ pre_reboot_command }}"
+      when: hm_reboot_why | length > 0 and pre_reboot_command | default('', true) | length > 0
+
     # A Proxmox LXC container rebooted from inside can end up stopped instead of running (GitHub issue #59):
     # with hm_scripts it gets lxc_reboot_timeout (default 300 s), then is started once through the API
     # (pve_guest.py start, provisioning token) — the reboot was approved — instead of a blind 900 s wait.
     - name: Reboot (reboot=always, or if_required and needed)
-      when: reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool)
+      when: hm_reboot_why | length > 0
       vars:
         hm_pve_lxc: >-
           {{ ansible_facts.virtualization_type | default('') == 'lxc' and lxd_host is not defined
@@ -410,7 +447,7 @@
       block:
         - name: Reboot
           ansible.builtin.reboot:
-            reboot_timeout: "{{ (lxc_reboot_timeout | default(300)) if hm_pve_lxc | bool else 900 }}"
+            reboot_timeout: "{{ (lxc_reboot_timeout | default(300)) if hm_pve_lxc | bool else reboot_timeout | default(900) }}"
             msg: "Reboot by homelab-manager patching"
           register: rebooted
       rescue:
@@ -453,18 +490,10 @@
       delay: 10
       when: rebooted.rebooted | default(false)
 
-    - name: Restart services still running replaced code (only with restart_services=true)
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        state: restarted
-      loop: "{{ restart_pending | difference(restart_exclude) }}"
-      when: restart_services | bool and not (rebooted.rebooted | default(false))
-
-    - name: Services left to restart
+    - name: Nothing left to restart after a reboot
       ansible.builtin.set_fact:
-        restart_pending: >-
-          {{ [] if (rebooted.rebooted | default(false))
-             else (restart_pending | intersect(restart_exclude) if restart_services | bool else restart_pending) }}
+        restart_pending: []
+      when: rebooted.rebooted | default(false)
 
     # After the reboot: the kernel that was running during the update is no longer protected (GitHub issue #46).
     # Simulated first (GitHub issue #58): a package removed earlier (dpkg `rc`, e.g. freeipa-client) leaves its
@@ -651,7 +680,7 @@
     - name: Result
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }}: updated={{ (upd_rh.changed | default(false)) or (upd_deb.changed | default(false)) }},
-              reboot_pending={{ needs_reboot and not (rebooted.rebooted | default(false)) }}
+              {{ ('rebooted (' ~ hm_reboot_why | join('; ') ~ '), ') if rebooted.rebooted | default(false) else '' }}reboot_pending={{ needs_reboot and not (rebooted.rebooted | default(false)) }}
               {{ ('(' ~ reboot_reasons | join('; ') ~ ')') if needs_reboot and not (rebooted.rebooted | default(false)) else '' }},
               restart_pending={{ restart_pending }}{{ (', autoremove skipped: ' ~ hm_autoremove_skip)
               if hm_autoremove_skip | default('', true) | length > 0 else '' }}{{ (', no snapshot: ' ~ hm_snapshot_skip)

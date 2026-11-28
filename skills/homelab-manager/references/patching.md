@@ -55,7 +55,11 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    Reboots default **off** (`reboot=never`; `if_required` reboots when needed, `always` every host — old
    name `allow_reboot=true` = `if_required`); the run reports `reboot_pending` with the reason and
    `restart_pending`. Offer `-e restart_services=true` (restarts those services, except dbus and logind, when
-   the host isn't rebooted anyway): no reboot needed, but each service restarts briefly.
+   the host isn't rebooted anyway): no reboot needed, but each service restarts briefly. A user who wants no host
+   left on old code sets `ansible.reboot_on_stale_services: true` (or `-e reboot_on_stale_services=true`):
+   `reboot=if_required` then also reboots a host whose services still run replaced code after that restart
+   (with `restart_services=true` only dbus/logind are left; without it any stale service counts). Each host's
+   result line says why it rebooted: the kernel, `needs-restarting`, the flag file, stale services or `always`.
    Offer a pre-patch snapshot (`-e snapshot=true -e hm_scripts=$HM/scripts`): a disk-only snapshot
    `prepatch-<date>` of each host right before its update. Proxmox guests: `pve_snapshot.py` (guest = inventory
    short name or host var `proxmox_vmid`; needs snapshot-capable storage and the provisioning token; a host in a
@@ -98,6 +102,13 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    Docker/Podman containers that ran before must run again; Docker containers that stay down get one restart
    of containerd and then Docker (needed after a containerd upgrade), else the host fails with each
    container's state and error.
+   Slow shutdowns: the reboot gets `reboot_timeout` seconds for shutdown and boot together (host/group var,
+   default 900). A host past it fails the run, and the rest of its batch loses its checks. Single-node
+   Kubernetes (k0s, k3s, microk8s) is the known case: pods keep `/var/lib/<k8s>` busy, and systemd waits for them
+   until its own timeout. Give such a host `pre_reboot_command` (host var, a shell command run with sudo right
+   before the reboot, e.g. `k0s stop`, `k3s-killall.sh`, `microk8s stop`) so it shuts down clean and fast, and
+   raise `reboot_timeout` if it still needs longer. It runs only when the host really reboots; a failure stops
+   the run before the reboot. A host that stays slow: patch it in its own run (`--limit`), not in a batch.
    Proxmox LXC guests: an in-guest reboot can leave the container stopped. Pass `-e hm_scripts=$HM/scripts`
    with any reboot: after `lxc_reboot_timeout` (300 s) the run starts a stopped container once through the API
    (`pve_guest.py start`, provisioning token) and reports it, instead of failing after 900 s.

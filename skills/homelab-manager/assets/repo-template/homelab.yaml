@@ -129,6 +129,8 @@ ansible:
   default_linux_group: linux
   patch_serial: 5            # patch-linux.yml batch size for independent hosts (n or "25%");
                              # clusters and patch_requires_approval hosts always go one at a time
+  reboot_on_stale_services: false  # reboot=if_required also reboots a host left running replaced code
+                                   # (dbus/logind after restart_services=true)
 
 # Groups that must be changed one host at a time (patching, reboots, upgrades).
 clusters: []

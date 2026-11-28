@@ -688,6 +688,53 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertIn("hm_autoremove_skip: \"{{ hm_skip_why | default('', true) }}\"", pb)
         self.assertNotIn("hm_autoremove_skip | default('') |", pb)
 
+    def test_patch_linux_reboot_reasons_stale_services_and_slow_hosts(self):  # GitHub issues #198, #199
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/patch-linux.yml").read_text()
+        self.assertLess(pb.index("- name: Restart services still running replaced code"),
+                        pb.index("- name: Reboot (reboot=always, or if_required and needed)"))
+        self.assertLess(pb.index("- name: Pre-reboot command"), pb.index("- name: Reboot (reboot=always"))
+        self.assertIn("when: hm_reboot_why | length > 0\n", pb)
+        self.assertIn("else reboot_timeout | default(900) }}", pb)
+        self.assertIn("'rebooted (' ~ hm_reboot_why | join('; ')", pb.split("- name: Result")[1])
+        if not shutil.which("ansible-playbook"):
+            return
+        play = json.loads(subprocess.run(["yq", "-o=json", ".", "-"], input=pb, capture_output=True, text=True,
+                                         check=True).stdout)[1]
+        decide = next(t for t in play["tasks"] if t.get("name", "").startswith("Services left to restart, and"))
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "ansible/playbooks").mkdir(parents=True)
+        keep = ("allow_reboot", "reboot", "restart_services", "reboot_on_stale_services", "restart_exclude")
+        (d / "ansible/playbooks/t.yml").write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {k: play["vars"][k] for k in keep},
+            "tasks": [{"ansible.builtin.set_fact": {
+                          "needs_reboot": "{{ kernel | bool }}",
+                          "reboot_reasons": "{{ ['kernel 2 installed, 1 running'] if kernel | bool else [] }}",
+                          "restart_pending": ["sshd.service", "dbus.service"]}},
+                      decide,
+                      {"ansible.builtin.copy": {"dest": str(d / "out"),
+                                                "content": "{{ hm_reboot_why | join('; ') }}|{{ restart_pending | join(',') }}"}}]}]))
+        stale = "stale services: dbus.service"
+        for conf, extra, kernel, want in (
+                ("", [], False, "|sshd.service,dbus.service"),                                      # reboot=never
+                ("", ["-e", "reboot=if_required"], True, "kernel 2 installed, 1 running|sshd.service,dbus.service"),
+                ("", ["-e", "reboot=if_required"], False, "|sshd.service,dbus.service"),
+                ("", ["-e", "reboot=if_required", "-e", "restart_services=true"], False, "|dbus.service"),
+                ("", ["-e", "reboot=if_required", "-e", "restart_services=true", "-e", "reboot_on_stale_services=true"],
+                 False, stale + "|dbus.service"),
+                ("ansible: {reboot_on_stale_services: true}\n", ["-e", "reboot=if_required", "-e", "restart_services=true"],
+                 False, stale + "|dbus.service"),
+                ("ansible: {reboot_on_stale_services: true}\n", ["-e", "reboot=if_required"], False,
+                 "stale services: sshd.service, dbus.service|sshd.service,dbus.service"),
+                ("ansible: {reboot_on_stale_services: true}\n", [], False, "|sshd.service,dbus.service"),  # never
+                ("", ["-e", "reboot=always"], False, "reboot=always|sshd.service,dbus.service")):
+            (d / "homelab.yaml").write_text(conf)
+            r = subprocess.run(["ansible-playbook", "ansible/playbooks/t.yml", "-e", f"kernel={kernel}", *extra],
+                               cwd=d, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout[-1500:])
+            self.assertEqual((d / "out").read_text(), want, (conf, extra, kernel))
+
     def test_patch_linux_names_sssd_socket_conflict(self):  # GitHub issue #142
         playbooks = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
         linux = (playbooks / "patch-linux.yml").read_text()
