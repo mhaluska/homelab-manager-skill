@@ -74,7 +74,7 @@ definition, so grant it per storage, never on `/`:
   `base_images` entry deletes its downloaded file. Without the grant the destroy fails with a 403 after the base
   VM is gone, leaving the file and a stale state entry (then `pvesm free <volume>` on the node and a
   refresh-only apply).
-- **Backup storage**, only if the skill should manage vzdump backup jobs (`proxmox_backup_job`, adding unbacked
+- **Backup jobs** (the backup storage), only if the skill should manage vzdump backup jobs (`proxmox_backup_job`, adding unbacked
   guests the drift report finds): creating or editing a job needs it on the job's storage. Pool-based jobs also
   need `VM.Backup` on `/pool/<pool>`. Without the grant, edit jobs in the GUI (Datacenter → Backup).
 

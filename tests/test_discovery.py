@@ -44,7 +44,8 @@ class DriftTests(unittest.TestCase):
         r = run("drift_report.py", "--no-tofu", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("104 vm `test-old`", r.stdout)
-        self.assertNotIn("9051", r.stdout.split("## Backups")[0])  # Packer templates aren't "unmanaged"
+        self.assertNotIn("9051", r.stdout.split("Packer templates (1)")[0])  # templates aren't "unmanaged" (#184)
+        self.assertIn("Packer templates (1), built outside OpenTofu by design: 9051 `tpl`", r.stdout)
         self.assertIn("No storage accepts `backup` content", r.stdout)
         self.assertIn("104 `test-old` is in no backup job", r.stdout)
         self.assertNotIn("100 `dns01` is in no backup job", r.stdout)

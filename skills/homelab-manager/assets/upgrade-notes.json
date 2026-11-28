@@ -198,7 +198,7 @@
       "kind": "template",
       "when": {"component": "proxmox", "file_lacks": ["docs/proxmox-tokens.md", "Backup jobs"]},
       "text": "docs/proxmox-tokens.md has an optional, narrow grant for managing vzdump backup jobs (#42); references/proxmox.md 'Backup jobs' describes adding unbacked guests.",
-      "action": "Copy the 'Backup jobs (optional)' section from {template} into docs/proxmox-tokens.md. Granting it is the user's choice, run on a Proxmox node."
+      "action": "Copy the 'Storage-level rights' section (formerly 'Backup jobs (optional)') from {template} into docs/proxmox-tokens.md. Granting it is the user's choice, run on a Proxmox node."
     },
     {
       "version": "0.17.0",
