@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+Template builds grow up: their settings live in `homelab.yaml`, they can tag a VLAN and add root keys, and Debian
+and Rocky can now be built straight from the installer ISO onto LVM. Plus cleaner drift reports and token checks.
+
+### New
+- **Debian and Rocky templates from the installer ISO, on LVM.** `packer/debian-iso` (preseed) and
+  `packer/rocky-iso` (kickstart, Rocky 9 and 10) install onto LVM with a fixed root and swap size; clones grow
+  the volume group with their disk. Disk layout, mirrors, ISO storage and time zone are `templates` keys.
+  ([#186](https://github.com/mhaluska/homelab-manager-skill/issues/186))
+- **Root access and your own build steps.** `templates.root_ssh_keys` puts root keys into new templates, and a
+  root password hash can come from the keychain. Scripts you drop into `packer/linux/scripts/site.d/` run in every
+  build and are never replaced by the skill. ([#181](https://github.com/mhaluska/homelab-manager-skill/issues/181))
+- **A check of each Proxmox token's rights.** `check_env.py` now asks Proxmox what the provisioning token may do
+  and names any missing right, such as `VM.GuestAgent.Audit` on Proxmox VE 9. ([#185](https://github.com/mhaluska/homelab-manager-skill/issues/185))
+
+### Improved
+- **Packer site files come from `homelab.yaml`.** The new `packer_vars.py` writes every build's
+  `site.pkrvars.hcl` (one per site with several sites) and stops with the reason when a value would make Packer
+  fail. New keys: build node and storage, the build VM's VLAN tag and DNS server, CPU type. ([#182](https://github.com/mhaluska/homelab-manager-skill/issues/182), [#189](https://github.com/mhaluska/homelab-manager-skill/issues/189))
+- **Each site uses its own build network.** A site other than the default one must set its own
+  `sites[].templates.build_network`; the top-level one no longer leaks into it. ([#189](https://github.com/mhaluska/homelab-manager-skill/issues/189))
+- **Clearer storage guidance.** The drift report flags a base image whose storage can't hold imported images, and
+  a VM entry with a smaller disk than its template. `check_env.py` notes an environment whose OpenTofu defaults
+  leave out the admin user or SSH keys that `homelab.yaml` sets. ([#183](https://github.com/mhaluska/homelab-manager-skill/issues/183), [#186](https://github.com/mhaluska/homelab-manager-skill/issues/186))
+- **How to stop or watch a build.** Stopping `with_secrets.py` now stops the whole Packer build, so Packer cleans
+  up its half-built VM; `references/templates.md` explains how to stop a stuck download and see the installer's
+  screen. ([#190](https://github.com/mhaluska/homelab-manager-skill/issues/190))
+- **The `replicate=` disk option explained.** Why managed disks carry it and hand-made ones don't, and that
+  removing it by hand causes no drift. ([#188](https://github.com/mhaluska/homelab-manager-skill/issues/188))
+
+### Fixed
+- **Packer templates are no longer import candidates.** The drift report lists templates apart and only flags
+  those missing from `docs/templates.md`. ([#184](https://github.com/mhaluska/homelab-manager-skill/issues/184))
+- **No more `+ dns {}` in every plan.** The VM module writes the cloud-init DNS block only when you set DNS servers
+  or a domain. ([#187](https://github.com/mhaluska/homelab-manager-skill/issues/187))
+- **Upgrade notes for OpenTofu files clear with per-site environments.** A note about an environment file now
+  checks every `tofu/environments/<env>/`, not only `homelab`. ([#180](https://github.com/mhaluska/homelab-manager-skill/issues/180))
+- **Provisioning role rights.** `docs/proxmox-tokens.md` adds `VM.GuestAgent.Audit` to `HomelabProvisioner` and
+  grants the storage-level role on the image storage too, so removing a base image doesn't stop with a 403.
+  ([#185](https://github.com/mhaluska/homelab-manager-skill/issues/185))
+
+### Upgrading
+- Run `packer_vars.py --all --check --stdout` and move every value that is only in a hand-written
+  `site*.pkrvars.hcl` into `homelab.yaml`; `--sync-managed` suggests it, and a merge of an edited `packer/linux`.
+- Proxmox: add the missing token rights that `check_env.py` names (the commands are in `docs/proxmox-tokens.md`).
+
 ## 0.66.0 — 2026-11-28
 
 Adding a component or syncing after an update now touches only what it should, and the Zabbix Agent 2 role fits
