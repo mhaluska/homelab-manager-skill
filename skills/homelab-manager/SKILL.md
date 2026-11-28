@@ -27,7 +27,7 @@ or heredocs, and `git -C <repo>`: prompt rules match only simple commands (refer
    is for replies, questions, docs and reports you write, commit messages and new code comments.
    Identifiers, scaffolded files, script output and skill issues (§6) stay English.
 5. **Check the environment** when it's the first operation of the session or something failed:
-   `python3 $HM/scripts/check_env.py` (tools, SSH agent, gh, keychain, secrets).
+   `python3 $HM/scripts/check_env.py` (tools, SSH agent, gh, keychain, secrets, Proxmox token rights).
 6. **Updates.** A session-start hook checks daily; if the context says a release is available, tell the user once
    (version; they can say "update the skill"). "New version?" → `$HM/../../hooks/update_check.py --force`. "Update
    the skill" → `claude plugin marketplace update homelab-manager-skill`, then `claude plugin update
@@ -205,7 +205,7 @@ Read the reference that matches the task (only that one):
 |---|---|
 | Discover devices, scan or "fully scan" a network, Proxmox inventory, containers (Docker, NAS), drift, "compare against Git", OVERVIEW.md | `references/discovery.md` |
 | Create/clone/resize/start/stop/migrate VMs and LXC, cloud-init, import existing (`tofu_import_plan.py`) | `references/proxmox.md` |
-| Build or update templates (Rocky, Debian, Ubuntu) | `references/templates.md` |
+| Build or update templates (Rocky, Debian, Ubuntu; ISO/LVM builds) | `references/templates.md` |
 | OpenTofu state, backend, modules, imports, plan review details | `references/opentofu.md` |
 | Ansible inventory, onboarding existing hosts, roles, playbooks, installing software (e.g. Zabbix Agent 2) | `references/ansible.md` |
 | Patching, missing updates, reboots, rolling cluster procedures, Debian and Ubuntu release upgrades | `references/patching.md` |
@@ -227,6 +227,7 @@ Scripts (all in `$HM/scripts/`):
 | `pve_node_plan.py <node> [--site N] [--max-mem-pct 85] [--no-migrate]` | read-only plan for patching one Proxmox node: migrate, HA, stop/restore per guest | `discovery/pve-patch.json` |
 | `nmap_scan.py <targets>\|--site N [--profile ping\|services\|os] [--tcp] [--arp] [--only-live]` / `--forget-missing DAYS [--dry-run]` | scope-checked scan; ping = ICMP sweep, `--tcp`/`--arp` when the user misses a device (references/discovery.md); marks known hosts that didn't answer (`missing_since`) / drop long-missing hosts | `discovery/network.json` |
 | `drift_report.py [--tofu-json F]` / `--stale` | Proxmox ↔ OpenTofu ↔ Ansible ↔ network / is drift.md out of date | `discovery/drift.md` |
+| `packer_vars.py [--site N\|--all] [--check]` | Packer site files from homelab.yaml `templates:` (never by hand; references/templates.md) | `packer/*/site*.pkrvars.hcl` |
 | `tofu_to_inventory.py [--site N]` | OpenTofu output → Ansible inventory | `ansible/inventory/managed/tofu_hosts[-<site>].yml` |
 | `proxmox_to_inventory.py [--vlan N] [--range CIDR] [--type vm\|lxc]` | draft inventory entries for existing Linux guests (review before use) | — (stdout) |
 | `overview.py [--check] [--no-ansible]` | readable page of the whole homelab, every site, Mermaid maps (`overview.redact`: shared repos) | `OVERVIEW.md` |

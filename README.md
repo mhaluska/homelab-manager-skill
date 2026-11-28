@@ -56,7 +56,7 @@ its files and its `homelab.yaml` section, with the template's comments.
 |---|---|---|
 | **Discovery & overview** | nmap scans limited to your own ranges, Proxmox inventory, Docker and NAS containers, a drift report (Proxmox ↔ OpenTofu ↔ Ansible ↔ network), a per-NIC guest map, and `OVERVIEW.md`, one readable page about your whole homelab with Mermaid maps | *"discover devices in my management subnet"*, *"compare my Proxmox against Git"*, *"describe my homelab"* |
 | **Proxmox & OpenTofu** | VMs and LXC containers as code (bpg/proxmox provider), cloud-init, resizing, migration, PCI passthrough, backup jobs, importing what you already have, several sites; state on the Mac or in an S3-compatible bucket, never in Git | *"create a Debian VM with 8 GB RAM"*, *"add three Kubernetes workers"*, *"import my existing VMs"* |
-| **VM templates** | Packer templates from the official Rocky Linux, Debian and Ubuntu cloud images, with checksums checked at build time | *"update the Rocky Linux template"* |
+| **VM templates** | Packer templates from the official Rocky Linux, Debian and Ubuntu cloud images, or straight from the Debian and Rocky installer ISO onto LVM; checksums checked at build time, build settings (network and VLAN, root SSH keys, disk layout) kept in `homelab.yaml`, and a folder for your own build steps | *"update the Rocky Linux template"*, *"build a Debian template on LVM"* |
 | **Ansible & patching** | Inventory, onboarding existing hosts, roles, missing-update checks, rolling patching with snapshots, Debian and Ubuntu release upgrades, Proxmox node patching (guests migrated or stopped first), Kubernetes drain and uncordon one node at a time | *"which hosts miss security updates?"*, *"patch all Linux servers"*, *"upgrade this Debian 12 host to 13"* |
 | **Windows & appliances** | Windows over OpenSSH, read-only checks for NAS (QNAP), BMCs over Redfish (iLO, iDRAC, Supermicro, XCC), UniFi, and MikroTik RouterOS audits and upgrades | *"audit my MikroTik routers"*, *"upgrade RouterOS on the core switch"* |
 | **Monitoring (Zabbix)** | Hosts, groups, templates, web and TLS checks, services and SLAs as data in `zabbix/config.yaml` (plan, then apply exactly that plan), maintenance windows and health checks around patching, quality and disk-forecast reports, the Agent 2 role (passive, active or both, host metadata your autoregistration matches), template upgrades with rollback | *"which hosts aren't monitored?"*, *"patch the web servers with Zabbix maintenance"*, *"will any disk fill up this month?"* |
@@ -104,8 +104,8 @@ Open a new session in that folder and say:
 
 Claude asks which parts you use (Proxmox, templates, Ansible, discovery, Windows, appliances, Kubernetes,
 Zabbix), scaffolds only those, checks your tools and keychain, and asks for the settings it can't discover
-itself. It walks you through creating the Proxmox API tokens and storing them in the keychain; **you never paste
-a token into the chat.** You can stop halfway: what exists is committed and the setup picks up where it left off.
+itself. It walks you through creating the Proxmox API tokens and storing them in the keychain, and checks that
+each token has the rights its work needs; **you never paste a token into the chat.** You can stop halfway: what exists is committed and the setup picks up where it left off.
 
 ## Updating
 
