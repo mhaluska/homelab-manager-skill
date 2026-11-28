@@ -1,0 +1,106 @@
+### homelab-infrastructure: Debian netinst preseed for the LVM template (Packer templatefile).
+### Build-only access: user "packer" with a random password; scripts/remove-build-user.sh removes it.
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+
+### Network: static build address (also given on the kernel command line, before this file is read)
+d-i netcfg/choose_interface select auto
+d-i netcfg/disable_autoconfig boolean true
+d-i netcfg/get_ipaddress string ${ip}
+d-i netcfg/get_netmask string ${netmask}
+d-i netcfg/get_gateway string ${gateway}
+d-i netcfg/get_nameservers string ${dns}
+d-i netcfg/confirm_static boolean true
+d-i netcfg/get_hostname string ${hostname}
+d-i netcfg/get_domain string
+d-i netcfg/hostname string ${hostname}
+d-i hw-detect/load_firmware boolean false
+
+### Mirror (packages during the install)
+d-i mirror/country string manual
+d-i mirror/protocol string ${mirror_proto}
+d-i mirror/${mirror_proto}/hostname string ${mirror_host}
+d-i mirror/${mirror_proto}/directory string ${mirror_dir}
+d-i mirror/${mirror_proto}/proxy string
+
+### Accounts: no root password here (provision.sh sets the hash, if any); temporary build user
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string Packer build
+d-i passwd/username string packer
+d-i passwd/user-password password ${password}
+d-i passwd/user-password-again password ${password}
+
+### Clock
+d-i clock-setup/utc boolean true
+d-i time/zone string ${timezone}
+d-i clock-setup/ntp boolean true
+
+### Disk: GPT, BIOS boot partition, /boot, LVM PV with VG "${vg}": LV root ${root_mib} MiB (${root_fs}), LV swap ${swap_mib} MiB.
+### The PV needs its own recipe line (method{ lvm } vg_name{ }): without it "No physical volume defined in volume
+### group". partman sizes in decimal MB and gives the VG's leftover space to the LVs: finalize.sh sets exact sizes.
+d-i partman-auto/disk string /dev/sda
+d-i partman-auto/method string lvm
+d-i partman-auto-lvm/new_vg_name string ${vg}
+d-i partman-auto-lvm/guided_size string max
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-partitioning/choose_label select gpt
+d-i partman-partitioning/default_label string gpt
+d-i partman-efi/non_efi_system boolean true
+d-i partman-auto/choose_recipe select homelab
+d-i partman-auto/expert_recipe string \
+  homelab :: \
+    1 1 1 free \
+      $bios_boot{ } method{ biosgrub } . \
+    512 512 512 ext4 \
+      $primary{ } $bootable{ } method{ format } format{ } \
+      use_filesystem{ } filesystem{ ext4 } mountpoint{ /boot } . \
+    1000 1000 -1 ext4 \
+      $defaultignore{ } $primary{ } method{ lvm } vg_name{ ${vg} } . \
+    ${root_mib} ${root_mib} ${root_mib} ${root_fs} \
+      $lvmok{ } in_vg{ ${vg} } lv_name{ root } \
+      method{ format } format{ } use_filesystem{ } filesystem{ ${root_fs} } mountpoint{ / } . \
+    ${swap_mib} ${swap_mib} ${swap_mib} linux-swap \
+      $lvmok{ } in_vg{ ${vg} } lv_name{ swap } method{ swap } format{ } .
+d-i partman-basicfilesystems/no_swap boolean false
+d-i partman/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+### Packages
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/services-select multiselect security, updates
+tasksel tasksel/first multiselect standard, ssh-server
+d-i pkgsel/include string sudo qemu-guest-agent cloud-init cloud-guest-utils python3 lvm2 xfsprogs netplan.io systemd-resolved
+d-i pkgsel/upgrade select full-upgrade
+popularity-contest popularity-contest/participate boolean false
+
+### Boot loader
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/bootdev string /dev/sda
+
+### Build-only settings, removed again by scripts/finalize.sh and scripts/remove-build-user.sh:
+### - sudo without password and SSH password login for "packer" only
+### - network via netplan/systemd-networkd (as in Debian's cloud images; cloud-init renders netplan on clones),
+###   ifupdown removed, the static build address in 90-packer-build.yaml
+### - cloud-init off during the build (no datasource yet)
+d-i preseed/late_command string \
+  echo 'packer ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/99-packer-build; \
+  chmod 440 /target/etc/sudoers.d/99-packer-build; \
+  mkdir -p /target/etc/ssh/sshd_config.d; \
+  printf 'Match User packer\n    PasswordAuthentication yes\n' > /target/etc/ssh/sshd_config.d/00-packer-build.conf; \
+  mkdir -p /target/etc/netplan; \
+  printf 'network:\n  version: 2\n  ethernets:\n    build0:\n      match:\n        name: "e*"\n      addresses: [${ip_cidr}]\n      routes:\n        - to: default\n          via: ${gateway}\n      nameservers:\n        addresses: [${dns}]\n' > /target/etc/netplan/90-packer-build.yaml; \
+  chmod 600 /target/etc/netplan/90-packer-build.yaml; \
+  in-target systemctl enable systemd-networkd systemd-resolved; \
+  in-target apt-get -y purge ifupdown isc-dhcp-client; \
+  rm -f /target/etc/network/interfaces; \
+  touch /target/etc/cloud/cloud-init.disabled
+
+d-i finish-install/reboot_in_progress note

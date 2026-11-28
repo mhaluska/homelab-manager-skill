@@ -1,0 +1,62 @@
+# homelab-infrastructure: Rocky Linux kickstart for the LVM template (Packer templatefile).
+# Build-only access: user "packer" with a random password; scripts/remove-build-user.sh removes it.
+text
+lang en_US.UTF-8
+keyboard us
+timezone ${timezone} --utc
+firstboot --disable
+skipx
+reboot
+
+# Network: static build address (also given on the kernel command line, before this file is read)
+network --bootproto=static --device=link --ip=${ip} --netmask=${netmask} --gateway=${gateway} --nameserver=${dns} --hostname=${hostname} --activate --onboot=yes
+
+# Packages from the Rocky repos (the boot ISO carries none)
+url --url="${mirror}/${major}/BaseOS/x86_64/os/"
+repo --name=AppStream --baseurl="${mirror}/${major}/AppStream/x86_64/os/"
+
+# Accounts: root locked here (provision.sh sets the console password hash, if any); temporary build user
+rootpw --lock
+user --name=packer --password=${password} --plaintext --groups=wheel
+
+selinux --enforcing
+firewall --disabled
+services --enabled=sshd,qemu-guest-agent
+
+# Disk: GPT, BIOS boot partition, /boot ${boot_mib} MiB xfs, LVM PV with VG "${vg}": LV root ${root_mib} MiB (${root_fs}),
+# LV swap ${swap_mib} MiB, the rest of the disk free in the VG
+ignoredisk --only-use=sda
+zerombr
+clearpart --all --initlabel --disklabel=gpt --drives=sda
+bootloader --location=mbr --boot-drive=sda
+part biosboot --fstype=biosboot --size=1 --ondisk=sda
+part /boot --fstype=xfs --size=${boot_mib} --ondisk=sda
+part pv.01 --size=1 --grow --ondisk=sda
+volgroup ${vg} pv.01
+logvol / --vgname=${vg} --name=root --fstype=${root_fs} --size=${root_mib}
+logvol swap --vgname=${vg} --name=swap --size=${swap_mib}
+
+%packages
+@^minimal-environment
+qemu-guest-agent
+cloud-init
+cloud-utils-growpart
+python3
+sudo
+lvm2
+-firewalld
+%end
+
+%addon com_redhat_kdump --disable
+%end
+
+# Build-only settings, removed again by scripts/finalize.sh and scripts/remove-build-user.sh:
+# - sudo without password and SSH password login for "packer" only (Match block at the end of sshd_config,
+#   between markers, so it can't capture settings from included files)
+# - cloud-init off during the build (no datasource yet)
+%post --erroronfail
+echo 'packer ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/99-packer-build
+chmod 440 /etc/sudoers.d/99-packer-build
+printf '\n# BEGIN packer-build\nMatch User packer\n    PasswordAuthentication yes\n# END packer-build\n' >> /etc/ssh/sshd_config
+touch /etc/cloud/cloud-init.disabled
+%end
