@@ -343,6 +343,35 @@ def base_image_storage(tfvars_text: str) -> list[tuple[str, str, str, str]]:
     return out
 
 
+VM_DISK_DEFAULT_GIB = 20   # vms disk_gib default in the template's variables.tf
+
+
+def template_disk_findings(env_dir: Path, snap: dict) -> list[str]:
+    """vms entries whose disk is smaller than their template's: Proxmox can't shrink a cloned disk, so the apply
+    fails (an ISO-built template's disk is often bigger than the default, GitHub issue #186)."""
+    import tofu_import_plan as tip
+    f = env_dir / "homelab.auto.tfvars"
+    if not f.is_file():
+        return []
+    text = f.read_text(errors="replace")
+    _, blocks = tip.top(text)
+    vms = _hcl_obj(text[slice(*blocks["vms"])]) if "vms" in blocks else None
+    tpl = {g["vmid"]: g for g in snap.get("guests") or [] if g.get("template") and g.get("disk_gib")}
+    found = []
+    for name, e in (vms or {}).items():
+        e = e if isinstance(e, dict) else {}
+        try:
+            t = tpl.get(int(str(e.get("template_vm_id") or "")))
+            disk = float(str(e.get("disk_gib") or VM_DISK_DEFAULT_GIB))
+        except ValueError:
+            continue
+        if t and disk < float(t["disk_gib"]) - 0.01:
+            found.append(f"- vms `{name}`: disk_gib {disk:g} is smaller than its template {t['vmid']} `{t['name']}` "
+                         f"({float(t['disk_gib']):g} GiB) — Proxmox can't shrink the clone's disk, so the apply fails. "
+                         f"Set disk_gib to at least {float(t['disk_gib']):g}.")
+    return found
+
+
 def image_storage_findings(env_dir: Path, snap: dict) -> list[str]:
     """Base images whose storage is missing on the node or can't hold the download (GitHub issue #183): Proxmox
     accepts the plan and fails only at apply."""
@@ -522,7 +551,8 @@ def main():
 
     for st, p in snaps:
         found = storage_findings(st["proxmox"] or {}, p)
-        img = image_storage_findings(root / "tofu" / "environments" / hmlib.tofu_env(cfg, st["name"]), p)
+        env_dir = root / "tofu" / "environments" / hmlib.tofu_env(cfg, st["name"])
+        img = image_storage_findings(env_dir, p) + template_disk_findings(env_dir, p)
         if found is None and not img:
             continue
         found = (found or []) + img

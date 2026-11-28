@@ -1238,6 +1238,27 @@ base_images = {
                                                                         '  image_datastore = "local"'))
             self.assertEqual(len(drift_report.image_storage_findings(Path(d), snap)), 1)   # pve1 fixed
 
+    def test_template_disk_bigger_than_vm(self):  # GitHub issue #186: Proxmox can't shrink the clone's disk
+        import drift_report
+        snap = {"guests": [{"vmid": 9050, "name": "tpl-debian13-x", "template": True, "disk_gib": 25.0},
+                           {"vmid": 9051, "name": "tpl-rocky9-x", "template": True, "disk_gib": 10.0}]}
+        tfvars = """vms = {
+  "a" = { vm_id = 101, template_vm_id = 9050 }
+  "b" = {
+    vm_id          = 102
+    template_vm_id = 9050
+    disk_gib       = 32
+  }
+  "c" = { vm_id = 103, template_vm_id = 9051 }
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "homelab.auto.tfvars").write_text(tfvars)
+            found = drift_report.template_disk_findings(Path(d), snap)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("vms `a`: disk_gib 20 is smaller than its template 9050", found[0])
+        self.assertIn("Set disk_gib to at least 25", found[0])
+
     def test_tofu_defaults_left_empty(self):  # GitHub issue #183
         ce = self.check_env
         with tempfile.TemporaryDirectory() as d:
