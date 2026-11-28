@@ -138,19 +138,50 @@ def load_tofu(args, root: Path, env: str):
         return None, "`tofu show -json` printed no valid JSON"
 
 
-def compare_state(px: dict, state: dict, prefix: str = "") -> tuple[list[str], int]:
+def recorded_templates(root: Path) -> set[str] | None:
+    """Template names in the first column of docs/templates.md (None: no such file)."""
+    f = root / "docs" / "templates.md"
+    if not f.is_file():
+        return None
+    out = set()
+    for line in f.read_text(errors="replace").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.lstrip().startswith("|") else []
+        if cells and cells[0] and not set(cells[0]) <= set("-: "):
+            out.add(cells[0].strip("`").split(" ")[0])
+    return out
+
+
+def template_lines(templates: list[dict], recorded: set[str] | None, prefix: str = "") -> tuple[list[str], int]:
+    """Proxmox templates outside OpenTofu: built by Packer on purpose, never import candidates (GitHub issue #184).
+    One not in docs/templates.md is a finding: built, but never recorded."""
+    if not templates:
+        return [], 0
+    L = [f"Packer templates ({len(templates)}), built outside OpenTofu by design: "
+         + ", ".join(f"{prefix}{g['vmid']} `{g['name']}`" for g in templates) + ".", ""]
+    unrecorded = [g for g in templates if recorded is not None and g.get("name") not in recorded]
+    if unrecorded:
+        L += [f"**Templates not in docs/templates.md ({len(unrecorded)})** — record each build there "
+              "(templates.md step 7):", "",
+              *[f"- {prefix}{g['vmid']} `{g['name']}` on {g['node']}" for g in unrecorded], ""]
+    return L, len(unrecorded)
+
+
+def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | None = None) -> tuple[list[str], int]:
     """One site's live guests against its OpenTofu state: (report lines, findings)."""
     live = {g["vmid"]: g for g in px.get("guests", [])}
     managed = tofu_guests(state)
     L, issues = [], 0
-    unmanaged = [g for vid, g in live.items() if vid not in managed]
+    templates = [g for vid, g in live.items() if vid not in managed and g.get("template")]
+    unmanaged = [g for vid, g in live.items() if vid not in managed and not g.get("template")]
     missing = [m for vid, m in managed.items() if vid not in live]
     if unmanaged:
         issues += len(unmanaged)
         L += [f"**Not managed by OpenTofu ({len(unmanaged)})** — candidates for `tofu import` (needs approval):", ""]
-        L += [f"- {prefix}{g['vmid']} {g['type']} `{g['name']}` on {g['node']} ({g['status']}"
-              f"{', template' if g['template'] else ''})" for g in unmanaged]
+        L += [f"- {prefix}{g['vmid']} {g['type']} `{g['name']}` on {g['node']} ({g['status']})" for g in unmanaged]
         L.append("")
+    tl, n = template_lines(templates, recorded, prefix)
+    L += tl
+    issues += n
     if missing:
         issues += len(missing)
         L += [f"**In state but missing from Proxmox ({len(missing)})** — deleted outside OpenTofu? A plan would recreate them:", ""]
@@ -349,11 +380,12 @@ def main():
            if st["default"] or (st["proxmox"] and st["proxmox"].get("endpoint"))],
          f"| Ansible inventory | {ans_src} ({len(ans)} hosts) |", ""]
     issues = 0
+    recorded = recorded_templates(root)
 
     for st, p in snaps:
         state, _ = states[st["name"]]
         if state is not None:
-            lines, n = compare_state(p, state, f"{st['name']}/" if multi else "")
+            lines, n = compare_state(p, state, f"{st['name']}/" if multi else "", recorded)
             L += [f"## Proxmox ↔ OpenTofu{in_site(st)}", "", *lines]
             issues += n
             continue
@@ -370,6 +402,11 @@ def main():
         else:
             L.append("Every guest carries the `tofu` tag.")
         L.append("")
+        tl, n = template_lines([g for g in p.get("guests") or [] if g.get("template")
+                                and "tofu" not in str(g.get("tags") or "").replace(",", ";").split(";")],
+                               recorded, f"{st['name']}/" if multi else "")
+        L += tl
+        issues += n
 
     for st, p in snaps:
         L += [f"## Backups{in_site(st)}", ""]

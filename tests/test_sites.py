@@ -472,5 +472,27 @@ class SiteTofuTests(unittest.TestCase):  # issue 52, part 2
                       "(init_repo.py --add-site offsite) |", r.stdout)
 
 
+    def test_drift_lists_packer_templates_apart_from_import_candidates(self):   # GitHub issue #184
+        import drift_report
+        tpl = lambda vmid, name: {"vmid": vmid, "name": name, "type": "vm", "node": "n1", "status": "stopped",
+                                  "template": True}
+        px = {"guests": [tpl(9050, "tpl-debian13-20261128"), tpl(9051, "tpl-rocky9-20261128"),
+                         {"vmid": 101, "name": "hand", "type": "vm", "node": "n1", "status": "running", "template": False}]}
+        doc = Path(self.d, "docs/templates.md")
+        doc.parent.mkdir(exist_ok=True)
+        doc.write_text("# VM templates\n\n| Template | VMID | Built | Base image | Notes |\n|---|---|---|---|---|\n"
+                       "| tpl-debian13-20261128 | 9050 | 2026-11-28 | x | y |\n")
+        recorded = drift_report.recorded_templates(Path(self.d))
+        self.assertEqual(recorded, {"Template", "tpl-debian13-20261128"})
+        lines, n = drift_report.compare_state(px, {"values": {"root_module": {}}}, "offsite/", recorded)
+        text = "\n".join(lines)
+        self.assertIn("**Not managed by OpenTofu (1)**", text)
+        self.assertNotIn("tpl-rocky9-20261128` on n1 (stopped", text)        # never an import candidate
+        self.assertIn("Packer templates (2), built outside OpenTofu by design: offsite/9050", text)
+        self.assertIn("**Templates not in docs/templates.md (1)**", text)
+        self.assertIn("- offsite/9051 `tpl-rocky9-20261128` on n1", text)
+        self.assertEqual(n, 2)                                               # hand + the unrecorded template
+        self.assertEqual(drift_report.compare_state(px, {"values": {"root_module": {}}})[1], 1)  # no doc: no check
+
 if __name__ == "__main__":
     unittest.main()

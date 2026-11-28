@@ -218,7 +218,8 @@ show the VLAN of each address. Collect the table read-only and propose it for th
 3. For managed resources also run a refresh-only plan — it shows attribute drift OpenTofu sees:
    `with_secrets.py proxmox-ro $STATE -- tofu -chdir=tofu/environments/homelab plan -refresh-only -no-color`
    (read-only token is enough for refresh; it can't change anything).
-4. Summarise per category: unmanaged guests (→ import candidates), managed-but-missing
+4. Summarise per category: unmanaged guests (→ import candidates; Packer templates are listed apart and are
+   never imported, one missing from `docs/templates.md` is a finding), managed-but-missing
    (→ deleted outside OpenTofu; a normal plan would recreate them — ask what the user wants),
    attribute drift (→ either update code to match reality, or apply to restore; ask which),
    unknown network devices. Scanned addresses that are Proxmox guests (matched by config or
