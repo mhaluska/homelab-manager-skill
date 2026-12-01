@@ -38,7 +38,7 @@
 # without one. Hosts with the host var lxd_host are LXD/Incus instances (e.g. on a NAS): lxd_snapshot.py.
 # Proxmox guests of another site (their site_<name> group, sites: in homelab.yaml) use that site's Proxmox.
 # Then a disk-only Proxmox snapshot of each guest (pve_snapshot.py create, name snapshot_name,
-# default prepatch-<date>) right before it is updated; the guest is the inventory short name or the host var
+# default prepatch-YYYYMMDD) right before it is updated; the guest is the inventory short name or the host var
 # proxmox_vmid. Needs hm_scripts (the skill's scripts directory). Remove the snapshots after a successful run
 # with pve_snapshot.py delete (the user's yes): they keep growing.
 # autoremove (default true): after the reboot (or when there is none) remove packages nothing needs any more
@@ -684,6 +684,7 @@
               {{ ('(' ~ reboot_reasons | join('; ') ~ ')') if needs_reboot and not (rebooted.rebooted | default(false)) else '' }},
               restart_pending={{ restart_pending }}{{ (', autoremove skipped: ' ~ hm_autoremove_skip)
               if hm_autoremove_skip | default('', true) | length > 0 else '' }}{{ (', no snapshot: ' ~ hm_snapshot_skip)
-              if snapshot | bool and hm_snapshot_skip | default('') | length > 0 else '' }}{{ ', containerd and docker restarted (containers were down)'
+              if snapshot | bool and hm_snapshot_skip | default('') | length > 0 else '' }}{{ (', snapshot ' ~ snapshot_name)
+              if snap is changed else '' }}{{ ', containerd and docker restarted (containers were down)'
               if hm_docker_restarted is changed else '' }}{{ ', was stopped after its reboot and started through the Proxmox API'
               if rebooted.started_by_api | default(false) | bool else '' }}"

@@ -18,7 +18,7 @@
 # snapshot=true: as in patch-linux.yml, first checks that every target maps to a Proxmox guest that can be
 # snapshotted (pve_snapshot.py check per site, read-only) and refuses otherwise before anything is patched;
 # -e snapshot_missing=skip patches the others without one (a physical host, a guest of another hypervisor).
-# Then a disk-only snapshot snapshot_name (default prepatch-<date>) of each guest right before its updates; the
+# Then a disk-only snapshot snapshot_name (default prepatch-YYYYMMDD) of each guest right before its updates; the
 # guest is the inventory short name or the host var proxmox_vmid, a site_<name> group uses that site's Proxmox.
 # Remove the snapshots after a good run with pve_snapshot.py delete (the user's yes): they keep growing.
 # health_services: Windows services that must be running after the updates (e.g. NTDS,DNS on a domain
