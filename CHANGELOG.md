@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.69.0 — 2026-12-01
 
 Safe fixes for two common audit findings (password SSH logins and privileged LXC containers), audit reports you can
 refresh after fixing things, and a set of smaller fixes from real runs.
