@@ -69,7 +69,15 @@ Read-only by default; report findings with severity and a proposed fix, change n
 4. **By hand** (the report's "Still to check by hand"), adding evidence to the draft: a PBS outside the inventory
    (`proxmox-backup-manager acl list`); the repo: no secrets in Git history
    (`scripts/git-hooks/pre-commit --history`: the hook's checks over every commit), `.gitignore` covers
-   state/keys, pre-commit hook active (`git config core.hooksPath`).
+   state/keys, pre-commit hook active (`git config core.hooksPath`). Write evidence indented under its bullet or
+   below the report's last generated line (the `--refresh` marker comment), e.g. `## Checked by hand (<date>)`.
+5. **After fixes** (the user's yes for each): re-collect the changed hosts with `security-audit.yml -e
+   target=<host>[,<host>]` (not `ssh_probe.py`: it reads OS facts only), then `security_audit.py [--site <name>]
+   --report --refresh`: it regenerates today's report and keeps what was written by hand (everything below the
+   marker, sections it doesn't write such as `## Follow-up <date>`, indented lines under a finding still listed;
+   under a finding that is gone they move to "Kept from the earlier draft"). Its "since" list still compares with
+   the audit before today's. Note what was fixed and how in `## Follow-up <date>` below the marker. A run without
+   `--report` says when today's report is out of date. `--force` replaces the report, hand-written parts included.
 
 Every finding has a stable key (shown after it). Only on the user's decision, mark findings as accepted: a host or
 group var `security_audit_accept: [keys]` for a Linux host, a Proxmox node or a container (by its inventory name);

@@ -3,7 +3,7 @@
 GitHub issue #139).
 
     security_audit.py [--site N] [--host H ...] [--no-mac] [--mac-updates] [--no-proxmox] [--no-write]
-                      [--report [--force]]
+                      [--report [--refresh | --force]]
 
 First `ansible-playbook playbooks/security-audit.yml [-e target=site_<name>]` collects each Linux host's data into
 discovery/security.json (sshd -T, accounts with a password, NOPASSWD sudo, host firewall, automatic updates,
@@ -24,7 +24,10 @@ listening sockets, Samba shares, NFS exports, containers, tunnel clients). This 
 It prints a Markdown report and writes the findings back into discovery/security.json (unless --no-write), which
 OVERVIEW.md counts. --report saves the report as docs/security-audit-<date>[-<site>].md, the draft of the audit
 record: it never overwrites one that exists (--force does), and records the findings so the next report lists what
-is new and what is gone since. From the playbook's data it also judges each Proxmox Backup Server's ACL (a backup
+is new and what is gone since. --refresh regenerates today's report after fixes and keeps what was written by hand:
+everything below its last generated line (a marker comment), sections it doesn't write (`## Follow-up …`) and
+indented evidence under a check or finding still listed (GitHub issue #205); its "since" list still compares with
+the audit before today's. From the playbook's data it also judges each Proxmox Backup Server's ACL (a backup
 client or token that can prune or delete backups) and, with discovery/proxmox.json, which `pbs` storages have no
 encryption key (GitHub issue #148). The repo is still checked by hand ("Still to check by hand").
 
@@ -1457,8 +1460,76 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
     if not sources.get("network.json"):
         todo.append("- Network: `nmap_scan.py --site <name> --profile services`, then this script again.")
     lines += ["## Still to check by hand", "", "Not covered by `security_audit.py` (references/security.md, "
-              "\"Security audit\"):"] + todo + [""]
+              "\"Security audit\"):"] + todo + ["", MARKER, ""]
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- --refresh (GitHub issue #205)
+
+MARKER = ("<!-- security_audit.py --refresh rewrites everything above this line; evidence and follow-up notes written "
+          "below it are kept -->")
+DRAFT_SIGN = "Draft from `security_audit.py`"
+GENERATED = re.compile(r"^## (Since the audit of .*|High|Medium|Low|Info|Routers|Hosts|Proxmox|Accepted"
+                       r"|This Mac.*|Not checked|Still to check by hand)\s*$")
+KEY_RE = re.compile(r"· `([^`]+)`\s*$")
+
+
+def _bullet_id(line: str) -> str:
+    """A generated bullet's identity across runs: its finding key, else its text (host lists change after fixes)."""
+    m = KEY_RE.search(line)
+    return m.group(1) if m else line.strip()
+
+
+def refresh_report(old: str, new: str) -> tuple[str, int]:
+    """Today's report regenerated, keeping what was written by hand: everything below MARKER, sections the generator
+    doesn't write (`## Follow-up …`, `## Checked by hand …`), indented lines under a generated bullet (put back
+    under the same finding or check when it is still listed), and `###` subsections inside generated sections.
+    Returns (text, kept lines). ValueError: the file is not a security_audit.py draft."""
+    head, sep, below = old.partition(MARKER)
+    if DRAFT_SIGN not in "\n".join(head.splitlines()[:6]):
+        raise ValueError("it is not a draft from security_audit.py")
+    attached: dict[str, list[str]] = {}   # bullet id → its indented lines
+    orphans: list[str] = []               # indented lines whose bullet is gone, with that bullet for context
+    kept_sections: list[str] = []         # hand-written sections and subsections, in order
+    section, parent, parent_line, in_sub = None, None, None, False
+    for ln in head.splitlines():
+        if ln.startswith("## "):
+            section, parent, in_sub = ln, None, False
+            if not GENERATED.match(ln):
+                kept_sections += ["", ln]
+            continue
+        if section is None:
+            continue                       # title, draft line, result: generated
+        if not GENERATED.match(section):
+            kept_sections.append(ln)
+        elif ln.startswith("#"):           # ### a subsection written into a generated section
+            in_sub = True
+            kept_sections += ["", ln]
+        elif in_sub:
+            kept_sections.append(ln)
+        elif ln.startswith("- "):
+            parent, parent_line = _bullet_id(ln), ln
+        elif ln[:1] in (" ", "\t") and ln.strip() and parent:
+            attached.setdefault(parent, []).append(ln)
+    out, placed = [], set()
+    for ln in new.splitlines():
+        if ln == MARKER:
+            break
+        out.append(ln)
+        if ln.startswith("- ") and _bullet_id(ln) in attached and _bullet_id(ln) not in placed:
+            out += attached[_bullet_id(ln)]
+            placed.add(_bullet_id(ln))
+    for pid, lines in attached.items():
+        if pid not in placed:
+            orphans += [f"- (no longer listed) {pid}"] + lines
+    while out and not out[-1].strip():
+        out.pop()
+    tail = ([""] + ["## Kept from the earlier draft", ""] + orphans if orphans else []) + kept_sections
+    rest = below.strip("\n") if sep else ""
+    text = "\n".join(out + ["", MARKER] + tail) .rstrip("\n") + "\n" + ("\n" + rest + "\n" if rest else "")
+    kept = sum(len(attached[b]) for b in placed) + sum(1 for x in orphans + kept_sections + rest.splitlines()
+                                                       if x.strip() and not x.startswith("- (no longer listed)"))
+    return text, kept
 
 
 # --------------------------------------------------------------------------- main
@@ -1500,7 +1571,10 @@ def main(argv=None):
     ap.add_argument("--no-write", action="store_true", help="don't write the findings into discovery/security.json")
     ap.add_argument("--report", action="store_true", help="save the report as docs/security-audit-<date>[-<site>].md")
     ap.add_argument("--force", action="store_true", help="with --report: overwrite an existing report")
+    ap.add_argument("--refresh", action="store_true",
+                    help="--report over today's report: regenerate it, keeping what was written by hand")
     a = ap.parse_args(argv)
+    a.report = a.report or a.refresh
     try:
         cfg = hmlib.load_config()
         scope = [hmlib.site(cfg, a.site)] if a.site else hmlib.sites(cfg)
@@ -1688,10 +1762,16 @@ def main(argv=None):
                     | ({f"this Mac · {x['key']}" for x in mac["findings"] if x["severity"] in COUNTED
                         and not x.get("accepted")} if mac else set()))
     prev = (db.get("audits") or {}).get(scope_key) if not a.host else None
-    since = None
+    since, baseline = None, None
     if isinstance(prev, dict) and isinstance(prev.get("findings"), list):
-        old = set(prev["findings"])
-        since = {"date": prev.get("date") or "?", "new": sorted(set(record) - old), "gone": sorted(old - set(record))}
+        # a run on the day of the last --report compares with the audit before it, as that report did: a refresh
+        # after fixes still lists what is new since the previous audit (GitHub issue #205)
+        baseline = (prev.get("baseline") if prev.get("date") == today.isoformat() and "baseline" in prev
+                    else {"date": prev.get("date") or "?", "findings": prev["findings"]})
+    if isinstance(baseline, dict) and isinstance(baseline.get("findings"), list):
+        old = set(baseline["findings"])
+        since = {"date": baseline.get("date") or "?", "new": sorted(set(record) - old),
+                 "gone": sorted(old - set(record))}
 
     todo = []
     if not a.host and not any(k in snaps for k in keys_in_scope):
@@ -1712,9 +1792,18 @@ def main(argv=None):
     text = report(cfg, hosts, mac, accepts, mac_accepted, a.site, today, pve_out, site_found, routers, stale_site,
                   since, sources, todo, zabbix)
     out = root / "docs" / f"security-audit-{today.isoformat()}{'-' + a.site if a.site else ''}.md"
-    if a.report and out.exists() and not a.force:
-        print(f"security_audit: {out.relative_to(root)} exists: edit it, or pass --force to replace it.",
-              file=sys.stderr)
+    kept = None
+    if a.report and out.exists() and a.refresh and not a.force:
+        try:
+            text, kept = refresh_report(out.read_text(), text)
+        except ValueError as e:
+            print(f"security_audit: {out.relative_to(root)}: {e}, so --refresh can't tell what was written by hand: "
+                  "edit it, or pass --force to replace it.", file=sys.stderr)
+            sys.stdout.write(text)
+            return 5
+    elif a.report and out.exists() and not a.force:
+        print(f"security_audit: {out.relative_to(root)} exists: `--report --refresh` regenerates it and keeps what was "
+              "written by hand (`--force` replaces it all).", file=sys.stderr)
         sys.stdout.write(text)
         return 5
     if not a.no_write:
@@ -1731,17 +1820,24 @@ def main(argv=None):
             full["zabbix"] = {"server": {k: v for k, v in zabbix.items() if k != "stale"}}
         if a.report and not a.host:
             full.setdefault("audits", {})[scope_key] = {"date": today.isoformat(), "report": str(out.relative_to(root)),
-                                                        "findings": record}
+                                                        "findings": record,
+                                                        **({"baseline": baseline} if baseline else {})}
         f.parent.mkdir(parents=True, exist_ok=True)
         hmlib.atomic_write(f, json.dumps(full, indent=2, sort_keys=True) + "\n")
         print(f"Wrote the findings into {f.relative_to(root)}", file=sys.stderr)
     if a.report:
         out.parent.mkdir(parents=True, exist_ok=True)
         hmlib.atomic_write(out, text)
-        print(f"Wrote {out.relative_to(root)} (a draft: add evidence from the checks still done by hand)", file=sys.stderr)
+        print(f"Wrote {out.relative_to(root)} " + (f"(refreshed; kept {kept} line(s) written by hand)" if kept is not None
+              else "(a draft: add evidence from the checks still done by hand below its last generated line)"),
+              file=sys.stderr)
         if hmlib.get(cfg, "overview.redact", False) is True:
             print("security_audit: this repo is shared or public (overview.redact): ask the user before committing "
                   "the report or discovery/security.json — they name exploitable weaknesses.", file=sys.stderr)
+    elif out.is_file() and not a.host:
+        print(f"security_audit: {out.relative_to(root)} is now out of date: `security_audit.py"
+              f"{' --site ' + a.site if a.site else ''} --report --refresh` updates it and keeps what was written by "
+              "hand.", file=sys.stderr)
     sys.stdout.write(text)
     return 0
 

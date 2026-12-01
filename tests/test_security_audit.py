@@ -618,6 +618,69 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.audit("--site", "lab", "--report", "--force").returncode, 0)
         self.assertNotEqual(rep.read_text(), "edited by hand\n")
 
+    def test_refresh_keeps_what_was_written_by_hand(self):  # GitHub issue #205
+        today = dt.date.today()
+        db = json.loads(self.db.read_text())
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        db["audits"] = {"home": {"date": yesterday, "findings": ["web1 · ssh-root-login", "old1 · gone-finding"]}}
+        self.db.write_text(json.dumps(db))
+        self.assertEqual(self.audit("--site", "home", "--report").returncode, 0)
+        rep = self.d / f"docs/security-audit-{today.isoformat()}-home.md"
+        text = rep.read_text()
+        self.assertTrue(text.rstrip().endswith(sa.MARKER))
+        repo_bullet = next(l for l in text.splitlines() if l.startswith("- Repo: "))
+        text = text.replace(repo_bullet, repo_bullet + "\n  - Checked by hand: `pre-commit --history` found nothing.")
+        root_bullet = next(l for l in text.splitlines() if l.endswith("· `ssh-root-login`"))
+        text = text.replace(root_bullet, root_bullet + "\n  - db1: root logs in with keys only; web1 next week.")
+        rep.write_text(text + "\n## Follow-up " + today.isoformat() + "\n\n- ssh-root-login fixed on web1.\n")
+        plain = self.audit("--site", "home", "--no-write")
+        self.assertIn("is now out of date: `security_audit.py --site home --report --refresh`", plain.stderr)
+        self.assertEqual(self.audit("--site", "home", "--report").returncode, 5)              # never overwritten
+        w = json.loads(self.db.read_text())
+        w["hosts"]["web1"]["output"] = [l.replace("permitrootlogin yes", "permitrootlogin without-password")
+                                        for l in WEAK]
+        self.db.write_text(json.dumps(w))
+        r = self.audit("--site", "home", "--report", "--refresh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refreshed; kept", r.stderr)
+        new = rep.read_text()
+        self.assertIn(f"## Since the audit of {yesterday}", new)                    # not the pre-fix draft of today
+        self.assertIn("- Repo: ", new)
+        self.assertIn("  - Checked by hand: `pre-commit --history` found nothing.",
+                      new[new.index("- Repo: "):new.index(sa.MARKER)])                 # still under its check
+        for heading in re.findall(r"^## .*$", new[:new.index(sa.MARKER)], re.M):   # every one --refresh rewrites
+            self.assertRegex(heading, sa.GENERATED, heading)
+        below = new[new.index(sa.MARKER):]
+        self.assertIn("## Kept from the earlier draft", below)                      # its finding is gone
+        self.assertIn("  - db1: root logs in with keys only; web1 next week.", below)
+        self.assertIn("## Follow-up", below)
+        again = self.audit("--site", "home", "--report", "--refresh")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(rep.read_text(), new)                                       # idempotent
+        rep.write_text("# Audit written by hand\n\n## High\n\n### H1 — something\n")
+        r = self.audit("--site", "home", "--report", "--refresh")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("not a draft from security_audit.py", r.stderr)
+
+    def test_refresh_merge_rules(self):  # GitHub issue #205
+        old = ("# Security audit — home — 2026-12-01\n\nDraft from `security_audit.py`: x.\n\n**Result**\n\n"
+               "## Medium\n\n- a thing — web1, db1 · `k1`\n  - evidence for k1\n- other — db1 · `k2`\n\n"
+               "### Notes by hand\n\nparagraph\n\n## Checked by hand (2026-12-01)\n\n- PBS ACL ok\n\n"
+               "## Still to check by hand\n\nNot covered:\n- Repo: x\n")
+        new = ("# Security audit — home — 2026-12-01\n\nDraft from `security_audit.py`: y.\n\n**Result**\n\n"
+               "## Medium\n\n- a thing — db1 · `k1`\n\n## Still to check by hand\n\nNot covered:\n- Repo: x\n\n"
+               + sa.MARKER + "\n")
+        text, kept = sa.refresh_report(old, new)
+        self.assertIn("- a thing — db1 · `k1`\n  - evidence for k1\n", text)          # matched by key
+        self.assertNotIn("`k2`", text)
+        below = text[text.index(sa.MARKER):]
+        self.assertIn("### Notes by hand\n\nparagraph", below)
+        self.assertIn("## Checked by hand (2026-12-01)\n\n- PBS ACL ok", below)
+        self.assertEqual(kept, 5)
+        self.assertEqual(sa.refresh_report(text, new)[0], text)
+        with self.assertRaises(ValueError):
+            sa.refresh_report("# by hand\n", new)
+
     def test_proxmox_joins_and_history(self):
         db = json.loads(self.db.read_text())
         db["proxmox"] = {"home": {**sa.pve_collect(FakePVE(PVE_ANSWERS)), "collected_at": "2026-11-21T07:00:00+00:00"}}
@@ -672,6 +735,9 @@ class CommandTests(unittest.TestCase):
         today = dt.date.today().isoformat()
         since = out[out.index(f"## Since the audit of {today}"):out.index("## High")]
         self.assertIn("- New: web1 · listen-telnet", since)
+        heads = re.findall(r"^## .*$", out, re.M)
+        self.assertTrue({"## High", "## Routers", "## Proxmox", "## Accepted"} <= set(heads), heads)
+        self.assertEqual([h for h in heads if not sa.GENERATED.match(h)], [])      # --refresh rewrites them all
         self.assertIn("web1 · forward-rdp-web1", since.split("Gone")[1])
         self.assertNotIn("Since the audit", self.audit("--no-proxmox", "--site", "lab", "--no-write").stdout)
 
