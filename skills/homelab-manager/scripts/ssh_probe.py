@@ -244,15 +244,25 @@ def min_target_python(core: tuple[int, ...]) -> tuple[int, int]:
     return (3, 7) if core < (2, 18) else (3, 8)
 
 
-def python_advice(r: dict, need: tuple[int, int]) -> tuple[str, str | None]:
-    """(summary, ansible_python_interpreter to set or None)."""
+def python_advice(r: dict, need: tuple[int, int], inventory: str | None = None) -> tuple[str, str | None]:
+    """(summary, ansible_python_interpreter to set or None). `inventory`: the host's ansible_python_interpreter in
+    the managed inventory; one that names a good enough Python needs no hint (GitHub issue #206)."""
     pys = sorted((p for p in r.get("pythons", []) if _ver(p["version"])[:1] == (3,)),
                  key=lambda p: _ver(p["version"]), reverse=True)
     default = r.get("python_default")
     need_s = f"{need[0]}.{need[1]}"
+    good = [p for p in pys if _ver(p["version"])[:2] >= need]
+    if inventory and not inventory.startswith("auto"):   # auto, auto_silent, auto_legacy: Ansible picks one
+        known = next((p for p in r.get("pythons", []) + ([default] if default else []) if p["path"] == inventory), None)
+        if known is None:   # a path the probe doesn't look at (a venv, /opt/…): not judged
+            return f"{inventory} (inventory, not checked)", None
+        if _ver(known["version"])[:2] >= need:
+            return f"{known['version']} (inventory)", None
+        if good:
+            return f"{good[0]['version']} (inventory's {inventory} is {known['version']})", good[0]["path"]
+        return f"{known['version']} — too old, needs {need_s}+", None
     if default and _ver(default["version"])[:2] >= need:
         return f"{default['version']} ok", None
-    good = [p for p in pys if _ver(p["version"])[:2] >= need]
     if good:
         return (f"{good[0]['version']} (python3 is {default['version'] if default else 'missing'})",
                 good[0]["path"])
@@ -281,10 +291,10 @@ def suggest_group(r: dict) -> str:
     return re.sub(r"[^a-z0-9_]", "_", kernel[0].lower()) if kernel else "unknown"
 
 
-def summarise(ip: str, r: dict, need: tuple[int, int]) -> dict:
+def summarise(ip: str, r: dict, need: tuple[int, int], inventory: str | None = None) -> dict:
     if not r.get("ok"):
         return {"ip": ip, "ok": False, "error": r.get("error")}
-    py, interp = python_advice(r, need)
+    py, interp = python_advice(r, need, inventory)
     os_name = r.get("product") or r.get("os_name") or (f"FreeBSD {r['os_freebsd']}" if r.get("os_freebsd")
                                                          else r.get("kernel"))
     return {"ip": ip, "ok": True, "hostname": r.get("hostname"), "os": os_name, "python": py,
@@ -390,7 +400,14 @@ def probe_site(a, cfg: dict, managed: dict, net_site: dict, scope_site: str | No
         db.pop("site", None)   # the key in network.json says it (files before 0.29.0 had it here)
         hmlib.write_site_part(net_file, net_site, db, sort_keys=True)
         print(f"Merged into {net_file.relative_to(root)} (site {hmlib.site_key(net_site)})", file=sys.stderr)
-    return [summarise(ip, results[ip], need) for ip in chosen]
+    return [summarise(ip, results[ip], need, inventory_python(managed, ip)) for ip in chosen]
+
+
+def inventory_python(managed: dict, ip: str) -> str | None:
+    """The literal ansible_python_interpreter of the inventory host at ip (host or group vars), else None."""
+    found = hmlib.inventory_host(managed, ip)
+    value = hmlib.literal(found[1].get("ansible_python_interpreter")) if found else None
+    return str(value).strip() if value and str(value).strip() else None
 
 
 def merge_probe(old: dict | None, new: dict) -> dict:
@@ -457,7 +474,7 @@ def main():
               f"{s['group']}")
     fix = [s for s in rows if s["ok"] and s["interpreter"]]
     if fix:
-        print("\nSet ansible_python_interpreter (python3 is too old for this ansible-core): "
+        print("\nSet ansible_python_interpreter (the Python Ansible would use is too old for this ansible-core): "
               + ", ".join(f"{s['ip']} → {s['interpreter']}" for s in fix))
     return 0
 

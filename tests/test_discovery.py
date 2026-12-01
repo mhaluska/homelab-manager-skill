@@ -1622,6 +1622,15 @@ class SshProbeTests(unittest.TestCase):  # issue 25
         r = self.probe("10.0.30.5", "--include-managed", "--site", "home", "--user", "root", "--no-write")
         self.assertIn("at site home as root", r.stderr)                         # --site and --user still win
 
+    def test_no_interpreter_hint_when_the_inventory_sets_it(self):  # GitHub issue #206
+        (self.d / "ansible/inventory/managed/hosts.yml").write_text(
+            "all:\n  children:\n    linux:\n      hosts:\n        db01:\n          ansible_host: 10.0.20.11\n"
+            "    el8:\n      hosts:\n        db01:\n      vars:\n        ansible_python_interpreter: /usr/bin/python3.12\n")
+        r = self.probe("10.0.20.11", "--include-managed", "--no-write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"10\.0\.20\.11 .*3\.12\.5 \(inventory\)")
+        self.assertNotIn("Set ansible_python_interpreter", r.stdout)
+
     def test_templated_inventory_user_is_skipped(self):  # issue 101
         (self.d / "ansible/inventory/managed/hosts.yml").write_text(
             "all:\n  vars:\n    ansible_user: \"{{ homelab_admin_user | default(omit) }}\"\n"
@@ -1648,6 +1657,16 @@ class SshProbeTests(unittest.TestCase):  # issue 25
                "pythons": [{"path": "/usr/bin/python3", "version": "3.6.8"}]}
         self.assertEqual(p.python_advice(old, (3, 8)), ("3.6.8 — too old, needs 3.8+", None))
         self.assertEqual(p.python_advice(old, (3, 6)), ("3.6.8 ok", None))
+        el8 = {"python_default": {"path": "/usr/bin/python3", "version": "3.6.8"},       # GitHub issue #206
+               "pythons": [{"path": "/usr/bin/python3", "version": "3.6.8"},
+                           {"path": "/usr/bin/python3.12", "version": "3.12.5"}]}
+        self.assertEqual(p.python_advice(el8, (3, 8)), ("3.12.5 (python3 is 3.6.8)", "/usr/bin/python3.12"))
+        self.assertEqual(p.python_advice(el8, (3, 8), "/usr/bin/python3.12"), ("3.12.5 (inventory)", None))
+        self.assertEqual(p.python_advice(el8, (3, 8), "/usr/bin/python3"),
+                         ("3.12.5 (inventory's /usr/bin/python3 is 3.6.8)", "/usr/bin/python3.12"))
+        self.assertEqual(p.python_advice(el8, (3, 8), "/opt/venv/bin/python"),
+                         ("/opt/venv/bin/python (inventory, not checked)", None))
+        self.assertEqual(p.python_advice(el8, (3, 8), "auto_silent")[1], "/usr/bin/python3.12")
         self.assertEqual(p.suggest_group({"os_id": "almalinux", "os_version": "9.4"}), "el9")
         self.assertEqual(p.suggest_group({"kernel": "FreeBSD 14.1-RELEASE", "os_freebsd": "14.1",
                                           "product": "pfSense 2.7.2"}), "appliances")
