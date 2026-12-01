@@ -789,13 +789,50 @@ class TemplateHistoryTests(unittest.TestCase):  # GitHub issue #68
         import hashlib
         tree = SCRIPTS.parent / "assets/repo-template"
         hist = json.loads((SCRIPTS.parent / "assets/template-history.json").read_text())["files"]
-        for f in sorted(tree.rglob("*")):
-            if not f.is_file() or f.name == ".DS_Store":
-                continue
+        sys.path.insert(0, str(SCRIPTS))
+        import init_repo
+        for f in init_repo.template_files():   # no .DS_Store, no Python bytecode cache
             rel, data = f.relative_to(tree).as_posix(), f.read_bytes()
             h = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
             self.assertIn(h, hist.get(rel, {}),
                           f"{rel} changed: run python3 .github/template_history.py and commit the result")
+
+
+class PythonCacheTests(unittest.TestCase):  # GitHub issue #220: the template has a Python callback plugin
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+
+    def test_template_files_skip_bytecode_and_finder_files(self):
+        import init_repo
+        from unittest import mock
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for rel in ("ansible/callback_plugins/hm_timing.py", "ansible/callback_plugins/__pycache__/hm_timing.pyc",
+                    "ansible/x.pyc", "ansible/.DS_Store"):
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text("x")
+        with mock.patch.object(init_repo, "TEMPLATE", d):
+            self.assertEqual([p.relative_to(d).as_posix() for p in init_repo.template_files()],
+                             ["ansible/callback_plugins/hm_timing.py"])
+
+    def test_gitignore_gets_pycache_once(self):
+        import init_repo
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        run("init_repo.py", str(d), "--components", "ansible", cwd=d)
+        ignore = d / ".gitignore"
+        self.assertIn("__pycache__/", ignore.read_text().splitlines())
+        ignore.write_text(ignore.read_text().replace("__pycache__/\n", "") + "my-own/\n")   # edited: patched
+        out = run("init_repo.py", str(d), "--sync-managed", "--dry-run", cwd=d).stdout
+        self.assertIn(".gitignore: add __pycache__/", out)
+        run("init_repo.py", str(d), "--sync-managed", cwd=d)
+        lines = ignore.read_text().splitlines()
+        self.assertEqual(lines[lines.index("*.retry") + 1], "__pycache__/")
+        self.assertIn("my-own/", lines)
+        self.assertNotIn(".gitignore: add", run("init_repo.py", str(d), "--sync-managed", "--dry-run", cwd=d).stdout)
+        shutil.rmtree(d / "ansible")
+        ignore.write_text(ignore.read_text().replace("__pycache__/\n", ""))
+        self.assertIsNone(init_repo.pycache_ignore(d))                       # no Ansible, nothing to cache
 
 
 class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68

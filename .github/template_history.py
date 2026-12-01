@@ -51,7 +51,8 @@ def snapshots():
     have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
     tree = ROOT / PREFIX
     out.append((have, {p.relative_to(tree).as_posix(): blob_hash(p.read_bytes())
-                       for p in sorted(tree.rglob("*")) if p.is_file() and p.name != ".DS_Store"}))
+                       for p in sorted(tree.rglob("*")) if p.is_file() and p.name != ".DS_Store"
+                       and p.suffix != ".pyc" and "__pycache__" not in p.relative_to(tree).parts}))
     return out
 
 

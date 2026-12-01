@@ -148,6 +148,14 @@ def merge_settings(src: Path, dst: Path, kinds=None) -> list[str]:
     return added
 
 
+def template_files() -> list[Path]:
+    """The template's files, without Finder's .DS_Store and Python's bytecode cache (__pycache__/, *.pyc): importing
+    ansible/callback_plugins/hm_timing.py writes one next to it (GitHub issue #220)."""
+    return [p for p in sorted(TEMPLATE.rglob("*"))
+            if p.is_file() and p.name != ".DS_Store" and p.suffix != ".pyc"
+            and "__pycache__" not in p.relative_to(TEMPLATE).parts]
+
+
 def missing_settings(src: Path, dst: Path, kinds=None) -> list[str]:
     """Template permission rules an existing settings.json lacks (unreadable JSON: none, it is the user's file).
     kinds: only these rule kinds; None = all of them."""
@@ -183,8 +191,7 @@ def unedited_templates(target: Path) -> list[tuple[str, str, list[str]]]:
     hist = json.loads(HISTORY.read_text())["files"]
     comps = current_components(target) or list(COMPONENTS)   # no components: section = older repo: all
     opt_in = {n["when"]["file_missing"] for n in upgrade_notes.all_notes() if "file_missing" in (n.get("when") or {})}
-    rels = [p.relative_to(TEMPLATE).as_posix() for p in sorted(TEMPLATE.rglob("*"))
-            if p.is_file() and p.name != ".DS_Store"]
+    rels = [p.relative_to(TEMPLATE).as_posix() for p in template_files()]
     vt = upgrade_notes.vtuple
     out = []
     for rel in rels:
@@ -249,9 +256,9 @@ def missing_templates(target: Path, skip: set[str]) -> list[str]:
     opt_in = {n["when"]["file_missing"] for n in upgrade_notes.all_notes() if "file_missing" in (n.get("when") or {})}
     no_env = multi_site(target)
     out = []
-    for p in sorted(TEMPLATE.rglob("*")):
+    for p in template_files():
         rel = p.relative_to(TEMPLATE).as_posix()
-        if (p.is_file() and p.name != ".DS_Store" and wanted(rel, comps) and not (target / rel).exists()
+        if (wanted(rel, comps) and not (target / rel).exists()
                 and rel not in opt_in and rel not in skip and rel not in NEVER_REPLACE
                 and not (no_env and rel.startswith(DEFAULT_ENV)) and not any(rel.startswith(m) for m in MANAGED)):
             out.append(rel)
@@ -283,9 +290,9 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
             shutil.copy2(TEMPLATE / rel, target / rel)
         out.append((f"add {rel} ({by} includes it, the repo lacks it)", add))
     first = len(out)
-    for src in sorted(TEMPLATE.rglob("*")):
+    for src in template_files():
         rel = src.relative_to(TEMPLATE).as_posix()
-        if src.is_dir() or not any(rel.startswith(m) for m in MANAGED):
+        if not any(rel.startswith(m) for m in MANAGED):
             continue
         dst = target / rel
         if dst.exists() and dst.read_bytes() == src.read_bytes():
@@ -359,9 +366,9 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
     tokens = token_user_acls(target)
     if tokens:
         out.append(tokens)
-    ignore = site_pkrvars_ignore(target)
-    if ignore:
-        out.append(ignore)
+    for ignore in (site_pkrvars_ignore(target), pycache_ignore(target)):
+        if ignore:
+            out.append(ignore)
     site_files = discovery_site_files(target)
     if site_files:
         out.append(site_files)
@@ -376,20 +383,36 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
 SITE_PKRVARS_IGNORE = "packer/**/site-*.pkrvars.hcl"
 
 
-def site_pkrvars_ignore(target: Path):
-    """Until 0.66.0 .gitignore covered site.pkrvars.hcl only: another site's site-<name>.pkrvars.hcl (build address,
-    root keys) could be committed (GitHub issue #189)."""
+def gitignore_line(target: Path, line: str, after: str, component_dir: str, why: str):
+    """Add `line` to the repo's .gitignore (after the line `after`, else at the end) when the repo has
+    `component_dir` and the line isn't there yet."""
     f = target / ".gitignore"
-    if not f.is_file() or not (target / "packer").is_dir():
+    if not f.is_file() or not (target / component_dir).is_dir():
         return None
-    if SITE_PKRVARS_IGNORE in f.read_text().splitlines():
+    if line in f.read_text().splitlines():
         return None
 
     def patch():
         cur = f.read_text().splitlines()
-        at = cur.index("packer/**/site.pkrvars.hcl") + 1 if "packer/**/site.pkrvars.hcl" in cur else len(cur)
-        hmlib.atomic_write(f, "\n".join(cur[:at] + [SITE_PKRVARS_IGNORE] + cur[at:]) + "\n")
-    return (f".gitignore: add {SITE_PKRVARS_IGNORE} (the Packer variables of other sites: build address, keys)", patch)
+        at = cur.index(after) + 1 if after in cur else len(cur)
+        hmlib.atomic_write(f, "\n".join(cur[:at] + [line] + cur[at:]) + "\n")
+    return (f".gitignore: add {line} ({why})", patch)
+
+
+def site_pkrvars_ignore(target: Path):
+    """Until 0.66.0 .gitignore covered site.pkrvars.hcl only: another site's site-<name>.pkrvars.hcl (build address,
+    root keys) could be committed (GitHub issue #189)."""
+    return gitignore_line(target, SITE_PKRVARS_IGNORE, "packer/**/site.pkrvars.hcl", "packer",
+                          "the Packer variables of other sites: build address, keys")
+
+
+PYCACHE_IGNORE = "__pycache__/"
+
+
+def pycache_ignore(target: Path):
+    """Since 0.71.0 Ansible loads the template's callback plugin (ansible/callback_plugins/hm_timing.py), and Python
+    caches it in a __pycache__/ next to it (GitHub issue #220)."""
+    return gitignore_line(target, PYCACHE_IGNORE, "*.retry", "ansible", "Python's cache of the Ansible timing plugin")
 
 
 def discovery_site_files(target: Path):
@@ -1112,9 +1135,7 @@ def main():
 
     created, kept, merged, skipped_env = [], [], [], False
     kinds = None if not (target / "homelab.yaml").exists() else TIGHTENING   # allow rules: a new repo only (#157)
-    for src in sorted(TEMPLATE.rglob("*")):
-        if src.is_dir() or src.name == ".DS_Store":
-            continue
+    for src in template_files():
         rel = src.relative_to(TEMPLATE).as_posix()
         if not wanted(rel, comps):
             continue
