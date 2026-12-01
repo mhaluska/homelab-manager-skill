@@ -27,6 +27,10 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    - **Independent hosts** — in parallel batches of `ansible.patch_serial` (homelab.yaml; new repos 5,
      unset = 1); `-e patch_serial=<n|n%>` overrides it for one run. The playbook forces 1 (and refuses a
      larger `-e patch_serial`) for cluster members, `patch_requires_approval` hosts and runs with hooks.
+     Batches run in lockstep: every task waits for all hosts of the batch, and the next batch for its slowest
+     host, so the first failure stops the run (Ansible's `free` strategy would drop that, so it isn't used).
+     With batches larger than one host the playbook orders the targets by OS family (inventory order within a
+     family, the first target's family first), so a batch doesn't run the RHEL and then the Debian update.
    - **Cluster groups** (`clusters:` in homelab.yaml, plus anything obviously clustered:
      k8s, etcd, Galera/Patroni, Proxmox nodes) — separate run per cluster, `serial: 1`,
      with that cluster's `pre_hook`/`post_hook` from `homelab.yaml` (drain/uncordon, maintenance mode):
@@ -116,7 +120,11 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
 6. Reboots: a separate, approved run with `-e reboot=if_required` (or the cluster's `reboot`), one cluster member at a
    time (`serial: 1` is the default; never raise it for cluster groups). Wait for health
    checks to pass before the next host — the playbook does this.
-7. Re-run `check-updates.yml` to verify, commit `discovery/updates.json`, report.
+7. Re-run `check-updates.yml` to verify, commit `discovery/updates.json`, report. Where the time went: every
+   Ansible run of a minute or more ends with a TIMING summary (`ansible/callback_plugins/hm_timing.py`), one
+   line per host: batch, start-end, busy (its own tasks) and idle (waiting for the rest of its batch), and its
+   slowest steps. A host whose long update or reboot left its batch idle is the one to patch in its own run, or
+   to fix (`pre_reboot_command`, a slow service); report the run's total and such hosts.
 8. Snapshots: once the hosts are verified, offer to remove them — they grow with every write and slow the
    guest's storage: `pve_snapshot.py list <guests>`, then `pve_snapshot.py delete <guests> --name prepatch-YYYYMMDD`
    (the user's yes; the guard asks). A failed update: `pve_snapshot.py rollback <guest> --name …` (the user's yes;
