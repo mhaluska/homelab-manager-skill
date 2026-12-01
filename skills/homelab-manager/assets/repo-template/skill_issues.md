@@ -8,7 +8,7 @@ was missing for a task or a question. They can be sent to the plugin's GitHub re
 get fixed or built.
 
 Problems in the homelab (drift, audit findings, failed runs) are not tracked here: Claude reports
-them in chat and in `discovery/drift.md` / `docs/security-audit-<date>.md`.
+them in chat and in `discovery/drift.md` / `docs/security-audit[-<site>].md`.
 
 - Note one: *"the skill got X wrong, write it down"* or *"note an idea for the skill: …"* — Claude
   adds it with `issues.py`; it also notes ones it finds itself and tells you.

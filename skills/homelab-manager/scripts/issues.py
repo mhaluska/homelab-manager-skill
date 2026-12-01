@@ -36,7 +36,7 @@ instructions were wrong, missing or outdated, the setup misbehaved, or the user 
 did something wrong. Also ideas (kinds improvement / idea): an existing feature that could work
 better, or a missing one, noticed while working in the repo or from the user's questions and
 wishes — written generically, so they help any homelab. Problems in the homelab (drift, audit findings, failed patch runs) are NOT
-tracked here: they are reported in chat and in discovery/drift.md or docs/security-audit-<date>.md.
+tracked here: they are reported in chat and in discovery/drift.md or docs/security-audit[-<site>].md.
 
 The plugin repository is public. `report` sanitises everything it sends (IP and MAC addresses, the
 site domain, host and guest names from the inventory and discovery snapshots, the user name and
@@ -100,7 +100,7 @@ was missing for a task or a question. They can be sent to the plugin's GitHub re
 get fixed or built.
 
 Problems in the homelab (drift, audit findings, failed runs) are not tracked here: Claude reports
-them in chat and in `discovery/drift.md` / `docs/security-audit-<date>.md`.
+them in chat and in `discovery/drift.md` / `docs/security-audit[-<site>].md`.
 
 - Note one: *"the skill got X wrong, write it down"* or *"note an idea for the skill: …"* — Claude
   adds it with `issues.py`; it also notes ones it finds itself and tells you.
@@ -1339,7 +1339,7 @@ def migrate(root: Path, dry_run: bool) -> list[str]:
         archive.parent.mkdir(parents=True, exist_ok=True)
         head = "" if archive.exists() else (
             "# Archived homelab issues\n\nTracked in ISSUES.md until homelab-manager 0.6.0. Homelab problems are now "
-            "reported in chat and in `discovery/drift.md` / `docs/security-audit-<date>.md` instead; this file is "
+            "reported in chat and in `discovery/drift.md` / `docs/security-audit[-<site>].md` instead; this file is "
             "kept for reference only.\n\n")
         with archive.open("a") as f:
             f.write(head + f"_Archived {today()}._\n\n" + "\n".join(render_archived(i) for i in old) + "\n")

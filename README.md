@@ -64,7 +64,7 @@ its files and its `homelab.yaml` section, with the template's comments.
 | **Watching** | An optional daily check on the Mac that sends a notification when something breaks | *"tell me when something breaks"* |
 
 Claude writes problems in your homelab (drift, audit findings, failed runs) in its reply and in
-`discovery/drift.md` or `docs/security-audit-<date>.md`, and offers to fix them.
+`discovery/drift.md` or the site's `docs/security-audit-<site>.md`, and offers to fix them.
 
 ## Quick start
 

@@ -55,9 +55,10 @@ Read-only by default; report findings with severity and a proposed fix, change n
    port to any address, or reach a privileged container; risky services nmap saw; pending security updates, worse
    behind a forward; the routers' findings, listed apart) and checks this Mac (FileVault, firewall, SIP, Gatekeeper,
    agent keys; `--mac-updates` adds `softwareupdate -l`). It writes the findings into security.json (OVERVIEW.md
-   counts them) and prints the report. `--report` saves it as `docs/security-audit-<date>[-<site>].md`, never
-   replacing an existing one (`--force`), and records the findings: the next report lists what is new and what is
-   gone since. FileVault off with auto-login is the known trade-off: tell the user, don't change it.
+   counts them) and prints the report. `--report` saves it as the site's one current report,
+   `docs/security-audit-<site>.md` (`docs/security-audit.md` with one site; without `--site` every site's file), the
+   date in its heading and the earlier versions in Git, and records the findings: the next report lists what is new
+   and what is gone since. FileVault off with auto-login is the known trade-off: tell the user, don't change it.
    **Backups**: a `@pbs` user that is not an administrator, or an API token, with `DatastoreAdmin` or `Admin` on a
    datastore is medium (`pbs-datastore-admin-<user>-<datastore>`; `DatastorePowerUser`, which prunes its own
    backups, is low): its credential sits on every Proxmox node that backs up there, so a compromised node can delete
@@ -70,14 +71,15 @@ Read-only by default; report findings with severity and a proposed fix, change n
    (`proxmox-backup-manager acl list`); the repo: no secrets in Git history
    (`scripts/git-hooks/pre-commit --history`: the hook's checks over every commit), `.gitignore` covers
    state/keys, pre-commit hook active (`git config core.hooksPath`). Write evidence indented under its bullet or
-   below the report's last generated line (the `--refresh` marker comment), e.g. `## Checked by hand (<date>)`.
+   below the report's last generated line (the marker comment), e.g. `## Checked by hand (<date>)`.
 5. **After fixes** (the user's yes for each): re-collect the changed hosts with `security-audit.yml -e
    target=<host>[,<host>]` (not `ssh_probe.py`: it reads OS facts only), then `security_audit.py [--site <name>]
-   --report --refresh`: it regenerates today's report and keeps what was written by hand (everything below the
+   --report`: every `--report` regenerates the report and keeps what was written by hand (everything below the
    marker, sections it doesn't write such as `## Follow-up <date>`, indented lines under a finding still listed;
-   under a finding that is gone they move to "Kept from the earlier draft"). Its "since" list still compares with
-   the audit before today's. Note what was fixed and how in `## Follow-up <date>` below the marker. A run without
-   `--report` says when today's report is out of date. `--force` replaces the report, hand-written parts included.
+   under a finding that is gone they move to "Kept from the earlier draft"). A second run on the day of a report
+   still compares with the audit before it. Note what was fixed and how in `## Follow-up <date>` below the marker.
+   A run without `--report` says when the report is out of date. `--force` replaces the report, hand-written parts
+   included; `--refresh` is the same as `--report`.
 
 **Keys only** (`ssh-password-auth`, with the user's yes): `ansible-playbook playbooks/ssh-keys-only.yml -e
 target=<host|group> --check --diff`, then without `--check`. It writes `/etc/ssh/sshd_config.d/00-keys-only.conf`

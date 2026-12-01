@@ -112,8 +112,9 @@ python3 $HM/scripts/routeros_audit.py --group routeros     # hosts, users and po
 python3 $HM/scripts/routeros_audit.py --group routeros --leases-only --vlan IoT   # MACs and names for one VLAN
 ```
 A host of the managed inventory given by name or address also takes its user, port and site from there.
-It prints a Markdown report (save it as `docs/security-audit-<date>.md` when the user wants one) and keeps
-the data in `discovery/routeros.json`, including the NAT rules (OVERVIEW.md lists the port forwards). Fixing a
+It prints a Markdown report (`security_audit.py` lists the routers' findings in the site's security audit
+report) and keeps the data in `discovery/routeros.json`, including the NAT rules (OVERVIEW.md lists the port
+forwards). Fixing a
 finding is a change: a RouterBOOT or RouterOS upgrade needs a reboot (approval), disabling a service can cut off
 whoever uses it — ask first.
 Use a dedicated user in group `read` for audits. Free flash is judged by device class: on 16 MiB flash (hAP, small
