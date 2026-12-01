@@ -414,8 +414,8 @@ def host_findings(facts: dict, today: dt.date | None = None) -> list[tuple[str, 
     if facts.get("sshd_error"):
         out.append(("sshd-unreadable", "info", f"`sshd -T` failed: {facts['sshd_error']}"))
     if pw:
-        out.append(("ssh-password-auth", "medium", f"SSH accepts passwords ({pw}): set `PasswordAuthentication no` and "
-                                                   "`KbdInteractiveAuthentication no` once every admin has a key"))
+        out.append(("ssh-password-auth", "medium", f"SSH accepts passwords ({pw}): keys only once every admin has a "
+                                                   "key — `ssh-keys-only.yml -e target=<host>` (`--check` first)"))
     acc = facts.get("accounts") or {}
     with_pw = set(acc.get("password", []))
     if sshd.get("permitrootlogin") == "yes":

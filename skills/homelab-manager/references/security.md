@@ -79,6 +79,19 @@ Read-only by default; report findings with severity and a proposed fix, change n
    the audit before today's. Note what was fixed and how in `## Follow-up <date>` below the marker. A run without
    `--report` says when today's report is out of date. `--force` replaces the report, hand-written parts included.
 
+**Keys only** (`ssh-password-auth`, with the user's yes): `ansible-playbook playbooks/ssh-keys-only.yml -e
+target=<host|group> --check --diff`, then without `--check`. It writes `/etc/ssh/sshd_config.d/00-keys-only.conf`
+(sshd takes the first value it reads, so it wins over FreeIPA's `04-ipa.conf` and cloud-init's `50-*.conf`), or the
+same lines at the top of `sshd_config` where there is no `sshd_config.d` (EL8, OpenSSH 8.0), including
+`ChallengeResponseAuthentication no` (before 8.7 it re-enables keyboard-interactive). The host var
+`ssh_permit_root_login` adds PermitRootLogin (only when set: it would win over a stricter value). It stops when a
+local account with a password has no key (`-e ssh_keys_only_confirm=true` with the user's yes), warns when another
+tool manages sshd_config (Rudder, Puppet: change it there too), creates `/run/sshd` for `sshd -t`, restarts a
+socket-triggered `ssh.service` (a reload makes it fail to bind port 22) and reloads otherwise, logs in over a fresh
+connection (`ControlPath=none`: Ansible's open one hides a broken sshd) and rolls back if that fails, then checks
+that a keyless client is offered no password method. Never `systemd-run -p RuntimeDirectory=sshd` for `sshd -t`:
+it deletes `/run/sshd` under the running sshd and new logins fail. Then re-collect (step 5).
+
 Every finding has a stable key (shown after it). Only on the user's decision, mark findings as accepted: a host or
 group var `security_audit_accept: [keys]` for a Linux host, a Proxmox node or a container (by its inventory name);
 `security_audit.accept` in homelab.yaml for a site's Proxmox, forward and scan findings (`{<site>: [keys]}`, or a list
