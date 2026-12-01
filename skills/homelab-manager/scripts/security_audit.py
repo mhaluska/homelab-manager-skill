@@ -120,10 +120,21 @@ def parse_listen(lines: list[str]) -> list[dict]:
         if not port.isdigit():
             continue
         proc = re.search(r'users:\(\("([^"]+)"', line)
+        ip = listen_ip(addr)
         out.append({"proto": f[0], "address": addr, "port": int(port), "process": proc.group(1) if proc else None,
-                    "wide": addr in ("0.0.0.0", "::", "*"),
-                    "loopback": addr.startswith("127.") or addr == "::1"})
+                    "wide": addr == "*" or bool(ip and ip.is_unspecified),
+                    "loopback": bool(ip and ip.is_loopback)})
     return out
+
+
+def listen_ip(addr: str):
+    """The address of a listening socket, an IPv4-mapped IPv6 one (`::ffff:127.0.0.1`, a dual-stack Java socket) as
+    its IPv4 address (GitHub issue #214); None for `*` and other non-addresses."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return None
+    return ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
 
 
 def parse_samba(lines: list[str]) -> tuple[dict, dict]:

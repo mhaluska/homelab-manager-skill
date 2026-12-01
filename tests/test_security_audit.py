@@ -197,6 +197,17 @@ class ParseAndJudgeTests(unittest.TestCase):
         self.assertIn("`%sudo ALL=(ALL:ALL) NOPASSWD: ALL`", text["sudo-nopasswd-group-sudo"])   # tab collapsed
         self.assertIn("tcp 0.0.0.0 (process redis-server)", text["listen-redis"])
 
+    def test_listen_ipv4_mapped_loopback(self):  # GitHub issue #214: a dual-stack Java socket on loopback
+        lines = ['tcp LISTEN 0 4096 [::ffff:127.0.0.1]:9200 *:* users:(("java",pid=7,fd=9))',
+                 'tcp LISTEN 0 4096 [::ffff:0.0.0.0]:27017 *:* users:(("mongod",pid=8,fd=9))',
+                 'tcp LISTEN 0 4096 [::ffff:10.1.2.3]:6379 *:* users:(("redis-server",pid=9,fd=9))',
+                 'tcp LISTEN 0 4096 *:11211 *:* users:(("memcached",pid=10,fd=9))']
+        got = [(x["port"], x["loopback"], x["wide"]) for x in sa.parse_listen(lines)]
+        self.assertEqual(got, [(9200, True, False), (27017, False, True), (6379, False, False), (11211, False, True)])
+        f = keys(sa.host_findings(sa.parse_host({"output": ["@@listen"] + lines + ["@@end"]}), self.today))
+        self.assertNotIn("listen-elasticsearch", f)
+        self.assertIn("listen-mongodb", f)
+
     def test_good_host(self):
         f = keys(sa.host_findings(sa.parse_host({"output": GOOD}), self.today))
         self.assertEqual(f, {"sudo-nopasswd-ansible": "low"})               # key-only SSH, firewall, dnf-automatic
