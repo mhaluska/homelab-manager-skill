@@ -7,8 +7,8 @@ Renders what the repository already holds and contacts nothing (GitHub issue #87
 network.vlans, clusters), discovery/proxmox.json (nodes, storage, guests, backup jobs, last backups, subscriptions,
 certificates, storage health: ZFS, disks, replication, Ceph and PBS datastores; GitHub issues #151, #152), network.json (scanned addresses, services, TLS certificates), unifi.json, routeros.json (devices,
 NAT rules, CHR licences), bmc.json, containers.json, qnap-containers.json, updates.json, security.json, the managed
-Ansible inventory (`ansible-inventory --list`; --no-ansible skips it), discovery/drift.md and the newest
-docs/security-audit-*.md. Network devices and appliances start from the inventory (routeros, unifi, qnap,
+Ansible inventory (`ansible-inventory --list`; --no-ansible skips it), discovery/drift.md and each site's
+docs/security-audit-<site>.md. Network devices and appliances start from the inventory (routeros, unifi, qnap,
 appliances groups) and are enriched from the discovery files; BMCs (bmc group) are server hardware, each next to
 the server it belongs to (host var bmc_of, else the name bmc-<host>, <host>-bmc or <host>-ipmi; GitHub issue #117); "Other scanned addresses" holds only addresses nothing in the repo names.
 Per site also: start order after an outage, what stops when a node, gateway, storage server or NAS goes down, port
@@ -1689,6 +1689,27 @@ def drift_summary(root: Path) -> str:
             + (f"{total.group(1)} findings" if total else "") + (" — " + "; ".join(parts) if parts else "") + ".")
 
 
+def audit_links(cfg: dict, root: Path) -> list[str]:
+    """Links to each site's current security audit report, docs/security-audit-<site>.md (docs/security-audit.md
+    with one site; GitHub issue #219); a repo with only the dated reports of before 0.70.0 gets the newest one."""
+    docs_dir = root / "docs"
+    if not docs_dir.is_dir():
+        return []
+    try:
+        names = [s["name"] for s in hmlib.sites(cfg)]
+    except hmlib.ConfigError:
+        names = []
+    if len(names) > 1:
+        current = [(n, docs_dir / f"security-audit-{n}.md") for n in names]
+        found = [f"[security audit {n}](docs/{f.name})" for n, f in current if f.is_file()]
+    else:
+        found = ["[security audit](docs/security-audit.md)"] if (docs_dir / "security-audit.md").is_file() else []
+    if found:
+        return found
+    dated = sorted(docs_dir.glob("security-audit-[0-9][0-9][0-9][0-9]-*.md"))
+    return [f"[latest security audit](docs/{dated[-1].name})"] if dated else []
+
+
 def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]) -> list[str]:
     """Updates of every host that matters (GitHub issue #95): Proxmox nodes and critical hosts always, the rest
     when something is pending; inventory hosts without update data named; BMC, RouterOS, drift."""
@@ -1768,9 +1789,7 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
     links = []
     if (root / "discovery" / "drift.md").is_file():
         links.append("[drift report](discovery/drift.md)")
-    audits = sorted((root / "docs").glob("security-audit-*.md")) if (root / "docs").is_dir() else []
-    if audits:
-        links.append(f"[latest security audit](docs/{audits[-1].name})")
+    links += audit_links(cfg, root)
     if (root / "discovery" / "guest-map.md").is_file():
         links.append("[guest network map](discovery/guest-map.md)")
     if (root / "discovery" / "zabbix-report.md").is_file():

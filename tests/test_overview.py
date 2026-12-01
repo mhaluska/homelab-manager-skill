@@ -808,5 +808,29 @@ class OverviewCollectorTests(unittest.TestCase):  # GitHub issue #89: data for t
         self.assertEqual([a["ip"] for a in hmlib.guest_nic_addresses(g)], ["192.0.2.9", "2001:db8::9"])
 
 
+class AuditLinkTests(unittest.TestCase):  # GitHub issue #219: each site's current security audit report
+    def test_links(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import overview
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        docs = root / "docs"
+        docs.mkdir()
+        two = {"sites": [{"name": "home"}, {"name": "lab"}]}
+        self.assertEqual(overview.audit_links(two, root), [])
+        (docs / "security-audit-2026-11-20-home.md").write_text("x")
+        (docs / "security-audit-2026-11-27.md").write_text("x")
+        self.assertEqual(overview.audit_links(two, root),                      # a repo of before 0.70.0
+                         ["[latest security audit](docs/security-audit-2026-11-27.md)"])
+        (docs / "security-audit-home.md").write_text("x")
+        (docs / "security-audit-lab.md").write_text("x")
+        self.assertEqual(overview.audit_links(two, root), ["[security audit home](docs/security-audit-home.md)",
+                                                           "[security audit lab](docs/security-audit-lab.md)"])
+        self.assertEqual(overview.audit_links({}, root),
+                         ["[latest security audit](docs/security-audit-2026-11-27.md)"])
+        (docs / "security-audit.md").write_text("x")
+        self.assertEqual(overview.audit_links({}, root), ["[security audit](docs/security-audit.md)"])
+
+
 if __name__ == "__main__":
     unittest.main()
