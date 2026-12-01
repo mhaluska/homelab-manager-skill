@@ -787,10 +787,10 @@ def ansible_inventory(root, timeout: int = 120) -> tuple[dict | None, str]:
     return out
 
 
-def load_ansible(root) -> tuple[dict, str]:
+def load_ansible(root, timeout: int = 120) -> tuple[dict, str]:
     """({host: vars with "groups" and "_groups_all"}, source note) of the managed inventory; ({}, why) when it can't
     be read (see ansible_inventory)."""
-    data, note = ansible_inventory(root)
+    data, note = ansible_inventory(root, timeout)
     if data is None:
         return {}, note
     hv = (data.get("_meta") or {}).get("hostvars") or {}
@@ -1075,6 +1075,40 @@ def check_targets(targets: list[str], cfg: dict) -> list[str]:
                 problems.append(f"{t} is outside the authorized ranges ({', '.join(map(str, allowed))}).")
                 break
     return problems
+
+
+def resolve_inventory_names(targets: list[str], root, timeout: int = 120) -> tuple[list[str], set[str], list[str]]:
+    """ssh_probe.py targets (GitHub issues #144, #204): (the targets with each managed-inventory host name replaced
+    by its ansible_host, the addresses named that way, problems). Only a literal IP counts: a Jinja template or a
+    DNS name is refused, and a name the inventory doesn't know is never looked up in DNS. The guard and the script
+    resolve the same way, so what the guard checked is what gets probed."""
+    if all(target_to_network(t) is not None for t in targets):
+        return list(targets), set(), []
+    managed, note = load_ansible(root, timeout)
+    out, named, problems = [], set(), []
+    for t in targets:
+        if target_to_network(t) is not None:
+            out.append(t)
+            continue
+        v, why, ip = managed.get(t), None, None
+        if v is None:
+            why = "not a host of the managed inventory" + ("" if managed else f" ({note})")
+        elif v.get("ansible_host") in (None, ""):
+            why = "it has no ansible_host"
+        elif literal(v.get("ansible_host")) is None:
+            why = "its ansible_host is a Jinja template"
+        else:
+            try:
+                ip = str(ipaddress.ip_address(str(v["ansible_host"]).strip()))
+            except ValueError:
+                why = f"its ansible_host {clean(str(v['ansible_host']), 80)!r} is not an IP (names are not resolved)"
+        if why:
+            problems.append(f"{t!r} is not an IP, CIDR or a.b.c.x-y range, nor a managed inventory host with an IP "
+                            f"as ansible_host: {why}.")
+        else:
+            out.append(ip)
+            named.add(ip)
+    return out, named, problems
 
 
 # --------------------------------------------------------------------------- secrets

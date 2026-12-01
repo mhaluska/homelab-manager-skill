@@ -1622,6 +1622,17 @@ class SshProbeTests(unittest.TestCase):  # issue 25
         r = self.probe("10.0.30.5", "--include-managed", "--site", "home", "--user", "root", "--no-write")
         self.assertIn("at site home as root", r.stderr)                         # --site and --user still win
 
+    def test_inventory_name_is_probed_as_its_address(self):  # GitHub issue #204
+        r = self.probe("known", "--no-write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("already in the managed inventory", r.stderr)              # naming it asks for it
+        self.assertEqual([c[-3] for c in map(json.loads, self.log.read_text().splitlines())], ["10.0.20.17"])
+        r = self.probe("10.0.20.17", "--no-write")
+        self.assertIn("skip 10.0.20.17: already in the managed inventory", r.stderr)  # an address still skips
+        r = self.probe("ghost", "--no-write")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("'ghost' is not an IP, CIDR or a.b.c.x-y range, nor a managed inventory host", r.stderr)
+
     def test_no_interpreter_hint_when_the_inventory_sets_it(self):  # GitHub issue #206
         (self.d / "ansible/inventory/managed/hosts.yml").write_text(
             "all:\n  children:\n    linux:\n      hosts:\n        db01:\n          ansible_host: 10.0.20.11\n"

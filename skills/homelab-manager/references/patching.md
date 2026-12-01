@@ -268,7 +268,8 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
    reboot the units are compared again; one that fails then (`failed_after_reboot`) fails the run only at the end,
    after the guests are back.
 5. Re-check the node: `ansible-playbook playbooks/check-updates.yml -e target=<host>` (the playbook doesn't update
-   `discovery/updates.json`). Not `ssh_probe.py`: it is for onboarding unknown hosts and skips managed ones.
+   `discovery/updates.json`). Not `ssh_probe.py`: it is for onboarding and reads only OS facts (a managed host by
+   its inventory name when those are needed).
 6. Report: migrated, stopped/restored, still pending. Commit `discovery/pve-patch.json` and `discovery/updates.json`.
 
 ### LVM-thin pools

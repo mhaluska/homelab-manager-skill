@@ -185,6 +185,31 @@ class GuardNmapTests(unittest.TestCase):
             self.assertIsNone(decision(f"python3 {script} --site offsite", r))      # GitHub #72: a value, not a target
             self.assertEqual(decision(f"python3 {script} --site offsite 192.168.0.5", r), "deny")
 
+    def test_ssh_probe_inventory_names_resolve_to_literal_ips(self):  # GitHub issues #144, #204
+        with Repo() as r:
+            inv = Path(r, "ansible/inventory/managed")
+            inv.mkdir(parents=True)
+            (inv / "hosts.yml").write_text(
+                "all:\n  children:\n    linux:\n      hosts:\n"
+                "        web01:\n          ansible_host: 10.0.10.21\n"
+                "        far01:\n          ansible_host: 192.168.0.5\n"
+                "        tpl01:\n          ansible_host: \"{{ lookup('env', 'X') }}\"\n"
+                "        dns01:\n          ansible_host: dns01.example.test\n"
+                "        bare01:\n")
+            script = ROOT / "skills/homelab-manager/scripts/ssh_probe.py"
+            self.assertIsNone(decision(f"python3 {script} web01", r))                       # 10.0.10.21: in range
+            self.assertIsNone(decision(f"python3 {script} web01 10.0.10.5 --no-write", r))
+            for name, why in [("far01", "outside the authorized ranges"), ("tpl01", "Jinja template"),
+                              ("dns01", "not an IP"), ("bare01", "no ansible_host"),
+                              ("ghost.example.test", "not a host of the managed inventory")]:
+                out = guard.decide(guard.evaluate(f"python3 {script} web01 {name}", r))
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", name)
+                self.assertIn(why, out["hookSpecificOutput"]["permissionDecisionReason"], name)
+            nmap = ROOT / "skills/homelab-manager/scripts/nmap_scan.py"
+            self.assertEqual(decision(f"python3 {nmap} web01", r), "deny")                   # nmap: addresses only
+            self.assertEqual(hmlib.resolve_inventory_names(["web01", "10.0.10.0/24"], r)[:2],
+                             (["10.0.10.21", "10.0.10.0/24"], {"10.0.10.21"}))
+
     def test_nmap_option_values_not_targets(self):  # issue 19
         with Repo() as r:
             self.assertIsNone(decision("nmap -e en0 -Pn -sT --stats-every 30s --min-hostgroup 64 "

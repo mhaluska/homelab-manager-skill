@@ -4,10 +4,11 @@
     ssh_probe.py [<target> ...] [--user U] [--port 22] [--timeout 10] [--jobs 16]
                  [--include-managed] [--draft] [--no-write] [--site NAME]
 
-Targets are IPs, CIDRs or a.b.c.x-y ranges inside network.authorized_ranges (excluded_hosts are skipped).
+Targets are IPs, CIDRs or a.b.c.x-y ranges inside network.authorized_ranges (excluded_hosts are skipped), or
+managed inventory host names whose ansible_host is an IP (never a template or a DNS name; GitHub issue #204).
 A single address is probed as given; a range probes the hosts discovery/network.json knows inside it with
 the SSH port open (run `nmap_scan.py <range> --profile services` first). No target = every such host in
-network.json. Hosts already in the managed Ansible inventory are skipped unless --include-managed.
+network.json. Hosts already in the managed Ansible inventory are skipped unless --include-managed or named.
 --site NAME: the probe runs at that site — its part of network.json and its {ip, site} exclusions. Without it
 each target goes to its own site: an address to its inventory host's site_<name> group, else to the site whose
 ranges hold it, a range to the site holding its first address, the rest to the default site (GitHub issue #82).
@@ -97,8 +98,9 @@ def ssh_open(h: dict, port: int) -> bool | None:
 
 
 def select(db: dict, targets: list[str], cfg: dict, managed_ips: set[str], include_managed: bool,
-           port: int = 22, site_name: str | None = None) -> tuple[list[str], list[str]]:
-    """(addresses to probe, skipped with reasons)."""
+           port: int = 22, site_name: str | None = None, named: set[str] = frozenset()) -> tuple[list[str], list[str]]:
+    """(addresses to probe, skipped with reasons). `named`: addresses given as inventory host names, which asks to
+    probe them although they are managed."""
     allowed, excluded = hmlib.scan_scope(cfg, site_name)
     known = db.get("hosts") or {}
     explicit: set[str] = set()
@@ -121,7 +123,7 @@ def select(db: dict, targets: list[str], cfg: dict, managed_ips: set[str], inclu
             skipped.append(f"{ip}: outside network.authorized_ranges")
         elif any(a.version == n.version and a in n for n in excluded):
             skipped.append(f"{ip}: in network.excluded_hosts")
-        elif ip in managed_ips and not include_managed:
+        elif ip in managed_ips and not include_managed and ip not in named:
             skipped.append(f"{ip}: already in the managed inventory (--include-managed to probe it)")
         elif ip not in explicit and ssh_open(known[ip], port) is None:
             skipped.append(f"{ip}: only ping-scanned — run nmap_scan.py --profile services on it first")
@@ -360,7 +362,7 @@ def ssh_user(cfg: dict, managed: dict, ip: str, given: str | None) -> str | None
 
 
 def probe_site(a, cfg: dict, managed: dict, net_site: dict, scope_site: str | None, targets: list[str],
-               need: tuple[int, int]) -> list[dict] | None:
+               need: tuple[int, int], named: set[str] = frozenset()) -> list[dict] | None:
     """Probe the targets of one site and merge the results into that site's part of network.json. None: nothing
     to probe at all."""
     root = Path(cfg["_root"])
@@ -368,7 +370,7 @@ def probe_site(a, cfg: dict, managed: dict, net_site: dict, scope_site: str | No
     db = hmlib.site_part(net_file, net_site, "nmap_scan.py") or {}
     db.setdefault("hosts", {})
     managed_ips = {str(v.get("ansible_host") or "") for v in managed.values()} | set(managed)
-    chosen, skipped = select(db, targets, cfg, managed_ips, a.include_managed, a.port, scope_site)
+    chosen, skipped = select(db, targets, cfg, managed_ips, a.include_managed, a.port, scope_site, named)
     for s in skipped:
         print(f"skip {s}", file=sys.stderr)
     if not chosen:
@@ -435,7 +437,8 @@ def main():
     a = ap.parse_args()
     try:
         cfg = hmlib.load_config()
-        problems = hmlib.check_targets(a.targets, cfg) if a.targets else []
+        targets, named, problems = hmlib.resolve_inventory_names(a.targets, Path(cfg["_root"]))
+        problems += hmlib.check_targets(targets, cfg) if targets else []
         st = hmlib.scan_site(cfg, a.site)
         hmlib.site_parts(hmlib.network_file(cfg["_root"]), "nmap_scan.py")   # valid JSON before probing
     except hmlib.ConfigError as e:
@@ -444,6 +447,7 @@ def main():
     if problems:
         print("Probe refused:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 4
+    a.targets = targets
     managed, _ = hmlib.load_ansible(Path(cfg["_root"]))
     if st or not a.targets:
         # --site, or every known host of one site's part: the default site's without --site (its exclusions:
@@ -454,7 +458,7 @@ def main():
     need = min_target_python(ansible_core())
     rows, probed = [], False
     for net_site, scope_site, targets in runs:
-        got = probe_site(a, cfg, managed, net_site, scope_site, targets, need)
+        got = probe_site(a, cfg, managed, net_site, scope_site, targets, need, named)
         if got is not None:
             probed = True
             rows += got

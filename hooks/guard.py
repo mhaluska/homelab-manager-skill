@@ -225,6 +225,8 @@ NMAP_SCAN_VALUE_OPTS = {"--profile", "--ports", "--top-ports", "--out", "--inter
                         "--forget-missing", "--host-timeout"}
 # ssh_probe.py options whose next argument is a value, not a target
 SSH_PROBE_VALUE_OPTS = {"--user", "--port", "--timeout", "--jobs", "--site"}
+# seconds the guard waits for ansible-inventory to resolve ssh_probe.py's host names (the hook has 90)
+INVENTORY_TIMEOUT = 30
 
 SCRIPT_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "python", "python3", "perl", "ruby", "node", "source", "."}
 PYTHON_RE = re.compile(r"^python[0-9.]*$")
@@ -1369,6 +1371,13 @@ def check_scan_script(script_name: str, tok: list[str], cwd: str) -> list[tuple[
         return []   # edits network.json, scans nothing; the script refuses targets with it (GitHub issue #127)
     if not targets and site is not None and script_name == "nmap_scan.py":
         return check_site_scan(site, cwd)  # the site's authorized ranges (GitHub issue #118)
+    if script_name == "ssh_probe.py" and targets and not any(UNKNOWN in t for t in targets):
+        # an inventory host name stands for its ansible_host IP, resolved as the script does (GitHub issue #204)
+        root = hmlib.find_repo_root(cwd)
+        if root and any(hmlib.target_to_network(t) is None for t in targets):
+            targets, _, problems = hmlib.resolve_inventory_names(targets, root, timeout=INVENTORY_TIMEOUT)
+            if problems:
+                return [(DENY, f"Scan refused: {p}") for p in problems]
     if targets or script_name == "nmap_scan.py":  # ssh_probe.py without targets: hosts from network.json
         return check_nmap(targets, cwd, label=script_name)
     return []

@@ -150,7 +150,8 @@ scan that also logs in read-only over SSH to see which hosts Ansible could manag
 3. If Proxmox is configured: `proxmox_inventory.py --details`, then match the live IPs to guests in
    `discovery/proxmox.json` (static config, guest agent or LXC interface IPs).
 4. `ssh_probe.py <range> [--user U]` — read-only, as Ansible's `raw` would (references/ansible.md,
-   Onboarding existing hosts). It skips hosts already in the managed inventory and lists them.
+   Onboarding existing hosts). It skips hosts already in the managed inventory and lists them; a managed host
+   named by its inventory name (`ssh_probe.py web01`, its `ansible_host` an IP) is probed as asked.
 5. Summarise per host: IP, name / Proxmox guest, type guess, OS and usable Python, and a status —
    **managed** (already in inventory), **candidate** (probe OK; suggested OS group), **auth failed**
    (key not authorized or wrong user; `no SSH key loaded` = empty ssh-agent), **no POSIX shell** (appliance), **no SSH** (ports seen, no 22;
