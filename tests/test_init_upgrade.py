@@ -693,6 +693,22 @@ class UpgradeNotesTests(unittest.TestCase):
         ph = upgrade_notes._check({"when": {}}, cfg, self.d)[1]
         self.assertEqual((ph["zabbix_ro"], ph["zabbix_rw"]), ("zbx-reader", "zabbix-rw"))
 
+    def test_dated_security_reports_note(self):  # GitHub issue #219
+        sys.path.insert(0, str(SCRIPTS))
+        import hmlib
+        import upgrade_notes
+        cfg = hmlib.load_config(self.d)
+        note = {n["id"]: n for n in upgrade_notes.all_notes()}["security-audit-current-report"]
+        docs = self.d / "docs"
+        docs.mkdir(exist_ok=True)
+        (docs / "security-audit-home.md").write_text("x")
+        self.assertFalse(upgrade_notes._check(note, cfg, self.d)[0])
+        for name in ("security-audit-2026-11-20.md", "security-audit-2026-11-27-home.md"):
+            (docs / name).write_text("x")
+        ok, ph = upgrade_notes._check(note, cfg, self.d)
+        self.assertTrue(ok)
+        self.assertEqual(ph["files"], "docs/security-audit-2026-11-20.md, docs/security-audit-2026-11-27-home.md")
+
     def test_storage_health_and_pbs_token_notes(self):  # GitHub issues #151, #152
         sys.path.insert(0, str(SCRIPTS))
         import hmlib
@@ -758,7 +774,7 @@ class UpgradeNotesTests(unittest.TestCase):
             self.assertIn(f"## {n['version']} ", changelog)
             self.assertTrue(set(n["when"]) <= {"component", "config_empty", "config_set", "file_lacks", "file_has", "file_missing",
                                                "vmids_outside_ranges", "agent_ips_unread", "default_site_implicit", "multi_site",
-                                               "mentions"}, n["id"])
+                                               "mentions", "files_match"}, n["id"])
             if "after_replace" in n:      # only a note a file replacement can settle has a leftover step
                 self.assertTrue({"file_lacks", "file_has"} & set(n["when"]), n["id"])
             if "file_lacks" in n["when"] and n["kind"] == "template":

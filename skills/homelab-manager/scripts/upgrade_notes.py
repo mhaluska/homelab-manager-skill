@@ -141,6 +141,11 @@ def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset())
         ph["template"] = str(TEMPLATE / rel)
     if w.get("mentions") and not _mentions(root, w["mentions"]):
         return False, ph
+    if w.get("files_match"):   # repo files matching a glob exist (GitHub issue #219)
+        found = sorted(str(f.relative_to(root)) for f in root.glob(w["files_match"]) if f.is_file())
+        if not found:
+            return False, ph
+        ph["files"] = ", ".join(found[:4]) + (f" and {len(found) - 4} more" if len(found) > 4 else "")
     if w.get("multi_site"):   # two or more sites in homelab.yaml
         try:
             if len(hmlib.sites(cfg)) < 2:
