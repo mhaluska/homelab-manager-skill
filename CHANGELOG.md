@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.71.1 — 2026-12-01
 
 Keeps Python's cache of the new Ansible timing plugin out of your repo.
 
