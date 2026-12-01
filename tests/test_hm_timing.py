@@ -17,7 +17,11 @@ def load():
         sys.modules["ansible.plugins.callback"].CallbackBase = type("CallbackBase", (), {"__init__": lambda s: None})
     spec = importlib.util.spec_from_file_location("hm_timing", PLUGIN)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # no __pycache__ in the repo template
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
     return mod
 
 
