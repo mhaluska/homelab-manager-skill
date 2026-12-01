@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+One current security audit report per site, accepted findings for a whole group in one line, and fixes for the
+keys-only SSH playbook and the privileged-to-unprivileged LXC check found on real runs.
+
+### Improved
+- **One current audit report per site.** `security_audit.py --report` now writes `docs/security-audit-<site>.md`
+  (`docs/security-audit.md` with one site) instead of a new dated file each run; without `--site` it updates every
+  site's file. Each run keeps your notes, the date is in the heading and Git keeps the history; OVERVIEW.md links
+  every site's report. ([#219](https://github.com/mhaluska/homelab-manager-skill/issues/219))
+- **Accepting a finding for a whole group.** A `security_audit_accept_<name>` var, e.g. `security_audit_accept_linux:
+  [no-auto-updates]` in `group_vars/linux.yml`, adds to every host's accepted findings even where a host has its own
+  list, and hosts without that finding aren't listed as stale. ([#218](https://github.com/mhaluska/homelab-manager-skill/issues/218))
+- **More blockers in the unprivileged LXC check.** `lxc-unprivileged-check.yml` lists device nodes outside `/dev`
+  (they make an unprivileged restore fail), a kernel NFS server in the container and mount points without
+  `backup=1`; `references/proxmox.md` says what to do about each and describes an in-place conversion for
+  containers too big to back up. ([#212](https://github.com/mhaluska/homelab-manager-skill/issues/212)), ([#217](https://github.com/mhaluska/homelab-manager-skill/issues/217))
+
+### Fixed
+- **`ssh-keys-only.yml` on Debian 12/13 and EL9.** On hosts with `sshd_config.d` it now tests, reloads and verifies
+  sshd after writing the drop-in, and the final check for a client without a key no longer fails on every run.
+  ([#211](https://github.com/mhaluska/homelab-manager-skill/issues/211))
+- **Loopback services behind dual-stack sockets.** A Java service bound to `127.0.0.1` (shown as `::ffff:127.0.0.1`)
+  is no longer reported as listening on the network. ([#214](https://github.com/mhaluska/homelab-manager-skill/issues/214))
+- **Shell redirections after `ssh_probe.py`.** The guard no longer refuses `ssh_probe.py web01 2>&1 | tail` as an
+  unknown scan target. ([#213](https://github.com/mhaluska/homelab-manager-skill/issues/213))
+- **IPv6 addresses in issue reports.** `issues.py report` redacts an IPv6 address whole, leaves loopback and other
+  generic addresses alone, and `--keep` works for them. ([#215](https://github.com/mhaluska/homelab-manager-skill/issues/215))
+- **Pre-patch snapshot names.** `references/patching.md` gives the exact name, `prepatch-YYYYMMDD`, and
+  `patch-linux.yml`'s result line names the snapshot it took. ([#216](https://github.com/mhaluska/homelab-manager-skill/issues/216))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces the unedited playbooks. A repo with dated audit reports gets a note to move
+  the newest one of each site to `docs/security-audit-<site>.md` (with your yes); a repo that repeats an accepted
+  key in many host files gets a note to move it into one group var.
+
 ## 0.69.0 — 2026-12-01
 
 Safe fixes for two common audit findings (password SSH logins and privileged LXC containers), audit reports you can
