@@ -94,6 +94,9 @@ it deletes `/run/sshd` under the running sshd and new logins fail. Then re-colle
 
 Every finding has a stable key (shown after it). Only on the user's decision, mark findings as accepted: a host or
 group var `security_audit_accept: [keys]` for a Linux host, a Proxmox node or a container (by its inventory name);
+a decision for a whole group goes in a var of its own, `security_audit_accept_<group>: [keys]` in that group's
+group_vars: every `security_audit_accept_*` var adds to a host's list (Ansible replaces a list var, so a host's own
+`security_audit_accept` would hide a group's), and its keys are listed as stale only once no host has the finding;
 `security_audit.accept` in homelab.yaml for a site's Proxmox, forward and scan findings (`{<site>: [keys]}`, or a list
 for every site; an unnamed default site is `default`); `security_audit.mac_accept` for this Mac. The report lists
 them apart, OVERVIEW.md doesn't count them, new ones still show; then run the script again. Typical accepts:
