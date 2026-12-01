@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.70.0 — 2026-12-01
 
 One current security audit report per site, accepted findings for a whole group in one line, and fixes for the
 keys-only SSH playbook and the privileged-to-unprivileged LXC check found on real runs.
