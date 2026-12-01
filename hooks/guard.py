@@ -658,9 +658,27 @@ def check_text(text: str) -> list[tuple[str, str]]:
     return hits
 
 
+# a redirection word: `2>&1`, `>out`, `2>/dev/null`, `&>log`, `>>f`, `<in`, `>|f`; group 1 empty: the file is the next word
+REDIRECTION_RE = re.compile(r"^\d*(?:&>>?|>\||>>?&?|<>|<&?)(.*)$")
+
+
+def drop_redirects(args: list[str]) -> list[str]:
+    """args without shell redirections and their files: `cmd host 2>&1` names no target `2>&1` (GitHub issue #213)."""
+    out, i = [], 0
+    while i < len(args):
+        m = REDIRECTION_RE.match(args[i])
+        if m:
+            i += 1 + (m.group(1) == "")   # `> file`: the file too
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
 def nmap_targets(args: list[str], cwd: str) -> tuple[list[str], list[str]]:
     """Return (targets, problems) for an nmap argv (without the leading 'nmap')."""
     targets, problems = [], []
+    args = drop_redirects(args)
     i = 0
     while i < len(args):
         a = args[i]
@@ -675,8 +693,8 @@ def nmap_targets(args: list[str], cwd: str) -> tuple[list[str], list[str]]:
                     problems.append(f"cannot read target list {args[i + 1]} (only a regular file up to 1 MiB)")
             i += 2
             continue
-        if a.startswith("-") or re.match(r"^\d*(>>?|<)", a):
-            i += 1 + (re.fullmatch(r"\d*(>>?|<)", a) is not None)  # `> file`: skip the file too
+        if a.startswith("-"):
+            i += 1
             continue
         targets.append(a)
         i += 1
@@ -1363,7 +1381,7 @@ def runner_nmap_at(tok: list[str]) -> int | None:
 def check_scan_script(script_name: str, tok: list[str], cwd: str) -> list[tuple[str, str]]:
     """nmap_scan.py / ssh_probe.py: their targets must be inside the authorized ranges."""
     value_opts = NMAP_SCAN_VALUE_OPTS if script_name == "nmap_scan.py" else SSH_PROBE_VALUE_OPTS
-    args = tok[tok.index(next(t for t in tok if t.endswith(script_name))) + 1:]
+    args = drop_redirects(tok[tok.index(next(t for t in tok if t.endswith(script_name))) + 1:])
     targets = [a for i, a in enumerate(args) if not a.startswith("-")
                and (i == 0 or args[i - 1] not in value_opts)]
     site = option_value(args, "--site")

@@ -205,7 +205,17 @@ class GuardNmapTests(unittest.TestCase):
                 out = guard.decide(guard.evaluate(f"python3 {script} web01 {name}", r))
                 self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", name)
                 self.assertIn(why, out["hookSpecificOutput"]["permissionDecisionReason"], name)
+            # redirections and pipes are shell syntax, not targets (GitHub issue #213)
+            for tail in ("2>&1 | tail -5", "2>/dev/null", "> out.txt", ">out.txt 2>&1", "&> log", ">> log; echo done",
+                         "2>&1 >| out.txt"):
+                self.assertIsNone(decision(f"python3 {script} web01 {tail}", r), tail)
+            self.assertEqual(decision(f"python3 {script} web01 2>&1 far01", r), "deny")    # a target after it
+            self.assertEqual(decision(f"python3 {script} web01 > out.txt far01", r), "deny")
             nmap = ROOT / "skills/homelab-manager/scripts/nmap_scan.py"
+            self.assertIsNone(decision(f"python3 {nmap} 10.0.10.0/24 &> scan.log", r))
+            self.assertIsNone(decision(f"python3 {nmap} 10.0.10.0/24 >| scan.log", r))
+            self.assertEqual(decision(f"python3 {nmap} 10.0.10.0/24 2>&1 192.168.0.0/24", r), "deny")
+            self.assertIsNone(decision("nmap -sn 10.0.10.0/24 &> scan.log", r))
             self.assertEqual(decision(f"python3 {nmap} web01", r), "deny")                   # nmap: addresses only
             self.assertEqual(hmlib.resolve_inventory_names(["web01", "10.0.10.0/24"], r)[:2],
                              (["10.0.10.21", "10.0.10.0/24"], {"10.0.10.21"}))
