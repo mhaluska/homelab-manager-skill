@@ -568,18 +568,25 @@ class AddressRedactionTests(unittest.TestCase):  # GitHub issue #133
             self.assertEqual(self.issues.sanitize(text, self.cfg), text)
 
     def test_real_ipv6_redacted(self):
-        for addr in ("fe80::1", "2001:db8::42", "2001:db8:0:0:0:0:0:1", "fd00:aaaa:bbbb:cccc:1:2:3:4"):
-            out = self.issues.sanitize(f"address {addr}%en0 is up", self.cfg)
-            self.assertNotIn(addr, out)
-            self.assertIn("<ip6>", out)
+        for addr in ("fe80::a8bb:ccff:fedd:eeff", "2a01:4f8:1:2::42", "2a01:4f8:0:0:0:0:0:1",
+                     "fd00:aaaa:bbbb:cccc:1:2:3:4", "::ffff:10.1.2.3", "64:ff9b::10.1.2.3"):
+            out = self.issues.sanitize(f"address {addr}%en0 is up", {"_root": self.d})
+            self.assertEqual(out, "address <ip6>%en0 is up", addr)      # whole, a dotted tail too (#215)
         self.assertEqual(self.issues.sanitize("MAC 70:ee:50:12:34:56", self.cfg), "MAC <mac>")
 
+    def test_generic_addresses_not_redacted(self):  # GitHub issue #215
+        for text in ("java on [::ffff:127.0.0.1]:9200", "any ::ffff:0.0.0.0 and ::", "link fe80::1%eth0",
+                     "docs 2001:db8::42 and 192.0.2.7", "loopback 127.0.1.1 and ::1"):
+            self.assertEqual(self.issues.sanitize(text, {"_root": self.d}), text)
+        self.assertEqual(self.issues.sanitize("inet addr:10.0.0.8", {"_root": self.d}), "inet addr:<ip>")
+
     def test_keep_applies_to_addresses_not_secrets(self):
-        cfg = {**self.cfg, "_keep": ["203.0.113.7", "2001:db8::42", "70:ee:50:12:34:56", "ops@example.org",
-                                     "hunter2pass"]}
-        text = "dns 203.0.113.7, 2001:db8::42, MAC 70:EE:50:12:34:56, ops@example.org, password=hunter2pass"
+        cfg = {**self.cfg, "_keep": ["203.0.113.7", "2a01:4f8::42", "70:ee:50:12:34:56", "ops@example.org",
+                                     "hunter2pass", "::ffff:10.1.2.3"]}
+        text = ("dns 203.0.113.7, 2a01:4f8::42, MAC 70:EE:50:12:34:56, ops@example.org, password=hunter2pass, "
+                "mapped ::ffff:10.1.2.3")
         out = self.issues.sanitize(text, cfg)
-        for kept in ("203.0.113.7", "2001:db8::42", "70:EE:50:12:34:56", "ops@example.org"):
+        for kept in ("203.0.113.7", "2a01:4f8::42", "70:EE:50:12:34:56", "ops@example.org", "::ffff:10.1.2.3"):
             self.assertIn(kept, out)
         self.assertIn("password=<redacted>", out)
         self.assertEqual(self.issues.sanitize("10.0.0.9 is gone", cfg), "<ip> is gone")

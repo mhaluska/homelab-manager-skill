@@ -324,16 +324,37 @@ def looks_secret(v: str) -> bool:
     letters, digits = re.search(r"[A-Za-z]", v), re.search(r"\d", v)
     return (len(v) >= 6 and bool(letters and digits)) or (len(v) >= 16 and not re.fullmatch(r"[A-Za-z.\-]+", v))
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
-IPV6 = re.compile(r"(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])")
+# a dotted IPv4 tail (`::ffff:192.0.2.1`) is part of the address, so it is redacted whole (GitHub issue #215)
+IPV6 = re.compile(r"(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4})(?![\w:])")
+DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
+
+
+def generic_ip(ip) -> bool:
+    """An address that says nothing about a site, so it is never redacted (GitHub issue #215): loopback, unspecified,
+    the documentation ranges, an IPv4-mapped one of those, and an IPv6 link-local address whose interface id is not
+    made from a MAC (`fe80::1`; an EUI-64 one, `…ff:fe…`, carries the MAC)."""
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified or any(ip in n for n in DOC_NETS if n.version == ip.version):
+        return True
+    return ip.version == 6 and ip.is_link_local and ip.packed[11:13] != b"\xff\xfe"
 
 
 def is_ipv6(s: str) -> bool:
-    """A real IPv6 address (8 groups, or a `::`) with a hex letter or `::`, not loopback or unspecified. A MAC
-    vendor prefix (`70:ee:50`) or a time (`12:30:45`) is not one (GitHub issue #133)."""
-    if s in ("::", "::1") or not ("::" in s or re.search(r"(?i)[a-f]", s)):
+    """A real IPv6 address (8 groups, or a `::`) with a hex letter or `::`. A MAC vendor prefix (`70:ee:50`) or a
+    time (`12:30:45`) is not one (GitHub issue #133)."""
+    if not ("::" in s or re.search(r"(?i)[a-f]", s)):
         return False
     try:
         ipaddress.IPv6Address(s)
+    except ValueError:
+        return False
+    return True
+
+
+def valid_ipv4(s: str) -> bool:
+    try:
+        ipaddress.IPv4Address(s)
     except ValueError:
         return False
     return True
@@ -563,8 +584,23 @@ class Redactor:
             text = re.sub(rf"(?<![\w-]){re.escape(self.user)}(?![\w-])", "<user>", text)
         text = EMAIL.sub(lambda m: m.group(0) if m.group(0).lower() in self.keep else "<email>", text)
         text = MAC.sub(lambda m: self.mark("mac", m.group(0)), text)
-        text = IPV4.sub(lambda m: m.group(0) if m.group(0) in ("127.0.0.1", "0.0.0.0") else self.mark("ip", m.group(0)), text)
-        text = IPV6.sub(lambda m: self.mark("ip6", m.group(0)) if is_ipv6(m.group(0)) else m.group(0), text)
+        # IPv6 first: it takes a dotted IPv4 tail; one left as it is (generic, --keep) is set aside so the IPv4
+        # pattern doesn't redact its tail (GitHub issue #215)
+        kept: list[str] = []
+
+        def ip6(m: re.Match) -> str:
+            v = m.group(0)
+            if not is_ipv6(v):
+                return v
+            out = v if generic_ip(ipaddress.ip_address(v)) else self.mark("ip6", v)
+            if out == v and "." in v:
+                kept.append(v)
+                return f"\0{len(kept) - 1}\0"
+            return out
+        text = IPV6.sub(ip6, text)
+        text = IPV4.sub(lambda m: m.group(0) if valid_ipv4(m.group(0)) and generic_ip(ipaddress.ip_address(m.group(0)))
+                        else self.mark("ip", m.group(0)), text)
+        text = re.sub(r"\0(\d+)\0", lambda m: kept[int(m.group(1))], text)
         # VLAN IDs: any number in a VLAN context, and known tags of 3+ digits anywhere
         text = TRUNKS.sub(lambda m: m.group(1) + re.sub(r"\d+", lambda d: self.mark("vlan", d.group(0), True), m.group(2)), text)
         for rx in VLAN_CTX:
