@@ -631,11 +631,10 @@ class CommandTests(unittest.TestCase):
         warn = [w for w in overview.glance_warnings(docs, {}, {}) if w.startswith("Security")]
         self.assertEqual(warn, [f"Security audit: {c['high']} high, {c['medium']} medium"])
 
-    def test_site_report_file(self):
+    def test_site_report_file(self):  # one current file per site, no date in its name (GitHub issue #219)
         r = self.audit("--site", "lab", "--report")
         self.assertEqual(r.returncode, 0, r.stderr)
-        today = dt.date.today().isoformat()
-        rep = self.d / f"docs/security-audit-{today}-lab.md"
+        rep = self.d / "docs/security-audit-lab.md"
         self.assertTrue(rep.is_file())
         self.assertIn("# Security audit — lab — ", rep.read_text())
         self.assertNotIn("web1", rep.read_text())
@@ -644,7 +643,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("lab1", home)
         rep.write_text("edited by hand\n")
         r = self.audit("--site", "lab", "--report")
-        self.assertEqual(r.returncode, 5)
+        self.assertEqual(r.returncode, 5)                                               # not a draft of the script
         self.assertEqual(rep.read_text(), "edited by hand\n")                           # never overwritten
         self.assertEqual(self.audit("--site", "lab", "--report", "--force").returncode, 0)
         self.assertNotEqual(rep.read_text(), "edited by hand\n")
@@ -656,7 +655,7 @@ class CommandTests(unittest.TestCase):
         db["audits"] = {"home": {"date": yesterday, "findings": ["web1 · ssh-root-login", "old1 · gone-finding"]}}
         self.db.write_text(json.dumps(db))
         self.assertEqual(self.audit("--site", "home", "--report").returncode, 0)
-        rep = self.d / f"docs/security-audit-{today.isoformat()}-home.md"
+        rep = self.d / "docs/security-audit-home.md"
         text = rep.read_text()
         self.assertTrue(text.rstrip().endswith(sa.MARKER))
         repo_bullet = next(l for l in text.splitlines() if l.startswith("- Repo: "))
@@ -665,15 +664,14 @@ class CommandTests(unittest.TestCase):
         text = text.replace(root_bullet, root_bullet + "\n  - db1: root logs in with keys only; web1 next week.")
         rep.write_text(text + "\n## Follow-up " + today.isoformat() + "\n\n- ssh-root-login fixed on web1.\n")
         plain = self.audit("--site", "home", "--no-write")
-        self.assertIn("is now out of date: `security_audit.py --site home --report --refresh`", plain.stderr)
-        self.assertEqual(self.audit("--site", "home", "--report").returncode, 5)              # never overwritten
+        self.assertIn("is now out of date: `security_audit.py --site home --report` updates it", plain.stderr)
         w = json.loads(self.db.read_text())
         w["hosts"]["web1"]["output"] = [l.replace("permitrootlogin yes", "permitrootlogin without-password")
                                         for l in WEAK]
         self.db.write_text(json.dumps(w))
-        r = self.audit("--site", "home", "--report", "--refresh")
+        r = self.audit("--site", "home", "--report")                               # keeps the hand-written parts
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("refreshed; kept", r.stderr)
+        self.assertIn("updated; kept", r.stderr)
         new = rep.read_text()
         self.assertIn(f"## Since the audit of {yesterday}", new)                    # not the pre-fix draft of today
         self.assertIn("- Repo: ", new)
@@ -747,7 +745,12 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(saved["proxmox"]["home"]["version"], "9.1.4")              # the collected data stays
         site = {x["key"]: x for x in saved["sites"]["home"]["findings"]}
         self.assertEqual(site["forward-rdp-web1"]["where"], "web1")
-        record = saved["audits"]["all"]["findings"]
+        self.assertEqual(sorted(saved["audits"]), ["home", "lab"])                   # each site's report (#219)
+        self.assertTrue((self.d / "docs/security-audit-home.md").is_file())
+        self.assertTrue((self.d / "docs/security-audit-lab.md").is_file())
+        self.assertEqual(sorted(p.name for p in (self.d / "docs").glob("security-audit*")),
+                         ["security-audit-home.md", "security-audit-lab.md"])
+        record = saved["audits"]["home"]["findings"]
         self.assertIn("web1 · forward-rdp-web1", record)
         self.assertIn("Proxmox home · pve-no-tfa-root-pam", record)
         self.assertIn("r1 · plaintext-www", record)
@@ -770,7 +773,14 @@ class CommandTests(unittest.TestCase):
         self.assertTrue({"## High", "## Routers", "## Proxmox", "## Accepted"} <= set(heads), heads)
         self.assertEqual([h for h in heads if not sa.GENERATED.match(h)], [])      # --refresh rewrites them all
         self.assertIn("web1 · forward-rdp-web1", since.split("Gone")[1])
-        self.assertNotIn("Since the audit", self.audit("--no-proxmox", "--site", "lab", "--no-write").stdout)
+        lab = self.audit("--no-proxmox", "--site", "lab", "--no-write").stdout           # lab's own record
+        self.assertIn(f"## Since the audit of {today}\n\n- New: none\n- Gone: none", lab)
+        old_marker = sa.OLD_MARKERS[0]
+        rep = self.d / "docs/security-audit-lab.md"
+        rep.write_text(rep.read_text().replace(sa.MARKER, old_marker) + "\n## Follow-up\n\n- note-7f3\n")
+        self.assertEqual(self.audit("--no-proxmox", "--site", "lab", "--report").returncode, 0)
+        self.assertEqual(rep.read_text().count("note-7f3"), 1)                       # a report before 0.70.0
+        self.assertNotIn(old_marker, rep.read_text())
 
     def test_pbs_acl_and_encryption(self):
         subprocess.run(["yq", "-i", '.sites[0].ranges = ["192.0.2.0/24"] | .sites[1].ranges = ["198.51.100.0/24"]',
