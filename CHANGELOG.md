@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Keeps Python's cache of the new Ansible timing plugin out of your repo.
+
+### Fixed
+- **No `__pycache__` from the timing plugin.** Ansible caches `ansible/callback_plugins/hm_timing.py` in a
+  `__pycache__/` folder next to it; the repo's `.gitignore` now ignores it, and `init_repo.py` never copies such a
+  cache from the plugin into a repo. ([#220](https://github.com/mhaluska/homelab-manager-skill/issues/220))
+
+### Upgrading
+- `init_repo.py --sync-managed` adds `__pycache__/` to your `.gitignore`.
+
 ## 0.71.0 — 2026-12-01
 
 Faster patching of mixed Linux fleets, and a timing summary that shows where a long run spent its time.
