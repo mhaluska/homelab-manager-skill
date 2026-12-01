@@ -165,17 +165,38 @@ it breaks. Every step that changes something needs the user's yes; downtime for 
    - Files or accounts with ids above 65535 end up unmapped (`nobody`): fix them first. FreeIPA/SSSD users (the
      check's "directory users") have such ids: they can't log in unless an `lxc.idmap` line maps their range
      (and `/etc/subuid`/`subgid` allow it), so such a container may better stay privileged (accept the finding).
+   - Device nodes outside `/dev` (the check's section; e.g. Debian's postfix copies `/dev/random` and `urandom`
+     into `/var/spool/postfix/dev/` at every start): an unprivileged restore can't create them and fails. Delete
+     them with the container stopped (`pct mount <vmid>`, then under `/var/lib/lxc/<vmid>/rootfs`; `pct unmount`)
+     right before the step 3 backup; postfix's copies are recreated and not needed.
+   - A kernel NFS server inside (the check's "NFS server": nfsd can't run unprivileged): keep the container
+     privileged and accept the finding, serve the share from the node or a VM, use a userspace server
+     (NFS-Ganesha), or, when the clients are containers on the same node, give them the data as bind mounts.
+     Samba works unprivileged.
+   - Mount points without `backup=1` (the check's "NOT IN BACKUP"): vzdump skips them, so the restore neither
+     brings back nor id-shifts their data. Set `backup=1` for the step 3 backup when the data fits, else shift it
+     in place (below). Bind and device mounts are never in a backup: their files keep their ids on the node.
    - Zabbix: a maintenance window for the container and any host that checks its web service
      (`zabbix_api.py maintenance start --hosts …`).
 3. **Backup** in stop mode (`vzdump <vmid> --mode stop --storage <backup storage>`), protected; note its volume id.
 4. **Restore** over the container: `pct restore <vmid> <backup volume> --unprivileged 1 --storage <storage>
-   --force` (it replaces the disks; device mount points are not in the backup and stay as configured). Then the
+   --force` (it replaces the disks; device mount points are not in the backup and stay as configured). A failed
+   restore has already removed the container: it stays down until the rollback restore of step 5. Then the
    config changes of step 2 (`pct set`, or the node's `/etc/pve/lxc/<vmid>.conf` for `lxc.` lines), start, and
    the Docker steps inside.
 5. **Verify**: services up (web 200, logins, monitoring without problems), the check again (no `lxc.` lines,
    nothing under mount paths), then one backup of the new container. Rollback: restore the step 3 backup without
    `--unprivileged`. Keep that backup, an old zvol and copied config files until the user approves deleting them.
    Update the tfvars entry (`unprivileged = true`, mount points) when OpenTofu manages the container.
+
+**In place**, for a container whose data is too big for a stop-mode backup (ZFS subvolumes; every step with the
+user's yes): stop it, `zfs snapshot -r` of each of its datasets (the rollback: `zfs rollback` and
+`unprivileged: 0`), shift every file's uid and gid by +100000 on the node (`chown -h` per file, so symlinks stay
+links; chown clears setuid/setgid bits, so put the mode back; POSIX ACL entries name ids too: `getfacl` before,
+`setfacl` with the shifted ids after), set `unprivileged: 1` in `/etc/pve/lxc/<vmid>.conf` together with the step 2
+changes, start, verify as in step 5. Ids above 65535 and
+device nodes outside `/dev` need the same handling as for a restore. Destroy the snapshots only after the user
+approves.
 
 **After any mount point change** (a new `mpN`, a device mount replaced by a volume): the root filesystem must have
 nothing under the mount path. A snapshot backup mounts the root snapshot, then each mount point's on top, and ZFS
