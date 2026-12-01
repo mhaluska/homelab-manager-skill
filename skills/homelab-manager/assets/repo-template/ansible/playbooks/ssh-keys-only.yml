@@ -40,6 +40,8 @@
       {% if ssh_permit_root_login is defined %}
       PermitRootLogin {{ ssh_permit_root_login }}
       {% endif %}
+    # the write of the branch that ran: a skipped task registers too, so each branch has its own name (#211)
+    ssh_keys_only_write: "{{ ssh_keys_only_dropin_write if ssh_keys_only_include.rc == 0 else ssh_keys_only_top_write }}"
     # how this Mac reaches the host, as Ansible does (ansible_host, ansible_user, ansible_port, common SSH args)
     ssh_keys_only_ssh: >-
       {{ ['ssh', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
@@ -130,7 +132,7 @@
         content: |
           # homelab-infrastructure (ssh-keys-only.yml): keys only, no passwords. Read first, so it wins.
           {{ ssh_keys_only_lines }}
-      register: ssh_keys_only_write
+      register: ssh_keys_only_dropin_write
 
     - name: The same lines at the top of sshd_config (no sshd_config.d)
       when: ssh_keys_only_include.rc != 0
@@ -141,7 +143,7 @@
         block: "{{ ssh_keys_only_lines | trim }}"
         backup: true
         validate: /usr/sbin/sshd -t -f %s
-      register: ssh_keys_only_write
+      register: ssh_keys_only_top_write
 
     - name: Apply and verify
       when: ssh_keys_only_write is changed and not ansible_check_mode
@@ -228,8 +230,8 @@
       check_mode: false     # read-only, from this Mac: in --check it shows the methods offered now
       failed_when: >-
         not ansible_check_mode and
-        (ssh_keys_only_keyless_client.stderr | regex_search('Permission denied \(([^)]*)\)', '\1') | default([''], true)
-         | first | split(',') | intersect(['password', 'keyboard-interactive']) | length > 0)
+        (ssh_keys_only_keyless_client.stderr | regex_findall('Permission denied \(([^)]*)\)') | first | default('')
+         | split(',') | intersect(['password', 'keyboard-interactive']) | length > 0)
         or (not ansible_check_mode and ssh_keys_only_keyless_client.rc == 0)
 
     - name: Methods a client without a key is offered
