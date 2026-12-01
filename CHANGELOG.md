@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.71.0 — 2026-12-01
 
 Faster patching of mixed Linux fleets, and a timing summary that shows where a long run spent its time.
 
