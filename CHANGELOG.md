@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Faster patching of mixed Linux fleets, and a timing summary that shows where a long run spent its time.
+
+### New
+- **Timing summary after long Ansible runs.** Every run that takes a minute or more ends with one line per host:
+  its batch, start and end, how long it worked and how long it waited for the rest of its batch, and its slowest
+  steps. It shows which host or step paced a patch run. ([#220](https://github.com/mhaluska/homelab-manager-skill/issues/220))
+
+### Improved
+- **Patch batches grouped by OS family.** With batches larger than one host, `patch-linux.yml` patches the targets
+  family by family (inventory order within each), so a batch no longer runs the RHEL update and then the Debian
+  update one after the other. Batches still wait for their slowest host, so the first failure still stops the run.
+  ([#220](https://github.com/mhaluska/homelab-manager-skill/issues/220))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces an unedited `ansible.cfg` and `patch-linux.yml` and adds
+  `ansible/callback_plugins/hm_timing.py`; edited ones get a note saying what to copy.
+
 ## 0.70.0 — 2026-12-01
 
 One current security audit report per site, accepted findings for a whole group in one line, and fixes for the
