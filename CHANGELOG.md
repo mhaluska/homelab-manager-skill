@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+Safe fixes for two common audit findings (password SSH logins and privileged LXC containers), audit reports you can
+refresh after fixing things, and a set of smaller fixes from real runs.
+
+### New
+- **A safe keys-only SSH fix.** `playbooks/ssh-keys-only.yml -e target=<host>` turns off password and
+  keyboard-interactive logins: a drop-in that wins over FreeIPA's and cloud-init's, or the top of `sshd_config` on
+  EL8. It stops if an account would lose SSH access, handles socket-activated sshd, and rolls back if a fresh
+  connection can't log in. ([#203](https://github.com/mhaluska/homelab-manager-skill/issues/203))
+- **Moving a privileged LXC container to unprivileged.** The read-only `playbooks/lxc-unprivileged-check.yml` lists
+  what the conversion changes (NFS mounts, devices, ids above 65535, directory users, Docker networks, image
+  digests, volumes), and `references/proxmox.md` walks through the conversion and its rollback. ([#208](https://github.com/mhaluska/homelab-manager-skill/issues/208))
+- **Refreshing today's audit report.** `security_audit.py --report --refresh` regenerates the report after fixes
+  and keeps your evidence and follow-up notes; "since the last audit" still compares with the audit before. A run
+  without `--report` tells you when today's report is out of date. ([#205](https://github.com/mhaluska/homelab-manager-skill/issues/205))
+
+### Improved
+- **Probing a managed host by name.** `ssh_probe.py web01` works for inventory hosts whose `ansible_host` is an IP,
+  and the guard checks that address against your authorized ranges. ([#204](https://github.com/mhaluska/homelab-manager-skill/issues/204))
+- **Backups after mount point changes.** The LXC check also finds files in the root filesystem under a mount path,
+  which make snapshot backups fail, and leftover `@vzdump` snapshots; the reference says to run one backup before
+  deleting the old one. ([#210](https://github.com/mhaluska/homelab-manager-skill/issues/210))
+
+### Fixed
+- **Discovery playbooks with `--limit`.** `docker-containers.yml`, `bmc-info.yml` and `qnap-containers.yml` now write
+  their results when run for a single host, instead of silently skipping the write. ([#209](https://github.com/mhaluska/homelab-manager-skill/issues/209))
+- **Maintenance window names.** `zabbix_api.py maintenance start/stop --name` accepts the name with or without the
+  `homelab-manager` prefix, as `list` shows it, and never doubles it. ([#207](https://github.com/mhaluska/homelab-manager-skill/issues/207))
+- **No Python hint for hosts already set up.** `ssh_probe.py` checks the inventory's `ansible_python_interpreter`
+  before telling you to set one. ([#206](https://github.com/mhaluska/homelab-manager-skill/issues/206))
+- **Upgrade notes print working Zabbix commands.** They run `zabbix_api.py` under `with_secrets.py` with your
+  repo's secret names. ([#202](https://github.com/mhaluska/homelab-manager-skill/issues/202))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces unedited playbooks and offers the two new ones. A repo with its own
+  `ssh-keys-only.yml` gets the diff to the template: it uses the same drop-in name and host var.
+
 ## 0.68.0 — 2026-11-28
 
 Safer patching on standalone Proxmox nodes and clearer reboots, a baseline for new LXC containers, Zabbix
