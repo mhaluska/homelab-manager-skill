@@ -142,6 +142,48 @@ debconf lock makes fail; it regenerates the key if that job failed) and creates 
 sshd (Ubuntu 24.04). Debian, Ubuntu and RHEL-family containers; run it again any time. Then add the container to
 the inventory and check it with `ansible <name> -m ansible.builtin.ping`.
 
+## Privileged → unprivileged LXC
+
+The fix for the audit's `lxc-privileged-<vmid>`. `pct restore --unprivileged 1` is one command; the work is in what
+it breaks. Every step that changes something needs the user's yes; downtime for the container's services.
+1. **Inputs**, read-only: `ansible-playbook playbooks/lxc-unprivileged-check.yml -e proxmox_node=<node> -e
+   vmid=<vmid>` (container running). Save its output: Docker networks are lost with an old Docker directory.
+2. **Plan** from it, with the user:
+   - NFS/CIFS mounted inside: an unprivileged container can't. The node mounts the share (its fstab) and passes it in
+     as `mpN: <node path>,mp=<path>`; the group that grants access (e.g. `users` 100 on 0770 media folders) is
+     mapped 1:1: `lxc.idmap` lines (`u 0 100000 65536`, `g 0 100000 <gid>`, `g <gid> <gid> 1`, `g <gid+1>
+     <100000+gid+1> <65536-gid-1>`) and `root:<gid>:1` in the node's `/etc/subgid`.
+   - Devices (`/dev/dri` for transcoding): `devN: /dev/dri/renderD128,gid=<the container's render gid>` replaces
+     `lxc.cgroup2.devices.allow` and `lxc.mount.entry`.
+   - Docker: features `nesting=1,keyctl=1` replace `lxc.apparmor.profile: unconfined`, `lxc.cgroup2.devices.allow:
+     a`, `lxc.cap.drop:`. With OpenZFS ≥ 2.2 (`zfs version` on the node) `overlay2` works on a ZFS subvolume, so
+     `/var/lib/docker` on an ext4 zvol device mount can become an `mpN` volume (in backups; a device mount is not).
+     Its images, containers and networks start empty: pull each image by the digest the check listed (an updater
+     such as Watchtower would otherwise upgrade the app mid-move), recreate each network with the same subnet,
+     gateway and options (`com.docker.network.bridge.name`: monitoring may watch that interface), copy named
+     volumes, and start the updater last.
+   - Files or accounts with ids above 65535 end up unmapped (`nobody`): fix them first. FreeIPA/SSSD users (the
+     check's "directory users") have such ids: they can't log in unless an `lxc.idmap` line maps their range
+     (and `/etc/subuid`/`subgid` allow it), so such a container may better stay privileged (accept the finding).
+   - Zabbix: a maintenance window for the container and any host that checks its web service
+     (`zabbix_api.py maintenance start --hosts …`).
+3. **Backup** in stop mode (`vzdump <vmid> --mode stop --storage <backup storage>`), protected; note its volume id.
+4. **Restore** over the container: `pct restore <vmid> <backup volume> --unprivileged 1 --storage <storage>
+   --force` (it replaces the disks; device mount points are not in the backup and stay as configured). Then the
+   config changes of step 2 (`pct set`, or the node's `/etc/pve/lxc/<vmid>.conf` for `lxc.` lines), start, and
+   the Docker steps inside.
+5. **Verify**: services up (web 200, logins, monitoring without problems), the check again (no `lxc.` lines,
+   nothing under mount paths), then one backup of the new container. Rollback: restore the step 3 backup without
+   `--unprivileged`. Keep that backup, an old zvol and copied config files until the user approves deleting them.
+   Update the tfvars entry (`unprivileged = true`, mount points) when OpenTofu manages the container.
+
+**After any mount point change** (a new `mpN`, a device mount replaced by a volume): the root filesystem must have
+nothing under the mount path. A snapshot backup mounts the root snapshot, then each mount point's on top, and ZFS
+refuses a non-empty directory (`zfs_mount_at() failed: directory is not empty`), so the next nightly backup fails.
+`lxc-unprivileged-check.yml` checks it (ZFS subvolume or directory storage) and lists leftover `@vzdump`
+snapshots of a failed run; remove those with the user's yes (`zfs destroy <dataset>@vzdump`). Run one backup right
+away and check it before deleting the backup from before the change.
+
 ## Importing existing resources
 
 For guests listed as "Not managed by OpenTofu" in the drift report:

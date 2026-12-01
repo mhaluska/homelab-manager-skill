@@ -882,8 +882,9 @@ def pve_findings(data: dict, exposed: dict | None = None, verify_tls=True, now: 
                      f"LXC {c['vmid']} `{c.get('name')}` on `{c.get('node')}` is privileged: root in it is root on the "
                      "node once it escapes" + (f"; it has {', '.join(weak)}" if weak else "")
                      + (f"; a port forward reaches it from any address ({'; '.join(fwd)})" if fwd else "")
-                     + ": restore it as an unprivileged container (backup, then `pct restore --unprivileged 1`) "
-                     "unless it needs the host's devices", c.get("name") or f"CT {c['vmid']}"))
+                     + ": restore it as an unprivileged container (`lxc-unprivileged-check.yml` lists what that "
+                     "changes: NFS mounts, devices, Docker; references/proxmox.md \"Privileged → unprivileged LXC\")",
+                     c.get("name") or f"CT {c['vmid']}"))
     pve8 = str(data.get("version") or "").startswith(("7.", "8."))
     for v in data.get("efi") or []:
         if not v.get("pre_enrolled") or v.get("ms_cert") == EFI_MS_CERT:
