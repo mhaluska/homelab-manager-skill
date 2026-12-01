@@ -20,6 +20,11 @@
 # ansible.patch_serial in homelab.yaml, else 1. Always one host at a time (and a larger -e patch_serial is
 # refused) when a target is in a `clusters:` group, has patch_requires_approval, or the run has cluster
 # settings (pre_hook, post_hook, health_check, order).
+# Batches run in lockstep: each task waits for every host of the batch, and the next batch for the slowest host
+# (that is how the first failure stops the run). With batches larger than one host, the targets are grouped by
+# OS family (in inventory order otherwise; the family of the first target goes first), so a batch doesn't run
+# the RHEL and the Debian update one after the other (GitHub issue #220). The timing summary at the end of the
+# run (callback_plugins/hm_timing.py) shows each host's slowest steps and how long it waited for its batch.
 # reboot: never (default), if_required (old name: allow_reboot=true) or always (e.g. an app cluster that
 # should come back from a clean boot). A reboot is required for a newer kernel than the running one (also on
 # plain Debian, which has no /var/run/reboot-required), needs-restarting -r or the reboot-required flag.
@@ -71,7 +76,7 @@
 # -e patch_approved=<host,…>.
 # windows, appliances and qnap hosts in the target are left out: they are patched by their own playbooks, and a
 # BMC's local connection would run the tasks on this Mac (GitHub issue #166).
-- name: Order the hosts (order=vip_holder_last puts the node holding the VIP last)
+- name: Order the hosts (by OS family in batches; order=vip_holder_last puts the node holding the VIP last)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   gather_facts: false
   become: false
@@ -126,6 +131,10 @@
       {%- endfor -%}
       {{ out }}
     hm_cluster_run: "{{ pre_hook is defined or post_hook is defined or health_check is defined or order is defined }}"
+    # batches larger than one host (the play below uses the same batch size): group them by OS family
+    hm_by_family: >-
+      {{ hm_one_at_a_time | length == 0
+         and (patch_serial | default(hm_site.ansible.patch_serial | default(1, true), true) | string) != '1' }}
     # hosts that must be patched one at a time: cluster members, guarded hosts, or any host of a cluster run
     hm_one_at_a_time: >-
       {{ ansible_play_hosts_all if hm_cluster_run | bool else
@@ -269,16 +278,36 @@
       check_mode: false
       when: (order | default('')) == 'vip_holder_last'
 
+    # GitHub issue #220: a batch that mixes families runs "Update (RHEL family)" and then "Update (Debian family)"
+    - name: OS family of each target (batches larger than one host)
+      ansible.builtin.setup:
+        gather_subset: ['!all']
+      when: hm_by_family | bool
+
     - name: Patch order
       ansible.builtin.add_host:
         name: "{{ item }}"
         groups: "{{ ['hm_patch_order'] + (['hm_one_at_a_time'] if item in hm_one_at_a_time else []) }}"
-      loop: "{{ (ansible_play_hosts_all | reject('in', holders) | list) + holders }}"  # keeps inventory order
+      loop: "{{ (hm_by_family_order if hm_by_family | bool else rest) + holders }}"  # else inventory order
       vars:
         holders: >-
           {{ ansible_play_hosts_all | map('extract', hostvars)
              | selectattr('hm_vip.stdout', 'defined') | selectattr('hm_vip.stdout', 'ne', '0')
              | map(attribute='inventory_hostname') | list }}
+        rest: "{{ ansible_play_hosts_all | reject('in', holders) | list }}"
+        # families in the order their first host appears, inventory order within a family
+        hm_by_family_order: >-
+          {%- set fams = [] -%}{%- set out = [] -%}
+          {%- for h in rest -%}
+            {%- set f = hostvars[h].ansible_facts.os_family | default('') -%}
+            {%- if f not in fams -%}{%- set _ = fams.append(f) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- for f in fams -%}
+            {%- for h in rest if hostvars[h].ansible_facts.os_family | default('') == f -%}
+              {%- set _ = out.append(h) -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ out }}
       run_once: true
       changed_when: false
 
