@@ -584,6 +584,26 @@ class CommandTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPTS / "security_audit.py"), "--no-mac", *args], cwd=self.d,
                               capture_output=True, text=True)
 
+    def test_group_wide_accepts_merge(self):  # GitHub issue #218
+        inv = self.d / "ansible/inventory/managed"
+        (inv / "group_vars").mkdir(exist_ok=True)
+        (inv / "group_vars/linux.yml").write_text(
+            "security_audit_accept_linux: [no-auto-updates, sudo-nopasswd-ansible, never-seen]\n")
+        accepts, policy = sa.host_accepts(sa.load_inventory(self.d))
+        self.assertIn("no-auto-updates", accepts["web1"])                         # merged into its own list
+        self.assertIn("ssh-password-auth", accepts["web1"])
+        self.assertEqual(policy["db1"], {k: "security_audit_accept_linux"
+                                         for k in ("no-auto-updates", "sudo-nopasswd-ansible", "never-seen")})
+        r = self.audit()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        self.assertIn("`no-auto-updates` (low)", out[out.index("## Accepted"):])  # accepted on web1
+        self.assertIn("- db1: `sudo-nopasswd-ansible` (low)", out)
+        self.assertNotIn("- db1: in security_audit_accept but not found", out)    # policy: not stale per host
+        self.assertIn("- security_audit_accept_linux (a group or host var): found on no host any more "
+                      "(remove them?): `never-seen`", out)
+        self.assertNotIn("`no-auto-updates`", out.split("- security_audit_accept_linux")[1].split("\n")[0])
+
     def test_report_and_accepted(self):
         r = self.audit()
         self.assertEqual(r.returncode, 0, r.stderr)

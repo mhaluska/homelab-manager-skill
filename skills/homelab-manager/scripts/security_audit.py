@@ -33,7 +33,9 @@ encryption key (GitHub issue #148). The repo is still checked by hand ("Still to
 
 Every finding has a stable key (`ssh-password-auth`, `smb-guest-write-media`, `lxc-privileged-105`,
 `pve-no-tfa-root-pam`, `forward-rdp-<host>`, …). The host or group var `security_audit_accept: [keys]` marks the
-findings the user decided to keep on a host (also a Proxmox node's or container's, by its inventory name);
+findings the user decided to keep on a host (also a Proxmox node's or container's, by its inventory name), and
+every `security_audit_accept_<name>` var adds to it: a group-wide decision that a host's own list doesn't replace,
+never stale on one host (GitHub issue #218);
 `security_audit.accept` in homelab.yaml those of a site's Proxmox, port forwards and scan ({<site>: [keys]}, or a
 list for every site; an unnamed default site is `default`); `security_audit.mac_accept` those of this Mac,
 `security_audit.zabbix_accept` those of the Zabbix server (a host's Zabbix findings: its host var). The report
@@ -1313,12 +1315,14 @@ def pve_row(site: str, e: dict) -> list[str]:
 def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted: set, site_name: str | None,
            today: dt.date | None = None, pve: dict | None = None, site_found: dict | None = None,
            routers: list | None = None, stale_site: dict | None = None, since: dict | None = None,
-           sources: dict | None = None, todo: list | None = None, zabbix: dict | None = None) -> str:
+           sources: dict | None = None, todo: list | None = None, zabbix: dict | None = None,
+           policy: dict | None = None, stale_policy: dict | None = None) -> str:
     """The Markdown report. pve {site key: Proxmox entry}, site_found {site key: [finding]} (port forwards, network
     scan), routers [(device, finding)] from routeros.json (listed, counted apart), stale_site {site key: keys},
     zabbix {findings, version, collected_at, not_checked, stale} from zabbix-audit.json,
     since {date, new, gone} against the last recorded audit, sources: what the joins read, todo: more lines for
-    "Still to check by hand"."""
+    "Still to check by hand", policy {host: {key: var}} the keys from security_audit_accept_* vars (never stale on
+    one host), stale_policy {var: keys} those no host has any more."""
     today = today or dt.date.today()
     pve, site_found, routers, sources = pve or {}, site_found or {}, routers or [], sources or {}
     st_title = hmlib.site_title(hmlib.site(cfg, site_name)) if site_name else "all sites"
@@ -1405,12 +1409,16 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
         zkeys.setdefault(f.get("where"), set()).add(f["key"])
     for h, e in sorted(ok.items()):
         done = [f for f in e.get("findings") or [] if f.get("accepted")]
-        stale = sorted(accepts.get(h, set()) - {f["key"] for f in e.get("findings") or []} - zkeys.get(h, set()))
+        stale = sorted(accepts.get(h, set()) - {f["key"] for f in e.get("findings") or []} - zkeys.get(h, set())
+                       - set((policy or {}).get(h) or {}))
         if done:
             acc_lines.append(f"- {h}: " + ", ".join(f"`{f['key']}` ({f['severity']})" for f in done))
         if stale:
             acc_lines.append(f"- {h}: in {ACCEPT_VAR} but not found any more (remove them?): "
                              + ", ".join(f"`{k}`" for k in stale))
+    for var, keys in sorted((stale_policy or {}).items()):
+        acc_lines.append(f"- {var} (a group or host var): found on no host any more (remove them?): "
+                         + ", ".join(f"`{k}`" for k in sorted(keys)))
     for k in sorted(set(pve_ok) | set(site_found)):
         done = [f for f in (pve_ok.get(k) or {}).get("findings") or [] if f.get("accepted")]
         done += [f for f in site_found.get(k) or [] if f.get("accepted")]
@@ -1441,7 +1449,8 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
                                                              for f in zabbix["findings"]
                                                              if f.get("accepted") and f.get("where") == h))
     if acc_lines:
-        lines += ["## Accepted", "", f"Findings the user decided to keep (`{ACCEPT_VAR}` host var, `{SITE_ACCEPT}`, "
+        lines += ["## Accepted", "", f"Findings the user decided to keep (`{ACCEPT_VAR}` and `{ACCEPT_VAR}_*` vars, "
+                  f"`{SITE_ACCEPT}`, "
                   f"`{MAC_ACCEPT}`, `{ZABBIX_ACCEPT}`); not counted above.", ""] + acc_lines + [""]
     if mac:
         s = mac["state"]
@@ -1546,6 +1555,23 @@ def refresh_report(old: str, new: str) -> tuple[str, int]:
 
 # --------------------------------------------------------------------------- main
 
+def host_accepts(inventory: dict) -> tuple[dict, dict]:
+    """({host: accepted keys}, {host: {key: var}}): a host's security_audit_accept plus every security_audit_accept_*
+    var it gets (GitHub issue #218). Ansible replaces a list var instead of merging it, so a group-wide decision
+    (`security_audit_accept_linux: [no-auto-updates]` in group_vars/linux.yml) goes in a var of its own; its keys
+    are policy, not stale on a host without the finding."""
+    accepts, policy = {}, {}
+    for h, v in inventory.items():
+        own = hmlib.accept_keys(v.get(ACCEPT_VAR))
+        extra: dict = {}
+        for name in sorted(n for n in v if n.startswith(ACCEPT_VAR + "_")):
+            for k in sorted(hmlib.accept_keys(v[name])):
+                extra.setdefault(k, name)
+        accepts[h] = own | set(extra)
+        policy[h] = {k: n for k, n in extra.items() if k not in own}
+    return accepts, policy
+
+
 def load_inventory(root: Path) -> dict:
     return hmlib.load_ansible(root)[0]
 
@@ -1624,7 +1650,7 @@ def main(argv=None):
         print("security_audit: no Linux host data" + (f" at site {a.site}" if a.site else "") + " in "
               "discovery/security.json: run `ansible-playbook playbooks/security-audit.yml"
               + (f" -e target=site_{a.site}" if a.site else "") + "` for the hosts.", file=sys.stderr)
-    accepts = {h: hmlib.accept_keys(v.get(ACCEPT_VAR)) for h, v in inventory.items()}
+    accepts, policy = host_accepts(inventory)
     today = dt.date.today()
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     keys_in_scope = {hmlib.site_key(s) for s in scope}
@@ -1801,8 +1827,21 @@ def main(argv=None):
     sources["pbs"] = pbs_hosts
     sources["pbs storages"] = sum(len({s.get("storage") for s in (snaps.get(k) or {}).get("storage") or []
                                        if s.get("type") == "pbs"}) for k in pbs_sites if k in enc_keys)
+    # a security_audit_accept_* key is stale only when no host has that finding any more: the hosts of this run
+    # with their new findings, the others with what the last run recorded (GitHub issue #218)
+    found_anywhere = {x["key"] for e in {**(db.get("hosts") or {}), **hosts}.values() if isinstance(e, dict)
+                      for x in e.get("findings") or []} \
+        | {x["key"] for e in {**(db.get("proxmox") or {}), **pve_out}.values() if isinstance(e, dict)
+           for x in e.get("findings") or []} \
+        | {x["key"] for fs in site_found.values() for x in fs} \
+        | {x["key"] for x in (zabbix or {}).get("findings") or []}
+    stale_policy: dict = {}
+    for h in hosts:
+        for k, var in (policy.get(h) or {}).items():
+            if k not in found_anywhere:
+                stale_policy.setdefault(var, set()).add(k)
     text = report(cfg, hosts, mac, accepts, mac_accepted, a.site, today, pve_out, site_found, routers, stale_site,
-                  since, sources, todo, zabbix)
+                  since, sources, todo, zabbix, policy, stale_policy)
     out = root / "docs" / f"security-audit-{today.isoformat()}{'-' + a.site if a.site else ''}.md"
     kept = None
     if a.report and out.exists() and a.refresh and not a.force:
