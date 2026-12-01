@@ -61,9 +61,10 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    (with `restart_services=true` only dbus/logind are left; without it any stale service counts). Each host's
    result line says why it rebooted: the kernel, `needs-restarting`, the flag file, stale services or `always`.
    Offer a pre-patch snapshot (`-e snapshot=true -e hm_scripts=$HM/scripts`): a disk-only snapshot
-   `prepatch-<date>` of each host right before its update. Proxmox guests: `pve_snapshot.py` (guest = inventory
-   short name or host var `proxmox_vmid`; needs snapshot-capable storage and the provisioning token; a host in a
-   `site_<name>` group uses that site's Proxmox). One site at a time: `-e target='site_offsite:&linux'`. Hosts with
+   `prepatch-YYYYMMDD` (the date without dashes, e.g. `prepatch-20261201`; each host's result line names it) of
+   each host right before its update. Proxmox guests: `pve_snapshot.py` (guest = inventory short name or host var
+   `proxmox_vmid`; needs snapshot-capable storage and the provisioning token; a host in a `site_<name>` group uses
+   that site's Proxmox). One site at a time: `-e target='site_offsite:&linux'`. Hosts with
    the host var `lxd_host`: `lxd_snapshot.py` (see "LXD/Incus instances" below). Before anything else the run
    checks every target (`pve_snapshot.py check` / `lxd_snapshot.py check`, read-only, also by hand) and refuses
    with the list of hosts that can't be snapshotted: not a Proxmox guest and no `lxd_host`, a container with a
@@ -82,7 +83,7 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    list (a full disk mid-batch leaves the batch's other hosts updated but not rebooted or checked).
    check-updates shows `free_mb` and `low_space`: offer `-e clean_cache=true` (cleans the package cache on
    those hosts first) or ask the user to free space. A run stopped part-way can be repeated with the same
-   `-e snapshot=true`: a guest that already has that day's `prepatch-<date>` snapshot keeps it.
+   `-e snapshot=true`: a guest that already has that day's `prepatch-YYYYMMDD` snapshot keeps it.
    Before patching, review check-updates' `autoremove_protected` (and `autoremove_packages`): show the user
    any host that has some, and leave it to them (a package to mark manual with `apt-mark manual`, or a
    removal they want). check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
@@ -117,7 +118,7 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    checks to pass before the next host — the playbook does this.
 7. Re-run `check-updates.yml` to verify, commit `discovery/updates.json`, report.
 8. Snapshots: once the hosts are verified, offer to remove them — they grow with every write and slow the
-   guest's storage: `pve_snapshot.py list <guests>`, then `pve_snapshot.py delete <guests> --name prepatch-<date>`
+   guest's storage: `pve_snapshot.py list <guests>`, then `pve_snapshot.py delete <guests> --name prepatch-YYYYMMDD`
    (the user's yes; the guard asks). A failed update: `pve_snapshot.py rollback <guest> --name …` (the user's yes;
    the changes since are lost; a guest that was running is started again and its final status printed,
    `--no-start` leaves it stopped). LXD/Incus hosts: the same with
@@ -307,7 +308,7 @@ together. Only the target's hosts in the `windows` group are patched; a run with
    to a Proxmox guest that can be snapshotted, else the run refuses before patching; `-e snapshot_missing=skip`
    (the user's yes) patches physical hosts and other hypervisors' guests without one.
 3. Run it with the user's yes (the guard asks). After each host: automatic services that ran before must still
-   run, or the run stops there. Remove the `prepatch-<date>` snapshots after a good run (`pve_snapshot.py delete`).
+   run, or the run stops there. Remove the `prepatch-YYYYMMDD` snapshots after a good run (`pve_snapshot.py delete`).
 4. Refresh `check-updates.yml -e target=<same>` and report what is left (failed updates, `reboot_pending`).
 
 ## Appliances
