@@ -189,6 +189,23 @@ class TemplateCoverageTests(unittest.TestCase):
         self.assertEqual([f"{pb.name}: {ref}" for pb, ref in refs if not (pb.parent / ref).is_file()], [])
 
 
+    def test_discovery_writes_survive_limit(self):  # GitHub issues #48, #209
+        """A play that writes discovery/ after plays on other hosts runs on those hosts and delegates the write:
+        `hosts: localhost` would be skipped by --limit <host>. unifi-info.yml's controller play is local itself."""
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        bad = []
+        for pb in sorted(pbs.glob("*.yml")):
+            plays = json.loads(yq(".", pb))
+            for i, play in enumerate(plays):
+                text = json.dumps(play)
+                if i and play.get("hosts") == "localhost" and "discovery/" in text:
+                    bad.append(f"{pb.name}: {play.get('name')}")
+                if i and "discovery/" in json.dumps(play.get("vars") or {}) and play.get("hosts") != "localhost":
+                    for t in play.get("tasks") or []:
+                        if not (t.get("run_once") and t.get("delegate_to") == "localhost"):
+                            bad.append(f"{pb.name}: {play.get('name')} / {t.get('name')} not run_once on localhost")
+        self.assertEqual(bad, [])
+
 class StateBackendTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

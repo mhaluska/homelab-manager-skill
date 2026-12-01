@@ -241,18 +241,27 @@
           {%- if bmc_summary.health_causes %}; causes: {{ bmc_summary.health_causes | join(', ') }}{% endif %}
           {%- if bmc_summary.errors %}; not read: {{ bmc_summary.errors | list | join(', ') }}{% endif %}
 
+# Runs on the checked hosts, writing once on this Mac: a `hosts: localhost` play would be skipped by
+# --limit (-l <host>), losing the result (GitHub issues #48, #209).
 - name: Write discovery/bmc.json
-  hosts: localhost
+  hosts: "{{ target | default('bmc') }}"
   gather_facts: false
+  become: false
   vars:
     bmc_file: "{{ playbook_dir }}/../../discovery/bmc.json"
     reported: "{{ groups['all'] | map('extract', hostvars) | selectattr('bmc_summary', 'defined') | map(attribute='inventory_hostname') | list }}"
   tasks:
-    - ansible.builtin.stat:
+    - name: Read the previous results
+      run_once: true
+      delegate_to: localhost
+      ansible.builtin.stat:
         path: "{{ bmc_file }}"
       register: prev_bmc
 
-    - ansible.builtin.copy:
+    - name: Write
+      run_once: true
+      delegate_to: localhost
+      ansible.builtin.copy:
         dest: "{{ bmc_file }}"
         mode: "0644"
         content: >-

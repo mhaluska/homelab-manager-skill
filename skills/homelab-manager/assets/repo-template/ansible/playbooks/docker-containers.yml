@@ -169,9 +169,12 @@
               {{ ansible_failed_task.name }}: {{ (ansible_failed_result.stderr | default('', true)
               or ansible_failed_result.msg | default('failed')) | trim | truncate(200) }}
 
+# Runs on the checked hosts, writing once on this Mac: a `hosts: localhost` play would be skipped by
+# --limit (-l <host>), losing the result (GitHub issues #48, #209).
 - name: Write discovery/containers.json
-  hosts: localhost
+  hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux' }}:!windows:!appliances:!qnap"
   gather_facts: false
+  become: false
   vars:
     containers_file: "{{ playbook_dir }}/../../discovery/containers.json"
     checked: "{{ groups['all'] | map('extract', hostvars) | selectattr('hm_checked', 'defined') | list }}"
@@ -181,11 +184,15 @@
     failed: "{{ checked | map(attribute='inventory_hostname') | reject('in', reported) | list }}"
   tasks:
     - name: Read the previous results
+      run_once: true
+      delegate_to: localhost
       ansible.builtin.stat:
         path: "{{ containers_file }}"
       register: prev_containers
 
     - name: Merge with this run
+      run_once: true
+      delegate_to: localhost
       ansible.builtin.set_fact:
         containers_merged: >-
           {%- set prev = (lookup('ansible.builtin.file', containers_file) | from_json) if prev_containers.stat.exists else {} -%}
@@ -211,12 +218,16 @@
         skip: "{{ groups['windows'] | default([]) + groups['appliances'] | default([]) + groups['qnap'] | default([]) }}"
 
     - name: Write
+      run_once: true
+      delegate_to: localhost
       ansible.builtin.copy:
         dest: "{{ containers_file }}"
         content: "{{ containers_merged | to_nice_json }}\n"
         mode: "0644"
 
     - name: Hosts without a result
+      run_once: true
+      delegate_to: localhost
       ansible.builtin.debug:
         msg: "{% for h in failed %}{{ h }}: {{ hostvars[h].container_error | default('failed') }}{{ '; ' if not loop.last }}{% endfor %}"
       when: failed | length > 0
