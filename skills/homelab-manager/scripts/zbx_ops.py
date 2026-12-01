@@ -9,6 +9,7 @@
 Hosts are inventory names; only managed Zabbix hosts (matched, in scope) are touched, the rest is listed and
 skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
 zabbix.maintenance_hours, at most 24 h): a failed run can't leave alerts muted. Others' windows are only listed.
+--name takes the name with or without that prefix, as `list` shows it (GitHub issue #207).
 --groups G…: a window on host groups (own groups, managed_scope.host_groups), each with every group under it, so it
 mutes every host there, inventory-matched or not; refused when it would cover no host. --guests-of a standalone
 node adds its site's zabbix.site_groups (GitHub issue #196).
@@ -114,13 +115,16 @@ def cmd_maintenance(a, cfg) -> int:
         print(f"{len(rows)} maintenance window(s); * = opened by homelab-manager")
         return 0
     c = zbxlib.connect(cfg, "rw")
-    name = PREFIX + (a.name or time.strftime("patch %Y-%m-%d %H:%M"))
+    # --name as `list` shows it (with the prefix) or without it: never a doubled prefix (GitHub issue #207)
+    base = (a.name or "").strip()
+    base = base[len(PREFIX):].strip() if base.lower().startswith(PREFIX.lower()) else base
+    name = PREFIX + (base or time.strftime("patch %Y-%m-%d %H:%M"))
     existing = next((r for r in c.call("maintenance.get", {"output": ["maintenanceid", "name"],
                                                             "selectHosts": ["hostid"], "selectHostGroups": ["groupid"],
                                                             "filter": {"name": name}}) or []), None)
     if a.action == "stop":
-        if not a.name:
-            raise hmlib.ConfigError("maintenance stop needs --name (the name it was started with)")
+        if not base:
+            raise hmlib.ConfigError("maintenance stop needs --name (the name it was started with, or as `list` shows it)")
         if existing is None:
             print(f"No maintenance window {name!r}: nothing to stop.")
             return 0
@@ -253,7 +257,8 @@ def add_parsers(sub):
     p.add_argument("--guests-of")
     p.add_argument("--groups", nargs="*", help="host groups (and every group under each) in managed_scope.host_groups")
     p.add_argument("--hours", type=float)
-    p.add_argument("--name")
+    p.add_argument("--name", help="the window's name; `homelab-manager ` is added unless it starts with it, so the "
+                                  "name as `list` shows it works too")
     p = sub.add_parser("gate")
     p.add_argument("--phase", choices=["pre", "post"], required=True)
     p.add_argument("--hosts", nargs="+", required=True)

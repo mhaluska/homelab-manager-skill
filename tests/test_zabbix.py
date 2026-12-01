@@ -546,6 +546,18 @@ class OpsTests(unittest.TestCase):
             zbx_ops.cmd_maintenance(self.args(action="stop", name="patch web1"), CFG)
         self.assertEqual(self.c.writes, [("maintenance.delete", ["7"])])
 
+    def test_stop_takes_the_name_as_list_shows_it(self):
+        self.c.data["maintenance"] = [{"maintenanceid": "7", "name": "homelab-manager patch web1", "hosts": []}]
+        with _quiet():
+            zbx_ops.cmd_maintenance(self.args(action="stop", name="homelab-manager patch web1"), CFG)
+        self.assertEqual(self.c.writes, [("maintenance.delete", ["7"])])
+
+    def test_start_never_doubles_the_prefix(self):
+        with _quiet():
+            zbx_ops.cmd_maintenance(self.args(hosts=["web1"], name="homelab-manager patch web1", hours=2), CFG)
+        created = [w for w in self.c.writes if w[0] == "maintenance.create"]
+        self.assertEqual(created[0][1]["name"], "homelab-manager patch web1")
+
     def test_guest_short_names_and_shared_group_host(self):
         inv = {"web1.lab": {}, "db1": {}}
         zabbix_api.inventory = lambda root, cfg: inv
