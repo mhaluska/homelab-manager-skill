@@ -20,6 +20,9 @@ echo "== files owned by ids above 65535 on the root filesystem (unmapped after t
 if command -v timeout >/dev/null 2>&1; then t="timeout 300"; else t=""; fi
 $t find / -xdev \( -uid +65535 -o -gid +65535 \) -print 2>/dev/null | head -n 20
 
+echo "== device nodes outside /dev (an unprivileged restore can't create them and fails: delete them with the container stopped; first 20)"
+$t find / -xdev \( -type b -o -type c \) -not -path '/dev/*' -print 2>/dev/null | head -n 20
+
 echo "== users and groups with ids above 65535"
 awk -F: '$3 > 65535 {print "user", $1, $3}' /etc/passwd
 awk -F: '$3 > 65535 {print "group", $1, $3}' /etc/group
@@ -30,6 +33,25 @@ grep -sE '^passwd:' /etc/nsswitch.conf
 
 echo "== groups that may need a 1:1 idmap (access to bind-mounted host data: their gid on the node must match)"
 awk -F: '$3 >= 100 && $3 < 65534 {print $1, $3}' /etc/group | head -n 40
+
+echo "== NFS server (kernel nfsd can't run in an unprivileged container)"
+nfsd=""
+[ -s /proc/fs/nfsd/exports ] && nfsd="exports in /proc/fs/nfsd/exports"
+if command -v systemctl >/dev/null 2>&1; then
+  for u in nfs-server nfs-kernel-server; do
+    systemctl is-active --quiet "$u" 2>/dev/null && nfsd="${nfsd:+$nfsd, }$u active"
+  done
+fi
+if command -v ss >/dev/null 2>&1 && ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qE ':2049$'; then
+  nfsd="${nfsd:+$nfsd, }port 2049 listening"
+fi
+if [ -n "$nfsd" ]; then
+  echo "running: $nfsd"
+  command -v exportfs >/dev/null 2>&1 && exportfs -v 2>/dev/null | head -n 20
+  awk '!/^[[:space:]]*(#|$)/' /etc/exports 2>/dev/null | head -n 20
+else
+  echo "none"
+fi
 
 echo "== devices"
 ls -ln /dev/dri 2>/dev/null

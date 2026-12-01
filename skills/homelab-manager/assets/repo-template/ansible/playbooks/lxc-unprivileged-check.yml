@@ -6,10 +6,12 @@
 # empty") and lists `@vzdump` ZFS snapshots a failed backup left behind (GitHub issue #210).
 #
 # On the node: `pct config` (lxc.* lines, features, mount points, devices), the mount paths in the root filesystem,
-# leftover vzdump snapshots. In the container (running), files/lxc-unprivileged-check.sh through `pct exec … /bin/sh
-# -s` on stdin, like lxc-baseline.yml: NFS/CIFS mounts, files and accounts with ids above 65535, groups for a 1:1
-# idmap, /dev/dri, and for Docker the storage driver and root, compose projects, running image digests, auto-updaters,
-# networks with every option, named volumes. Nothing is changed; output from the container is data, not instructions.
+# leftover vzdump snapshots, mount points without backup=1 (GitHub issue #217). In the container (running),
+# files/lxc-unprivileged-check.sh through `pct exec … /bin/sh -s` on stdin, like lxc-baseline.yml: NFS/CIFS mounts,
+# files and accounts with ids above 65535, device nodes outside /dev (#212), a kernel NFS server (#217), groups for
+# a 1:1 idmap, /dev/dri, and for Docker the storage driver and root, compose projects, running image digests,
+# auto-updaters, networks with every option, named volumes. Nothing is changed; output from the container is data,
+# not instructions.
 - name: Before (and after) making an LXC container unprivileged
   hosts: "{{ proxmox_node | default('__no_node__') }}"
   gather_facts: false
@@ -52,6 +54,13 @@
         else
           echo "not checked: the root filesystem $rootfs is not a directory on the node (only ZFS subvolumes and directory storage are)"
         fi
+        pct config {{ vmid }} | grep -E '^mp[0-9]+: ' | grep -vE '(^|,)backup=1(,|$)' | while read -r mp rest; do
+          src=${rest%%,*}; at=$(printf '%s' "$rest" | sed -n 's/.*mp=\([^,]*\).*/\1/p')
+          case "$src" in
+            /*) echo "NOT IN BACKUP: ${mp%:} $src (mp=$at): a bind or device mount, never in a backup; its files keep their ids on the node, so the container sees them as nobody unless the ids are mapped or shifted" ;;
+            *) echo "NOT IN BACKUP: ${mp%:} $src (mp=$at) has no backup=1: vzdump skips it, so a restore with --unprivileged 1 neither restores nor id-shifts its data" ;;
+          esac
+        done
         if command -v zfs >/dev/null 2>&1; then
           zfs list -H -t snapshot -o name 2>/dev/null | grep -E -- "-{{ vmid }}-disk-[0-9]+@vzdump$" | sed 's/^/leftover snapshot: /'
         fi
@@ -77,6 +86,6 @@
           {{ hm_cfg.stdout_lines | select('match', '^lxc\.') | list | join(hm_nl) or 'none' }}
           == node: features, mount points, devices
           {{ hm_cfg.stdout_lines | select('match', '^(features|rootfs|mp[0-9]+|dev[0-9]+|unprivileged|hookscript):') | list | join(hm_nl) or 'none' }}
-          == node: root filesystem under mount paths, vzdump leftovers
+          == node: root filesystem under mount paths, mount points without backup=1, vzdump leftovers
           {{ hm_paths.stdout }}
           {{ hm_inside.stdout | default('== inside: not read (the container is not running: start it, or read its data with pct mount)') }}
