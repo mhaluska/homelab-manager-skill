@@ -103,9 +103,19 @@ def _envs(root: Path, rel: str) -> list[str]:
     return [f"tofu/environments/{e}/{rel[len(ENV_PREFIX):]}" for e in envs] or [rel]
 
 
+def zabbix_secrets(cfg: dict) -> dict:
+    """{zabbix_ro, zabbix_rw, zabbix_admin}: the secret names with_secrets.py takes for zabbix_api.py's tokens
+    (zabbix.secrets, else the defaults), so a note prints a command that runs as shown (GitHub issue #202)."""
+    names = {"ro": "zabbix-ro", "rw": "zabbix-rw", "admin": "zabbix-admin"}
+    given = hmlib.get(cfg, "zabbix.secrets")
+    if isinstance(given, dict):
+        names.update({k: str(v) for k, v in given.items() if k in names and v})
+    return {f"zabbix_{k}": v for k, v in names.items()}
+
+
 def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset()) -> tuple[bool, dict]:
     """(applies, placeholders) for one note. Files in `replaced` count as replaced with the template already."""
-    w, ph = note.get("when") or {}, {"HM": str(HERE.parent)}
+    w, ph = note.get("when") or {}, {"HM": str(HERE.parent), **zabbix_secrets(cfg)}
     if w.get("component") and not _enabled(cfg, w["component"]):
         return False, ph
     if w.get("config_empty") and hmlib.config_value(cfg, w["config_empty"]) not in (None, "", [], {}):

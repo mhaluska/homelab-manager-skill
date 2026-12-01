@@ -662,6 +662,20 @@ class UpgradeNotesTests(unittest.TestCase):
         cfg["zabbix"] = {"url": "https://z.example/api_jsonrpc.php"}
         self.assertFalse(upgrade_notes._check(note, cfg, self.d)[0])   # already set up
 
+    def test_zabbix_api_commands_in_notes_run_under_with_secrets(self):  # GitHub issue #202
+        sys.path.insert(0, str(SCRIPTS))
+        import re
+        import hmlib
+        import upgrade_notes
+        for n in upgrade_notes.all_notes():
+            for field in ("action", "after_replace"):
+                for cmd in re.findall(r"`([^`]*zabbix_api\.py [a-z][^`]*)`", n.get(field, "")):
+                    self.assertRegex(cmd, r"with_secrets\.py \{zabbix_(ro|rw|admin)\}[^`]* -- python3 ", n["id"])
+        cfg = hmlib.load_config(self.d)
+        cfg["zabbix"] = {"secrets": {"ro": "zbx-reader"}}
+        ph = upgrade_notes._check({"when": {}}, cfg, self.d)[1]
+        self.assertEqual((ph["zabbix_ro"], ph["zabbix_rw"]), ("zbx-reader", "zabbix-rw"))
+
     def test_storage_health_and_pbs_token_notes(self):  # GitHub issues #151, #152
         sys.path.insert(0, str(SCRIPTS))
         import hmlib
