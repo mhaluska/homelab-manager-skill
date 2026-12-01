@@ -16,6 +16,7 @@ packer_cache/
 
 # --- Ansible ---
 *.retry
+__pycache__/
 ansible/collections/
 .vault_pass*
 **/vault-password*
