@@ -10,8 +10,8 @@ Reads, with *.get calls only:
 - the proxies: encryption, last seen, version compatibility;
 - Zabbix's own health from the internal items of the Zabbix server host (queue, caches, busy processes), as far as
   the token can see them;
-- with the admin token (optional, used for reads only): the default `Admin` account, guest access, MFA and the API
-  tokens (unused, without expiry). The skill never tries a password: whether `Admin` still has the default one is
+- with the admin token (optional, used for reads only): the default `Admin` account, guest access, MFA, single
+  sign-on (SAML/LDAP: GitHub issue #225) and the API tokens (unused, without expiry). The skill never tries a password: whether `Admin` still has the default one is
   the user's check.
 Writes discovery/zabbix-audit.json; security_audit.py turns it into findings (security_audit.zabbix_findings), and
 this command prints them too. Everything the tokens can't read is listed under not_checked.
@@ -188,8 +188,22 @@ def admin_reads(c: zbxlib.Client, now: float) -> dict:
                     and not all(str(g.get("gui_access")) == "3" for g in guest.get("usrgrps") or [{}])}
     out["super_admins"] = sorted(u["username"] for u in users if str((u.get("role") or {}).get("type")) == "3")
     try:
-        auth = c.call("authentication.get", {"output": ["mfa_status"]}) or {}
+        auth = c.call("authentication.get", {"output": ["mfa_status", "authentication_type", "saml_auth_enabled",
+                                                        "ldap_auth_enabled"]}) or {}
         mfa_on = str(auth.get("mfa_status")) == "1"
+        # single sign-on (GitHub issue #225): Zabbix MFA covers password logins (internal, LDAP), not SAML ones,
+        # and the password form stays open next to SSO
+        out["sso"] = {"saml": str(auth.get("saml_auth_enabled")) == "1", "ldap": str(auth.get("ldap_auth_enabled")) == "1",
+                      "default": "ldap" if str(auth.get("authentication_type")) == "1" else "internal"}
+        if out["sso"]["saml"] or out["sso"]["ldap"]:
+            try:
+                dirs = c.call("userdirectory.get", {"output": ["name", "idp_type", "idp_entityid"]}) or []
+                out["sso"]["directories"] = [
+                    {"name": hmlib.clean(x.get("name"), 64), "type": "saml" if str(x.get("idp_type")) == "2" else "ldap",
+                     **({"idp": hmlib.clean(x.get("idp_entityid"), 120)} if x.get("idp_entityid") else {})}
+                    for x in dirs]
+            except zbxlib.ZabbixError as e:
+                out["sso"]["error"] = hmlib.clean(str(e), 200)
         groups = c.call("usergroup.get", {"output": ["name", "mfa_status", "gui_access", "users_status"],
                                           "selectUsers": ["username"]}) or []
         out["mfa"] = {"configured": mfa_on,

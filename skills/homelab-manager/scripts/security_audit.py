@@ -1181,7 +1181,18 @@ def zabbix_findings(d: dict, now: float | None = None) -> list[tuple[str, str, s
             out.append(("zabbix-guest-access", "medium", "the `guest` user is enabled: anyone reaching the frontend "
                         "sees what the Guests group may see; disable it", z))
         mfa = adm.get("mfa") or {}
-        if mfa.get("configured") is False:
+        saml = bool((adm.get("sso") or {}).get("saml")) and not mfa.get("error")
+        if saml and (mfa.get("configured") is False or mfa.get("groups_without")):
+            # GitHub issue #225: Zabbix MFA covers password logins, not SAML ones; the password form stays open
+            who = (", ".join(mfa["groups_without"][:10]) if mfa.get("configured") is not False and mfa.get("groups_without")
+                   else "every group with frontend access")
+            out.append(("zabbix-password-bypasses-sso", "low", "SAML single sign-on is on, but the password form still "
+                        f"works without MFA for {who}: a password login skips the IdP's MFA. Turn Zabbix MFA on for "
+                        "those groups (`objects.usergroup` in zabbix/config.yaml: `mfa_status: true`, `mfa: <method>`"
+                        + ("; add a method first: Users → Authentication → MFA settings" if mfa.get("configured") is False
+                           else "") + "): it covers password logins only, so SSO users get no second prompt; "
+                        "`gui_access: disabled` for a group only API tokens use", z))
+        elif mfa.get("configured") is False:
             out.append(("zabbix-no-mfa", "low", "no multi-factor authentication is set up for frontend logins: add "
                         "a method (Users → Authentication → MFA settings), then turn it on for the groups with "
                         "`objects.usergroup` in zabbix/config.yaml (`mfa_status: true`, `mfa: <method>`)", z))
@@ -1189,6 +1200,12 @@ def zabbix_findings(d: dict, now: float | None = None) -> list[tuple[str, str, s
             out.append(("zabbix-users-without-mfa", "low", "user groups with frontend access but no MFA: "
                         + ", ".join(mfa["groups_without"][:10]) + " — `objects.usergroup` in zabbix/config.yaml "
                         "(`mfa_status: true`), or `gui_access: disabled` for a group only API tokens use", z))
+        idps = [x.get("idp") or x.get("name") for x in (adm.get("sso") or {}).get("directories") or []
+                if x.get("type") == "saml"]
+        if (adm.get("sso") or {}).get("saml"):
+            out.append(("zabbix-sso-idp-mfa", "info", "SAML logins" + (f" ({', '.join(map(str, idps[:3]))})" if idps
+                                                                       else "")
+                        + " rely on the identity provider's MFA: check by hand that it requires a second factor", z))
         stale, never = [], []
         for t in adm.get("tokens") or []:
             if not t.get("enabled"):

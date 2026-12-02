@@ -140,6 +140,35 @@ class FindingTests(unittest.TestCase):
     def setUp(self):
         self.d = zbx_audit.collect(FakeClient(RO), CFG, INV, FakeClient(ADMIN), now=NOW, tls=fake_tls)
 
+    def test_mfa_with_single_sign_on(self):  # GitHub issue #225
+        saml = {"mfa_status": "1", "authentication_type": "0", "saml_auth_enabled": "1", "ldap_auth_enabled": "0"}
+        groups = [{"name": "Admins", "mfa_status": "0", "gui_access": "0", "users_status": "0", "users": [{"u": 1}]},
+                  {"name": "Ops", "mfa_status": "1", "gui_access": "0", "users_status": "0", "users": [{"u": 2}]}]
+        adm = dict(ADMIN, **{"authentication.get": saml, "usergroup.get": groups,
+                             "userdirectory.get": [{"name": "Keycloak", "idp_type": "2",
+                                                    "idp_entityid": "https://sso.example.test/realms/home"}]})
+        d = zbx_audit.collect(FakeClient(RO), CFG, INV, FakeClient(adm), now=NOW, tls=fake_tls)
+        self.assertEqual(d["admin"]["sso"], {"saml": True, "ldap": False, "default": "internal", "directories": [
+            {"name": "Keycloak", "type": "saml", "idp": "https://sso.example.test/realms/home"}]})
+        found = sa.zabbix_findings(d, now=NOW)
+        k, text = keys(found), {f[0]: f[2] for f in found}
+        self.assertEqual(k["zabbix-password-bypasses-sso"], "low")
+        self.assertIn("without MFA for Admins:", text["zabbix-password-bypasses-sso"])
+        self.assertIn("SSO users get no second prompt", text["zabbix-password-bypasses-sso"])
+        self.assertNotIn("zabbix-users-without-mfa", k)                              # one finding, SSO-aware
+        self.assertEqual(k["zabbix-sso-idp-mfa"], "info")
+        self.assertIn("https://sso.example.test/realms/home", text["zabbix-sso-idp-mfa"])
+        adm["authentication.get"] = dict(saml, mfa_status="0")
+        k = keys(sa.zabbix_findings(zbx_audit.collect(FakeClient(RO), CFG, INV, FakeClient(adm), now=NOW,
+                                                      tls=fake_tls), now=NOW))
+        self.assertIn("zabbix-password-bypasses-sso", k)
+        self.assertNotIn("zabbix-no-mfa", k)
+        adm.pop("userdirectory.get")                                                   # not readable: still judged
+        d = zbx_audit.collect(FakeClient(RO), CFG, INV, FakeClient(adm), now=NOW, tls=fake_tls)
+        self.assertIn("userdirectory.get", d["admin"]["sso"]["error"])
+        self.assertIn("zabbix-password-bypasses-sso", keys(sa.zabbix_findings(d, now=NOW)))
+        self.assertNotIn("zabbix-password-bypasses-sso", keys(sa.zabbix_findings(self.d, now=NOW)))   # no SSO
+
     def test_findings(self):
         found = sa.zabbix_findings(self.d, now=NOW)
         k = keys(found)

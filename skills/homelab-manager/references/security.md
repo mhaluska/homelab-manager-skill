@@ -127,7 +127,11 @@ optional, through the read-only client) and writes `discovery/zabbix-audit.json`
 7.0 LTS, or a standard release), the frontend's TLS and certificate expiry, how the server talks to each managed
 host's agent (unencrypted) and the agent's version (newer than the server, older than 6.0), the proxies (unencrypted,
 silent, outdated), Zabbix's own health (late items, full caches, busy processes) and, with the admin token, the
-`Admin` and `guest` accounts, MFA and API tokens (unused for 90 days, no expiry). **Never try a password**, the
+`Admin` and `guest` accounts, MFA, single sign-on and API tokens (unused for 90 days, no expiry). Zabbix MFA covers
+password logins (internal, LDAP), not SAML ones; with SAML on, the password form stays open, so groups without MFA
+are `zabbix-password-bypasses-sso` (MFA on those groups closes it without a second prompt for SSO users), and the
+IdP's own MFA is a check by hand (`zabbix-sso-idp-mfa`, info). Fix MFA and frontend access with `objects.usergroup`
+(references/monitoring.md). **Never try a password**, the
 default one included: whether `Admin` still has it is the user's check. What the tokens can't read is listed under
 "Not checked". `security-audit.yml` adds each host's agent config (`Server`, `ServerActive`, `AllowKey`/`DenyKey`,
 `EnableRemoteCommands`, `AllowRoot`, `TLSConnect`/`TLSAccept`, the number of `UserParameter`s; never a PSK file):
