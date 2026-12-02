@@ -121,7 +121,11 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
 6. Reboots: a separate, approved run with `-e reboot=if_required` (or the cluster's `reboot`), one cluster member at a
    time (`serial: 1` is the default; never raise it for cluster groups). Wait for health
    checks to pass before the next host — the playbook does this.
-7. Re-run `check-updates.yml` to verify, commit `discovery/updates.json`, report. Where the time went: every
+7. Re-run `check-updates.yml` to verify, commit `discovery/updates.json`, report. A site with a security audit
+   (`docs/security-audit[-<site>].md`): refresh it in the same commit — `security_audit.py --site <site> --report
+   --no-proxmox` (its `security-updates` and `reboot-required` come from updates.json: no `security-audit.yml` run
+   needed) and a Follow-up line in the report (hosts patched, what is gone). OVERVIEW.md flags an audit that is
+   behind the update check. Where the time went: every
    Ansible run of a minute or more ends with a TIMING summary (`ansible/callback_plugins/hm_timing.py`), one
    line per host: batch, start-end, busy (its own tasks) and idle (waiting for the rest of its batch), and its
    slowest steps. A host whose long update or reboot left its batch idle is the one to patch in its own run, or

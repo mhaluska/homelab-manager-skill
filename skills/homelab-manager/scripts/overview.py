@@ -1773,6 +1773,12 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
         out += ["Security audit findings: " + ", ".join([f"{sec[s]} {s}" for s in SEC_SEVERITIES if sec[s]]
                                                         + ([f"{sec['accepted']} accepted"] if sec["accepted"] else []))
                 + " (`security_audit.py`).", ""]
+        behind = security_behind_updates(docs)
+        if behind:
+            out += [f"Security audit behind the update check on {len(behind)} host(s) "
+                    f"({', '.join(cell(h) for h in behind[:8])}{', …' if len(behind) > 8 else ''}): its "
+                    "`security-updates` / `reboot-required` findings are from before; `security_audit.py --site <site> "
+                    "--report --no-proxmox` brings them up to date.", ""]
     newer = [(h, (d.get("update") or {})) for h, d in sorted(devs.items())
              if (d.get("update") or {}).get("latest-version") and (d.get("update") or {}).get("latest-version")
              != (d.get("update") or {}).get("installed-version")]
@@ -1861,6 +1867,30 @@ def security_counts(docs: dict) -> dict:
         if not f.get("accepted") and f.get("severity") in out:
             out[f["severity"]] += 1
     out["total"] = sum(out[s] for s in SEC_SEVERITIES) + out["accepted"]
+    return out
+
+
+def _moment(value) -> dt.datetime | None:
+    """An ISO timestamp as an aware datetime: one without a zone is this Mac's local time (check-updates.yml)."""
+    try:
+        t = dt.datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.astimezone()
+
+
+def security_behind_updates(docs: dict) -> list[str]:
+    """Hosts whose check-updates.yml result is newer than their security audit findings (GitHub issue #221): after
+    patching, the audit's `security-updates` and `reboot-required` still show what was pending before."""
+    sec = (docs.get("security.json") or {}).get("hosts") or {}
+    out = []
+    for h, u in sorted(((docs.get("updates.json") or {}).get("hosts") or {}).items()):
+        e = sec.get(h)
+        if not isinstance(u, dict) or u.get("error") or not isinstance(e, dict) or "findings" not in e:
+            continue
+        checked, judged = _moment(u.get("collected_at")), _moment(e.get("findings_at"))
+        if checked and judged and checked > judged:
+            out.append(h)
     return out
 
 

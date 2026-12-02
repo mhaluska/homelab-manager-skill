@@ -102,7 +102,7 @@ For every request, in this order. Skip steps that don't apply, but never skip 4�
 6. **Approval** — for anything in the approval list below, present the plan compactly and wait for an explicit yes. Approval covers exactly what was shown; a new plan needs a new yes.
 7. **Execute** — Packer / OpenTofu / Ansible, secrets via `with_secrets.py`.
 8. **Verify** — the resource exists and is healthy: Proxmox snapshot, guest agent IP, SSH reachable, services active, `tofu plan` shows no changes.
-9. **Record** — refresh `discovery/`, `tofu_to_inventory.py`, `docs/templates.md`, `docs/decisions.md` where relevant, then `overview.py` (OVERVIEW.md, same commit).
+9. **Record** — refresh `discovery/`, `tofu_to_inventory.py`, `docs/templates.md`, `docs/decisions.md` where relevant, the security audit after patching or fixes (`security_audit.py --site <s> --report`), then `overview.py` (OVERVIEW.md, same commit).
 10. **Commit** — to `main` when `git.auto_commit` is true and the change is verified. One logical change per commit, message (in `site.language`) says what and why. Never commit secrets, state or plans (the pre-commit hook also blocks them). When `git.auto_push` is true, `git push` after it (never force) and check `git status -sb` isn't ahead; a rejected or failed push goes in the report.
 11. **Report** — what changed, what failed, what's left, in a few lines. Report only what actually ran; anything skipped or assumed is labelled as such, never as a result. Skill problems hit and ideas noticed during the task are already in `skill_issues.md` (§6): name their SKILL-IDs.
 

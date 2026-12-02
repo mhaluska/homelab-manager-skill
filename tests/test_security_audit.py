@@ -512,6 +512,21 @@ ROUTEROS = {"devices": {"192.0.2.1": {"identity": {"name": "r1"}, "collected_at"
 
 
 class JoinTests(unittest.TestCase):
+    def test_audit_behind_the_update_check(self):  # GitHub issue #221
+        local = lambda s: dt.datetime.fromisoformat(s).astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        docs = {"updates.json": {"hosts": {
+            "patched": {"collected_at": "2026-12-02T22:00:00", "security": 0},                 # local time, no zone
+            "same": {"collected_at": "2026-12-02T21:00:00", "security": 3},
+            "failed": {"collected_at": "2026-12-02T23:00:00", "error": "unreachable"},
+            "unaudited": {"collected_at": "2026-12-02T23:00:00"}}},
+            "security.json": {"hosts": {
+                "patched": {"findings_at": local("2026-12-02T21:30:00"), "findings": []},
+                "same": {"findings_at": local("2026-12-02T21:30:00"), "findings": []},
+                "failed": {"findings_at": local("2026-12-02T21:30:00"), "findings": []},
+                "unaudited": {"error": "unreachable"}}}}
+        self.assertEqual(overview.security_behind_updates(docs), ["patched"])
+        self.assertEqual(overview.security_behind_updates({"updates.json": {}, "security.json": {}}), [])
+
     def cfg(self):
         return {"_root": "/nonexistent", "sites": [{"name": "home", "ranges": ["192.0.2.0/24"]},
                                                    {"name": "lab", "ranges": ["198.51.100.0/24"]}]}
