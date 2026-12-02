@@ -1249,9 +1249,9 @@ def as_dicts(found: list[tuple], accepted: set, extra: dict | None = None) -> li
     for f in found:
         k, sev, text = f[:3]
         where = f[3] if len(f) > 3 else None
-        acc = k in accepted or k in (extra or {}).get(where, set())
+        on = k not in accepted and k in (extra or {}).get(where, set())   # by the host var of the guest or node
         out.append({"key": k, "severity": sev, "text": text, **({"where": where} if where else {}),
-                    **({"accepted": True} if acc else {})})
+                    **({"accepted": True} if k in accepted or on else {}), **({"accepted_on": where} if on else {})})
     return out
 
 
@@ -1409,8 +1409,10 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
         if unread:
             lines += ["Not readable with the read-only token: " + "; ".join(md(x) for x in unread) + ".", ""]
     acc_lines = []
-    zkeys: dict = {}   # a host's Zabbix findings count as found for its accept list too
-    for f in (zabbix or {}).get("findings") or []:
+    zkeys: dict = {}   # a host's Zabbix findings count as found for its accept list too, and so do the Proxmox and
+    # site findings about it (`lxc-privileged-<vmid>` of a container: GitHub issue #223)
+    for f in [*((zabbix or {}).get("findings") or []), *(x for e in pve_ok.values() for x in e.get("findings") or []),
+              *(x for fs in site_found.values() for x in fs)]:
         zkeys.setdefault(f.get("where"), set()).add(f["key"])
     for h, e in sorted(ok.items()):
         done = [f for f in e.get("findings") or [] if f.get("accepted")]
@@ -1428,7 +1430,9 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
         done = [f for f in (pve_ok.get(k) or {}).get("findings") or [] if f.get("accepted")]
         done += [f for f in site_found.get(k) or [] if f.get("accepted")]
         if done:
-            acc_lines.append(f"- site {k}: " + ", ".join(f"`{f['key']}` ({f['severity']})" for f in done))
+            acc_lines.append(f"- site {k}: " + ", ".join(
+                f"`{f['key']}` ({f['severity']}" + (f", accepted on {f['accepted_on']}" if f.get("accepted_on") else "")
+                + ")" for f in done))
     for k, stale in sorted((stale_site or {}).items()):
         if stale:
             acc_lines.append(f"- site {k}: in {SITE_ACCEPT} but not found any more (remove them?): "

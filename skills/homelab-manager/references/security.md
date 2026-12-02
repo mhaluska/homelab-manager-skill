@@ -100,7 +100,9 @@ a decision for a whole group goes in a var of its own, `security_audit_accept_<g
 group_vars: every `security_audit_accept_*` var adds to a host's list (Ansible replaces a list var, so a host's own
 `security_audit_accept` would hide a group's), and its keys are listed as stale only once no host has the finding;
 `security_audit.accept` in homelab.yaml for a site's Proxmox, forward and scan findings (`{<site>: [keys]}`, or a list
-for every site; an unnamed default site is `default`); `security_audit.mac_accept` for this Mac. The report lists
+for every site; an unnamed default site is `default`); `security_audit.mac_accept` for this Mac. A Proxmox finding
+about one guest or node (`lxc-privileged-<vmid>`) takes either: put the decision in that host's
+`security_audit_accept`, next to the rest of its record (one place is enough, in every run mode). The report lists
 them apart, OVERVIEW.md doesn't count them, new ones still show; then run the script again. Typical accepts:
 Proxmox Datacenter Manager's `pve-root-token-pdm-admin`, a privileged container that serves NFS.
 

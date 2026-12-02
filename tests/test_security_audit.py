@@ -710,6 +710,28 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sa.refresh_report("# by hand\n", new)
 
+    def test_host_accept_of_a_proxmox_guest_finding(self):  # GitHub issue #223
+        db = json.loads(self.db.read_text())
+        db["proxmox"] = {"home": {**sa.pve_collect(FakePVE(PVE_ANSWERS)), "collected_at": "2026-11-21T07:00:00+00:00"}}
+        db["hosts"]["web"] = {**db["hosts"]["db1"], "site": None}                     # LXC 101 `web`, audited too
+        self.db.write_text(json.dumps(db))
+        inv = self.d / "ansible/inventory/managed"
+        (inv / "hosts.yml").write_text((inv / "hosts.yml").read_text().replace(
+            "        db1:\n", "        web:\n          ansible_host: 192.0.2.9\n        db1:\n", 1))
+        (inv / "host_vars/web.yml").write_text("security_audit_accept: [lxc-privileged-101]\n")
+        for args in ((), ("--no-proxmox",)):
+            out = self.audit("--site", "home", "--no-write", *args).stdout
+            acc = out[out.index("## Accepted"):]
+            self.assertIn("`lxc-privileged-101` (medium, accepted on web)", acc, args)
+            self.assertNotIn("not found any more (remove them?): `lxc-privileged-101`", acc, args)
+            self.assertNotIn("· `lxc-privileged-101`", out[:out.index("## Accepted")], args)   # not open
+        (inv / "host_vars/web.yml").write_text("security_audit_accept: []\n")
+        subprocess.run(["yq", "-i", '.security_audit.accept.home = ["lxc-privileged-101"]', "homelab.yaml"],
+                       cwd=self.d, check=True)
+        out = self.audit("--site", "home", "--no-write", "--no-proxmox").stdout
+        self.assertIn("`lxc-privileged-101` (medium)", out[out.index("## Accepted"):])   # the site accept
+        self.assertNotIn("accepted on", out)
+
     def test_proxmox_joins_and_history(self):
         db = json.loads(self.db.read_text())
         db["proxmox"] = {"home": {**sa.pve_collect(FakePVE(PVE_ANSWERS)), "collected_at": "2026-11-21T07:00:00+00:00"}}
