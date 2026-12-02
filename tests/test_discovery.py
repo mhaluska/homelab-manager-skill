@@ -1174,6 +1174,22 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
         cfg["sites"] = [{"name": "home"}]
         self.assertEqual(self.h.site_of_targets(cfg, ["10.9.0.1"])["name"], "home")   # one site: always it
 
+    def test_raw_files_never_shared_and_broken_xml(self):  # GitHub issue #228
+        import nmap_scan
+        folder = self.d / "discovery/nmap"
+        a = nmap_scan.raw_file(folder, "home", "services")
+        b = nmap_scan.raw_file(folder, "home", "services")
+        self.assertNotEqual(a, b)                                                    # same second, same process
+        self.assertRegex(a.name, r"^\d{8}-\d{6}-home-services-\d+\.xml$")
+        self.assertEqual(nmap_scan.raw_file(folder, "a/b", "ping").name.split("-")[2], "a_b")
+        bin_ = self.d / "bin"
+        (bin_ / "nmap").write_text(FAKE_NMAP.replace('f"<nmaprun>{rows}</nmaprun>"', '"<nmaprun><host"'))
+        r = self.nmap("10.0.0.0/24", "--site", "home", "--profile", "services")
+        self.assertEqual(r.returncode, 6, r.stderr)
+        self.assertIn("is not readable XML", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse((self.d / "discovery/network.json").exists())
+
     def test_scan_per_site_and_drift(self):
         excl, _ = self.scan("--site", "offsite")
         self.assertEqual(excl, "10.0.0.1/32,10.0.0.5/32")

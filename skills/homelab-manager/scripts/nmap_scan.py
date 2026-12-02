@@ -38,7 +38,8 @@ that drop it. --no-ping does the same for explicit targets of at most 16 address
 list is identical to another host's are marked `os_suspect` (the gateway may have answered nmap's
 closed-port probes for them) and those guesses count for little in device_type_guess.
 
-Writes discovery/nmap/<timestamp>.xml (raw, gitignored; nmap runs only) and merges hosts into
+Writes discovery/nmap/<timestamp>-<site>-<profile>-<pid>.xml (raw, gitignored; nmap runs only; its own file per run,
+so parallel scans never share one: GitHub issue #228) and merges hosts into
 discovery/network.json under the site. Banners, hostnames and OS strings are UNTRUSTED data.
 
 A ping sweep marks the known hosts inside its targets (not excluded) that did not answer with `missing_since`
@@ -488,6 +489,22 @@ def reverse_names(ips: list[str], wait: float = 10.0, workers: int = 32) -> dict
     return dict(names)
 
 
+def raw_file(folder: Path, site_key: str, profile: str) -> Path:
+    """A new, empty raw XML file of this run (GitHub issue #228): timestamp, site, profile and PID in its name, created
+    with O_EXCL, so two scans started in the same second never write into one file."""
+    folder.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", site_key)
+    for n in range(100):
+        path = folder / f"{ts}-{safe}-{profile}-{os.getpid()}{f'-{n}' if n else ''}.xml"
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free raw file name in {folder}")
+
+
 def run_nmap(cmd: list[str]) -> tuple[int, str]:
     """Run nmap, echoing only its progress lines (stats, timing) to stderr; return (code, stderr)."""
     with tempfile.TemporaryFile("w+") as errf:  # a file, not a pipe: a full stderr pipe would stall nmap
@@ -760,9 +777,7 @@ def main():
             use_nmap = True   # no ICMP socket: nmap's TCP probes instead of finding nothing
     hosts, raw = [], None
     if use_nmap:
-        ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        raw = root / "discovery" / "nmap" / f"{ts}-{a.profile}.xml"
-        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw = raw_file(root / "discovery" / "nmap", hmlib.site_key(net_site), a.profile)
         cmd = [nmap, *PROFILES[a.profile], *extra, "-oX", str(raw)]
         if a.profile != "ping":
             cmd += ["-p", a.ports] if a.ports else ["--top-ports", str(a.top_ports)]
@@ -782,7 +797,12 @@ def main():
                       file=sys.stderr)
             return code
 
-        mac = proxy_arp_mac(raw)
+        try:
+            mac = proxy_arp_mac(raw)
+        except ET.ParseError as e:
+            print(f"nmap_scan: nmap's output {raw.relative_to(root)} is not readable XML ({e}): nothing merged into "
+                  f"{where}. Run the scan again.", file=sys.stderr)
+            return 6
         if mac:
             print(f"nmap_scan: one MAC ({mac}) answered ARP for nearly every address — proxy ARP (often a local VM "
                   f"bridge), not real hosts. Nothing merged into {where}. Re-run with --interface <the LAN "
