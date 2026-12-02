@@ -1092,14 +1092,14 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
             r = self.nmap("10.0.0.5", "--profile", "services", opt)
             self.assertEqual(r.returncode, 2)
             self.assertIn("go with the ping profile", r.stderr)
-        r = self.nmap("10.0.0.0/24", "--profile", "services", "--no-ping")
+        r = self.nmap("10.0.0.0/24", "--site", "home", "--profile", "services", "--no-ping")
         self.assertEqual(r.returncode, 4)
         self.assertIn("at most 16 addresses", r.stderr)
         self.assertFalse(self.log.exists())
-        r = self.nmap("10.0.0.16/28", "--profile", "services", "--no-ping")
+        r = self.nmap("10.0.0.16/28", "--site", "home", "--profile", "services", "--no-ping")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-Pn", json.loads(self.log.read_text().splitlines()[-1]))
-        r = self.nmap("10.0.0.0/24", "--profile", "services")
+        r = self.nmap("10.0.0.0/24", "--site", "home", "--profile", "services")
         self.assertNotIn("-Pn", json.loads(self.log.read_text().splitlines()[-1]))
         net = self.h.network_file(self.d)
         home = self.h.site(self.h.load_config(self.d), "home")
@@ -1147,6 +1147,33 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
         self.assertEqual(r.returncode, 3)
         self.assertIn("nothing to scan", r.stderr)
 
+    def test_site_from_target_addresses(self):  # GitHub issue #226
+        r = run("config_set.py", "network.authorized_ranges+=10.1.0.0/24", "network.authorized_ranges+=10.2.0.0/24",
+                "sites+={name: lab, ranges: [10.1.0.0/24]}", "sites+={name: dmz, ranges: [10.2.0.0/25]}", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        parts = lambda: json.loads((self.d / "discovery/network.json").read_text())["sites"]
+        r = self.nmap("10.1.0.5", "10.1.0.9", "--tcp")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("site lab, from the targets' addresses", r.stderr)
+        self.assertEqual(list(parts()), ["lab"])                                     # not the default site home
+        r = self.nmap("10.1.0.5", "--site", "home", "--tcp")                         # --site still wins
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not in site home's ranges", r.stderr)
+        for targets, why in ((["10.1.0.5", "10.2.0.5"], "different sites (10.1.0.5: lab, 10.2.0.5: dmz)"),
+                             (["10.2.0.200"], "10.2.0.200 is in no site's ranges"),
+                             (["10.0.0.5"], "10.0.0.5 is in ranges sites home and offsite share")):
+            r = self.nmap(*targets, "--tcp")
+            self.assertEqual(r.returncode, 3, targets)
+            self.assertIn(why, r.stderr)
+        cfg = {"_root": str(self.d), "sites": [{"name": "home"}, {"name": "lab", "ranges": ["10.1.0.0/24"]}]}
+        self.assertEqual(self.h.site_of_targets(cfg, ["10.2.0.5"])["name"], "home")   # a site without ranges
+        self.assertEqual(self.h.site_of_targets(cfg, ["10.1.0.0/25"])["name"], "lab")
+        with self.assertRaises(self.h.ConfigError) as e:
+            self.h.site_of_targets(cfg, ["10.1.0.0/23"])
+        self.assertIn("reaches into the ranges of site(s) lab", str(e.exception))
+        cfg["sites"] = [{"name": "home"}]
+        self.assertEqual(self.h.site_of_targets(cfg, ["10.9.0.1"])["name"], "home")   # one site: always it
+
     def test_scan_per_site_and_drift(self):
         excl, _ = self.scan("--site", "offsite")
         self.assertEqual(excl, "10.0.0.1/32,10.0.0.5/32")
@@ -1157,8 +1184,9 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
         excl, _ = self.scan("--site", "home")
         self.assertEqual(excl, "10.0.0.1/32")
         self.assertEqual(sorted(parts()), ["home", "offsite"])
-        excl, _ = self.scan()
-        self.assertEqual(excl, "10.0.0.1/32,10.0.0.5/32")                           # no --site: fail-safe
+        r = self.nmap("10.0.0.0/24", "--tcp")                                       # no --site, shared range
+        self.assertEqual(r.returncode, 3)                                            # GitHub issue #226
+        self.assertIn("10.0.0.0/24 is in ranges sites home and offsite share: pass --site NAME", r.stderr)
         hosts = self.d / "ansible/inventory/managed/hosts.yml"
         hosts.write_text(hosts.read_text().replace("    linux:\n", "    site_offsite:\n      hosts:\n"
                                                    "        web: {ansible_host: 10.0.0.5}\n    linux:\n", 1))

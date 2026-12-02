@@ -991,6 +991,38 @@ def scan_site(cfg: dict, name: str | None) -> dict | None:
     return site(cfg, name) if name else None
 
 
+def site_of_targets(cfg: dict, targets: list[str]) -> dict:
+    """The site a scan without --site runs at, from its targets' addresses (GitHub issue #226): the one site whose
+    ranges hold every target (a site without ranges can hold any address another site's ranges don't). With one
+    site, that site. ConfigError, naming --site, when the targets span sites, sit in ranges two sites share, or
+    fit no site."""
+    all_sites = sites(cfg)
+    if len(all_sites) == 1:
+        return all_sites[0]
+    inside = lambda n, st: any(n.version == r.version and n.subnet_of(r) for r in st["ranges"])
+    open_sites = [s for s in all_sites if not s["ranges"]]
+    chosen: dict = {}
+    for t in targets:
+        nets = target_to_network(t) or []
+        have = [s for s in all_sites if s["ranges"] and nets and all(inside(n, s) for n in nets)]
+        part = [s for s in all_sites if s["ranges"] and any(n.version == r.version and n.overlaps(r)
+                                                            for n in nets for r in s["ranges"])]
+        if not have and not part:
+            have = open_sites
+        if len(have) != 1:
+            why = (f"{t} is in ranges sites {' and '.join(site_key(s) for s in have)} share" if have else
+                   f"{t} reaches into the ranges of site(s) {', '.join(site_key(s) for s in part)}" if part else
+                   f"{t} is in no site's ranges")
+            raise ConfigError(f"{why}: pass --site NAME (the site this scan runs at; it decides the exclusions and "
+                              "where the result goes in discovery/network.json).")
+        chosen.setdefault(site_key(have[0]), (have[0], t))
+    if len(chosen) > 1:
+        raise ConfigError("the targets are at different sites (" + ", ".join(f"{t}: {k}" for k, (_, t) in
+                                                                           chosen.items())
+                          + "): scan each site's targets with its --site NAME.")
+    return next(iter(chosen.values()))[0] if chosen else all_sites[0]
+
+
 def network_snapshots(cfg: dict) -> list[tuple[dict, dict]]:
     """[(site, network db)] for every site with scan results in discovery/network.json, the default site first."""
     return _snapshots(cfg, "network", "nmap_scan.py")

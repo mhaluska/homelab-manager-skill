@@ -12,8 +12,10 @@ lists the ranges it left out (GitHub issue #118); the only site of a repo, witho
 range (#125). Explicit targets outside the authorized ranges are refused.
 
 --site NAME (sites: in homelab.yaml): the scan runs at that site — its {ip, site} exclusions apply with the
-plain ones, and the result goes under that site in discovery/network.json. Without --site the result goes
-under the default site and every site's exclusions apply (GitHub issues #72, #75).
+plain ones, and the result goes under that site in discovery/network.json (GitHub issues #72, #75). Without
+--site in a repo with several sites, the site is the one whose ranges hold every target (a site without ranges
+holds any address no other site's ranges have); targets that span sites, sit in ranges two sites share or fit no
+site are refused: pass --site (GitHub issue #226).
 
 Profiles:
   ping      host discovery only — an ICMP echo sweep, no root, no nmap; default (GitHub issue #128).
@@ -680,6 +682,9 @@ def main():
                                         "network.authorized_ranges is empty: nothing to scan.")
         problems = hmlib.check_targets(a.targets, cfg)
         st = hmlib.scan_site(cfg, a.site)
+        picked = None
+        if not st and not problems and len(hmlib.sites(cfg)) > 1:
+            st = picked = hmlib.site_of_targets(cfg, a.targets)   # from the addresses (GitHub issue #226)
         _, excluded = hmlib.scan_scope(cfg, st["name"] if st else None)
         net_site = st or hmlib.site(cfg)   # whose part of network.json the result goes to
         net_file = hmlib.network_file(cfg["_root"])
@@ -697,6 +702,9 @@ def main():
     root = Path(cfg["_root"])
     db.setdefault("hosts", {})
     where = f"{net_file.name} (site {hmlib.site_key(net_site)})"
+    if picked:
+        print(f"nmap_scan: site {hmlib.site_key(picked)}, from the targets' addresses (sites[].ranges); "
+              "--site NAME overrides it.", file=sys.stderr)
     away = hmlib.outside_site(cfg, st, a.targets)
     if away:
         print(f"nmap_scan: warning: {', '.join(away)} not in site {st['name']}'s ranges — is this the right --site?",

@@ -70,8 +70,9 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   `discovery.ignore_unmanaged` take IPs, CIDRs and last-octet ranges (`10.0.20.101-254`, e.g. a DHCP pool): keep
   a range as written, don't split it into CIDR blocks. A named `ignore_unmanaged` device is one address.
 - Several sites (proxmox.md "Several sites"): pass `--site <name>` for the site the Mac is at (ssh_probe.py too):
-  the scan goes under that site in `discovery/network.json` (no `--site`: the default site) and that site's
-  `{ip, site}` exclusions apply with the plain ones; without `--site` every site's exclusions apply.
+  the scan goes under that site in `discovery/network.json` and that site's `{ip, site}` exclusions apply with
+  the plain ones. Without `--site` the script picks the site whose `ranges` hold every target and says so; it
+  refuses targets that span sites, sit in a range two sites share or fit no site: then pass `--site`.
   `--site <name>` with no targets scans the site's `ranges` that lie inside `authorized_ranges` (an only partly
   authorized range: its authorized part) and lists the ones it left out — use it for "rescan site X" instead of
   intersecting the two lists by hand. The only site of a repo needs no `ranges`: it scans every authorized range;
