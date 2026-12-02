@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.72.0 — 2026-12-03
 
 Safer sshd fixes beyond keys-only logins, shorter accept lists, Zabbix MFA that understands single sign-on, and
 fixes for scans and audits across several sites.

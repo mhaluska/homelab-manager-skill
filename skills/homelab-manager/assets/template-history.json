@@ -15,7 +15,7 @@
    ],
    "84c144729c966b2c2d08b18d5fb08dbb6a95f794": [
     "0.56.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   ".github/ISSUE_TEMPLATE/config.yml": {
@@ -49,7 +49,7 @@
    ],
    "5a955ab923e27f0e2a320cd1de920fadfa2249fb": [
     "0.71.1",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "CLAUDE.md": {
@@ -83,7 +83,7 @@
    ],
    "d408af7003a8f6dc3a99742d43c94461ca9d5539": [
     "0.70.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ISSUES.md": {
@@ -123,7 +123,7 @@
    ],
    "ea43f76a770079bd746578e03735676011a3e5b0": [
     "0.9.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/ansible.cfg": {
@@ -133,13 +133,13 @@
    ],
    "b5bd401a4e9cf48c5f36ec2a39843516f03884da": [
     "0.71.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/callback_plugins/hm_timing.py": {
    "9232d6ba8a0978214758b85556a4e9ddecda6ca6": [
     "0.71.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/all.yml": {
@@ -149,13 +149,13 @@
    ],
    "a776e1e7a0865fb1e52a37cb27cd3a10ed26eae0": [
     "0.18.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/appliances.yml": {
    "7d81931d0e38a025826bd11f949f60b19392464d": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/bmc.yml": {
@@ -173,19 +173,19 @@
    ],
    "a0aac563d24aadc3dc886d2ed2ab6f6866f8c926": [
     "0.54.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/proxmox_nodes.yml": {
    "5de3fd1b835c980374a5b484448a1cb5a88014ce": [
     "0.13.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/qnap.yml": {
    "4a65a79a7490c015642a588a313ca6743074fc49": [
     "0.30.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/unifi.yml": {
@@ -199,13 +199,13 @@
    ],
    "cfc396a73aa40341ad7400c1b6e6e72c1d0fe303": [
     "0.54.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/group_vars/windows.yml": {
    "61a6f6adb749ca915ea4d783f9e6f320b719d141": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/inventory/managed/hosts.yml": {
@@ -215,7 +215,7 @@
    ],
    "8fda988bd4eda501aac348f58a74e1a6e2483fd6": [
     "0.16.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/bmc-info.yml": {
@@ -241,7 +241,7 @@
    ],
    "3d2ea6904a844742ab17ec78cec18f541cfd8a86": [
     "0.69.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/check-updates.yml": {
@@ -288,6 +288,10 @@
    "e890e8f8f39d2bdf30bf49195008233b3bc9027b": [
     "0.59.0",
     "0.71.1"
+   ],
+   "522154cf4b8569cd2f0aae9a70fe7802a00d6601": [
+    "0.72.0",
+    "0.72.0"
    ]
   },
   "ansible/playbooks/dist-upgrade-debian.yml": {
@@ -305,7 +309,7 @@
    ],
    "b01ac947d3755b491c392239e6a9c8034c797743": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/dist-upgrade-ubuntu.yml": {
@@ -319,7 +323,7 @@
    ],
    "8d646371af4b421e2fd8eb0ec8404e7e5415b717": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/docker-containers.yml": {
@@ -349,13 +353,13 @@
    ],
    "65848b339c0d38f93f083c2676b9d94188cbcc72": [
     "0.69.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/files/lxc-baseline.sh": {
    "425d3aa9d09f1df130ccd6997360e894fe6473f2": [
     "0.68.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/files/lxc-unprivileged-check.sh": {
@@ -365,37 +369,37 @@
    ],
    "67fbbc2c259ba194fe8e52d6856ecd891e993d2d": [
     "0.70.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-drain.yml": {
    "797d83cc4eaeefccd5e54d65e5b81fb958b8abad": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-health.yml": {
    "f0e8fe42e62d8c8fe59d4acfcd60dee9958edfd2": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-uncordon.yml": {
    "1bd045181853dee88fbd81c71599d5cb887b105b": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/hooks/vrrp-health.yml": {
    "fcf19b9e013285c905e032d44572c1ef1bacb5aa": [
     "0.16.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/lxc-baseline.yml": {
    "bdb28d9914c31481a3dc1942f80e7532f2c08e8b": [
     "0.68.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/lxc-unprivileged-check.yml": {
@@ -405,7 +409,7 @@
    ],
    "335728b1092c7738fcd9a28274f6c988c4fc8c0d": [
     "0.70.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/patch-linux.yml": {
@@ -472,6 +476,10 @@
    "d26dccf1242c7f56be823f387ac06cf32bc0d90e": [
     "0.71.0",
     "0.71.1"
+   ],
+   "0843fcf729fddcf5128201525d4a9b4bc19caffb": [
+    "0.72.0",
+    "0.72.0"
    ]
   },
   "ansible/playbooks/patch-proxmox-node.yml": {
@@ -513,7 +521,7 @@
    ],
    "b31dca32d15aacbf426647b3f84cf5524248accf": [
     "0.68.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/patch-windows.yml": {
@@ -523,13 +531,13 @@
    ],
    "dffceb21716c97c5910117fa8232a7ed007e9059": [
     "0.70.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/ping.yml": {
    "e8ccd5fd6b83d58fd4538960c40302ea4c380732": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/qnap-containers.yml": {
@@ -543,19 +551,19 @@
    ],
    "b651214c3a88649e431d6bef889fa11c74040658": [
     "0.69.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/routeros-disable-services.yml": {
    "28fd863efb7927810f1d7e116d304e67c51ad608": [
     "0.30.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/routeros-restrict-management.yml": {
    "b695aa8e745171b9caf177b241ecd2d014115e3e": [
     "0.31.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/routeros-routerboot-upgrade.yml": {
@@ -565,13 +573,13 @@
    ],
    "0740f68844ec6089f6f77ae3744847d9e96267b0": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/routeros-upgrade.yml": {
    "0319060ad3a3be86bbf13f5c5141dd59a04c2dc1": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/security-audit.yml": {
@@ -585,7 +593,7 @@
    ],
    "019cc1a2d2cb24ffeb97ba4f35c00b2ac391773b": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/ssh-keys-only.yml": {
@@ -596,30 +604,52 @@
    "e42b9ffaea576f2d4d4bb6a97398077fa4347e44": [
     "0.70.0",
     "0.71.1"
+   ],
+   "7a9af2cbab9c0474a7c31c8b68be9f57533fc8cd": [
+    "0.72.0",
+    "0.72.0"
+   ]
+  },
+  "ansible/playbooks/sshd-settings.yml": {
+   "858e7ebdf32b5eba3c8c42d4e67a68296fb1cec6": [
+    "0.72.0",
+    "0.72.0"
    ]
   },
   "ansible/playbooks/tasks/debian-sources.sh": {
    "3c881a96357774e70ab69a2771026330b51e3eb5": [
     "0.31.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/tasks/failed-units.yml": {
    "a1aeb2ee1e2e7f80ca5d15859bf8bc76f9906cef": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/tasks/pve-migrate.yml": {
    "748e7739862e6c03b71f8e89944b7255ceb2c1b3": [
     "0.13.0",
-    "0.71.1"
+    "0.72.0"
+   ]
+  },
+  "ansible/playbooks/tasks/python-package.yml": {
+   "c44e28280789ef62f960d32309d0d6a7aef70851": [
+    "0.72.0",
+    "0.72.0"
    ]
   },
   "ansible/playbooks/tasks/restart-check.yml": {
    "681685cfe08cecdeff4301a1716cccfcb1eba7de": [
     "0.16.0",
-    "0.71.1"
+    "0.72.0"
+   ]
+  },
+  "ansible/playbooks/tasks/sshd-dropin.yml": {
+   "20903b6cd21e22a95825d4d1e0601ad9744b5613": [
+    "0.72.0",
+    "0.72.0"
    ]
   },
   "ansible/playbooks/tasks/zabbix.yml": {
@@ -629,7 +659,7 @@
    ],
    "76c0e0f257892f86e15be991ae31c73ad062e293": [
     "0.68.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/unifi-info.yml": {
@@ -643,13 +673,13 @@
    ],
    "42e527e2af75e575347a27a384747724be07607f": [
     "0.29.1",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/vars/patch-lists.yml": {
    "32451e129fcb3ef7ad4765eba9fb5fd6d3f59ca6": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/playbooks/zabbix-agent2.yml": {
@@ -659,7 +689,7 @@
    ],
    "590c06a7893b52543af71e3712f5f5b60e4011a4": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/requirements.yml": {
@@ -673,13 +703,13 @@
    ],
    "dc639cbdd5e678e12dd2a66aa2e63eeb0382deb9": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/README.md": {
    "c12c0d74e9c7ba197e9d7040b6115bbb64688abe": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/defaults/main.yml": {
@@ -689,19 +719,19 @@
    ],
    "8ad859fd032f6da73c6e511a8f5dc4bb063e3756": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/handlers/main.yml": {
    "1f2d1a733168d4f10a9f10ae5599bb50041e8a09": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/meta/main.yml": {
    "e7a4137a8581dbab5ca1ca868a59f9559134313b": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/health.yml": {
@@ -711,7 +741,7 @@
    ],
    "6633fd10be56f07442effc26bb0bccbd3bcdc5b8": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/linux.yml": {
@@ -721,31 +751,31 @@
    ],
    "247bc1cfd64eb863553c0e86be6802ac5faf7ad7": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/main.yml": {
    "c2e4fc998ba6f558f31cb4117a1016600383902e": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/repo-debian.yml": {
    "6ed3025fcfa31a037cc4346cfcb8fbc5e1270602": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/repo-redhat.yml": {
    "8d1de9fb7ad47a1b40c45a1cb2816b8d4dafc641": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/settings.yml": {
    "2cbcf57579521c52d8d84693ffbfec1131ca2392": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/windows.yml": {
@@ -755,7 +785,7 @@
    ],
    "7568c1504b86a1085a2d6c003ec8364d3c1af488": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/templates/homelab-manager.conf.j2": {
@@ -765,13 +795,13 @@
    ],
    "b2838f1a156b0b33bdc098e75f41f7d500a04265": [
     "0.66.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "ansible/roles/zabbix_agent2/vars/main.yml": {
    "adf467bcc849c3efb5afc10d5d6a2a7990a1d9b3": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "discovery/README.md": {
@@ -805,7 +835,7 @@
    ],
    "5c2fa97ce2603f5ea01d52a979ff95a2e3d5de7e": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/README.md": {
@@ -815,7 +845,7 @@
    ],
    "5472694f34c6840886fc5b46c83f5a83a8517593": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/decisions.md": {
@@ -825,7 +855,7 @@
    ],
    "67b5db3ae7dd842643cc872add780d5745217a7d": [
     "0.5.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/proxmox-tokens.md": {
@@ -859,25 +889,25 @@
    ],
    "3db63597c0669f85e3f3afd65aeca3fa686a2969": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/recovery.md": {
    "dcd7fc459faa0d6b0b4cd680b0482e644722b66c": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/templates.md": {
    "3e06e5cf1fc0988268a3c835ccff42e7b93b843d": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "docs/zabbix-api-users.md": {
    "9cd309ec236fbe5c9cf0854917e9b0ae769bf907": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "homelab.yaml": {
@@ -987,7 +1017,7 @@
    ],
    "acfc10ed16698ce7de16d80ff605c1d53012195e": [
     "0.68.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/README.md": {
@@ -1009,49 +1039,49 @@
    ],
    "a2e03279dd6bdcefcf462f9d4981f89c181db054": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/debian-iso.pkr.hcl": {
    "4331a63a164e50e79417d7d5a44cf96f83e7a72b": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/distros/debian13.pkrvars.hcl": {
    "0e6e7720d2c46287554fe07b5d2a6975a1c44f18": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/http/preseed.pkrtpl": {
    "784608fa21650dff6a0e23093f523e2e21d2457a": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/plugins.pkr.hcl": {
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/scripts/finalize.sh": {
    "99e266f6e4151366e52ff5321bbcbf1cdb4f880b": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/scripts/remove-build-user.sh": {
    "0e00072f8224bd22a24dd78e559b8daebbe37d0a": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/debian-iso/variables.pkr.hcl": {
    "feb9b5031f876762c553bf34b3aff23751ec9f80": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/distros/debian13.pkrvars.hcl": {
@@ -1061,7 +1091,7 @@
    ],
    "d5a7518b56bc1d0b03c6e942f9f4e15d54815ae9": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/distros/rocky9.pkrvars.hcl": {
@@ -1071,7 +1101,7 @@
    ],
    "6b1704a4e1997f294c6e5b9063722d2bb8569e3c": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/distros/ubuntu2404.pkrvars.hcl": {
@@ -1081,7 +1111,7 @@
    ],
    "73c27d7eaa0920c71bbffd486700088c0a9f2648": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/linux.pkr.hcl": {
@@ -1099,7 +1129,7 @@
    ],
    "eec3381d7e70b5731beba48d111dd9501e086967": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/plugins.pkr.hcl": {
@@ -1109,7 +1139,7 @@
    ],
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/scripts/cleanup.sh": {
@@ -1119,7 +1149,7 @@
    ],
    "d25053c2931e847f6087171ed86bbef330098c70": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/scripts/provision.sh": {
@@ -1133,13 +1163,13 @@
    ],
    "afc97b92a0baff660d1ce0fe2a45d82ad65009f9": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/scripts/site.d/README.md": {
    "421adef20f7b595daaa1d7f8f1c130fc67c012a1": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/linux/variables.pkr.hcl": {
@@ -1157,55 +1187,55 @@
    ],
    "8a5762afc4b4d11333a7350977a7572ccd97b149": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/distros/rocky10.pkrvars.hcl": {
    "601e8c0c9e6607c1d7104381f2759f3aa729945a": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/distros/rocky9.pkrvars.hcl": {
    "6166ee9d98e51d603b006334d2da0458683c9ba6": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/http/ks.pkrtpl": {
    "1621bd58ed2be9315d3e9f851acda90b444584a4": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/plugins.pkr.hcl": {
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/rocky-iso.pkr.hcl": {
    "3d084258b81e0b0c440fd31365a844f41fe28236": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/scripts/finalize.sh": {
    "e122b5dbc1337b41695b5320399e0de6de92df23": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/scripts/remove-build-user.sh": {
    "4fcef3db6ba50d2dd58aee045d1c98f4fe8fc064": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "packer/rocky-iso/variables.pkr.hcl": {
    "468fd015f6124a1f93bdcca332ba79b1e737440e": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "scripts/git-hooks/pre-commit": {
@@ -1223,7 +1253,7 @@
    ],
    "adbd162a83d3320614fcb5d6b81b73571b57db52": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "skill_issues.md": {
@@ -1237,7 +1267,7 @@
    ],
    "a5f158fdd5895253ee41c0a5a7738f917ae09c42": [
     "0.70.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/backend.tf": {
@@ -1247,13 +1277,13 @@
    ],
    "a3ab874cd4d720bc19b358b3c4fde745509549ed": [
     "0.5.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/backup-jobs.tf": {
    "aebca4941abb14156ecd46f23f0db374a3acc890": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/homelab.auto.tfvars": {
@@ -1275,7 +1305,7 @@
    ],
    "7d7e50b8749a5af5fd5f836c80d20c2aa087d37f": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/main.tf": {
@@ -1309,19 +1339,19 @@
    ],
    "bf2fc1fc940ecb369dc58e4dc6adee8b6345bcd8": [
     "0.64.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/outputs.tf": {
    "5d2b5dbc7b0293a989a80d3c6ca96f9b2dfa0d00": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/providers.tf": {
    "c8ca9666a902ed99144b101ea49eeb5771f84538": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/variables.tf": {
@@ -1355,13 +1385,13 @@
    ],
    "60c310efc2edb0dc26f04481da1711b766a39b50": [
     "0.64.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/environments/homelab/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/cloud-image-base/main.tf": {
@@ -1371,13 +1401,13 @@
    ],
    "26438ac6889c48da02ac3a088288e50aa578e1be": [
     "0.54.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/cloud-image-base/outputs.tf": {
    "b54d2adb3781f2bcac23f824b2e2c1d961f59512": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/cloud-image-base/variables.tf": {
@@ -1391,13 +1421,13 @@
    ],
    "81632ff0ad6bd7c1defd058e32e2a7182752630c": [
     "0.59.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/cloud-image-base/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-lxc/main.tf": {
@@ -1419,7 +1449,7 @@
    ],
    "b69558bef94101baa62947a38de20bef7137c585": [
     "0.63.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-lxc/outputs.tf": {
@@ -1429,7 +1459,7 @@
    ],
    "2bb8fb828733c51ef8b82597779e1edecc4d4ec5": [
     "0.63.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-lxc/variables.tf": {
@@ -1451,13 +1481,13 @@
    ],
    "1844f983a92f5362b78c34cd1326b68dbc30a9c7": [
     "0.63.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-lxc/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-vm/main.tf": {
@@ -1487,7 +1517,7 @@
    ],
    "d4e2b8cbf20fcbaf52bdc095805bfb475b7cc03c": [
     "0.67.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-vm/outputs.tf": {
@@ -1497,7 +1527,7 @@
    ],
    "ec79cf56dfc7b855bc13d573703caf4faa710bdc": [
     "0.63.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-vm/variables.tf": {
@@ -1523,25 +1553,25 @@
    ],
    "de458846d98da1725f91e6c7dc86a82830eb88d4": [
     "0.64.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/modules/proxmox-vm/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "tofu/snippets/example-vendor-data.yaml": {
    "5d183874748d6786ab6943f01c82a65b3cd651e9": [
     "0.61.0",
-    "0.71.1"
+    "0.72.0"
    ]
   },
   "zabbix/README.md": {
    "1058e600ea065d2cb366c784412a95843882e909": [
     "0.65.0",
-    "0.71.1"
+    "0.72.0"
    ]
   }
  }
