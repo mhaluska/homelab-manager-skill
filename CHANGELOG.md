@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+Safer sshd fixes beyond keys-only logins, shorter accept lists, Zabbix MFA that understands single sign-on, and
+fixes for scans and audits across several sites.
+
+### New
+- **Other sshd settings, the safe way.** `sshd-settings.yml` applies the `sshd_settings` map from group_vars or
+  host_vars (e.g. `X11Forwarding: "no"`) as a drop-in read before the distribution's files, so EL9's
+  `50-redhat.conf` no longer wins. Like `ssh-keys-only.yml` it checks `sshd -T` first and rolls back unless a fresh
+  key login works; login and listening settings stay out of it. ([#227](https://github.com/mhaluska/homelab-manager-skill/issues/227))
+- **Accept a family of findings at once.** Accept lists take patterns such as `sudo-nopasswd-*`; the report shows
+  which pattern accepted a finding. A pattern never accepts a high or critical finding. ([#222](https://github.com/mhaluska/homelab-manager-skill/issues/222))
+- **Zabbix user groups in `config.yaml`.** `objects.usergroup` sets an existing group's frontend access and MFA
+  (Zabbix 7.0+), planned and applied like everything else; turning off frontend access for a group with a Super
+  admin needs `confirm: true`. ([#224](https://github.com/mhaluska/homelab-manager-skill/issues/224))
+
+### Improved
+- **Zabbix MFA checks that know about single sign-on.** With SAML on, the audit no longer asks for MFA you get from
+  your identity provider; it flags groups whose password logins skip SSO without MFA, and names the IdPs whose MFA
+  you check by hand. ([#225](https://github.com/mhaluska/homelab-manager-skill/issues/225))
+- **Patching refreshes the security audit.** After a patch run the audit is brought up to date, and `OVERVIEW.md`
+  says when a host's audit is older than its update check. ([#221](https://github.com/mhaluska/homelab-manager-skill/issues/221))
+- **Autoremove keeps Ansible's Python.** `check-updates.yml` and `patch-linux.yml` find the package of the Python
+  Ansible uses on each host and never let autoremove remove it (e.g. `python3.12` on EL8). ([#229](https://github.com/mhaluska/homelab-manager-skill/issues/229))
+
+### Fixed
+- **Scans pick the right site.** Without `--site`, `nmap_scan.py` works out the site from the targets' addresses
+  and stops with a clear message when they are shared, outside every site or spread over several. ([#226](https://github.com/mhaluska/homelab-manager-skill/issues/226))
+- **Parallel scans no longer clash.** Each scan writes its own raw nmap file, and unreadable nmap output stops the
+  merge instead of crashing it. ([#228](https://github.com/mhaluska/homelab-manager-skill/issues/228))
+- **No false "stale accept" hints.** A host accept that a Proxmox finding for that guest uses is no longer listed
+  as unused. ([#223](https://github.com/mhaluska/homelab-manager-skill/issues/223))
+
+### Upgrading
+- `init_repo.py --sync-managed` adds `sshd-settings.yml`, `tasks/sshd-dropin.yml` and `tasks/python-package.yml`
+  and replaces unedited `check-updates.yml`, `patch-linux.yml` and `ssh-keys-only.yml`; edited ones get a note.
+- On EL8, `dnf mark install python3.12` keeps the interpreter even when you run `dnf autoremove` by hand.
+
 ## 0.71.1 — 2026-12-01
 
 Keeps Python's cache of the new Ansible timing plugin out of your repo.
