@@ -94,6 +94,15 @@ connection (`ControlPath=none`: Ansible's open one hides a broken sshd) and roll
 that a keyless client is offered no password method. Never `systemd-run -p RuntimeDirectory=sshd` for `sshd -t`:
 it deletes `/run/sshd` under the running sshd and new logins fail. Then re-collect (step 5).
 
+**Other sshd settings** (`ssh-x11-forwarding`, `ssh-empty-passwords`, …; with the user's yes): put them in
+`sshd_settings` in group_vars or host_vars (`sshd_settings: {X11Forwarding: "no"}`: the drop-in holds exactly that map,
+so keep it there rather than only in `-e`), then `ansible-playbook playbooks/sshd-settings.yml -e target=<host|group>
+--check --diff` and without `--check`. Same safe path as keys only (tasks/sshd-dropin.yml): the drop-in
+`01-homelab-settings.conf`, read before the distribution's files — on EL9/EL10 `50-redhat.conf` sets `X11Forwarding
+yes`, so editing sshd_config (or a tool such as Rudder that edits only it) changes nothing there. Values as `sshd -T`
+prints them (times in seconds): a mismatch rolls back. It refuses the keywords that decide who logs in or where sshd
+listens (passwords, keys, PAM, root login, Allow/Deny, Port, Match, …): password logins go through ssh-keys-only.yml.
+
 Every finding has a stable key (shown after it). Only on the user's decision, mark findings as accepted: a host or
 group var `security_audit_accept: [keys]` for a Linux host, a Proxmox node or a container (by its inventory name);
 a decision for a whole group goes in a var of its own, `security_audit_accept_<group>: [keys]` in that group's

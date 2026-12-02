@@ -441,11 +441,15 @@ def host_findings(facts: dict, today: dt.date | None = None) -> list[tuple[str, 
         root_pw = pw and "root" in with_pw
         out.append(("ssh-root-login", "medium" if root_pw else "low",
                     "`PermitRootLogin yes`" + (" and root has a password SSH accepts" if root_pw else "")
-                    + ": set `prohibit-password` (keys only) or `no`"))
+                    + ": set `prohibit-password` (keys only) or `no` — `ssh-keys-only.yml` with host var "
+                      "`ssh_permit_root_login: prohibit-password`"))
     if sshd.get("permitemptypasswords") == "yes":
-        out.append(("ssh-empty-passwords", "high", "`PermitEmptyPasswords yes`: set it to `no`"))
+        out.append(("ssh-empty-passwords", "high", "`PermitEmptyPasswords yes`: set it to `no` — `sshd-settings.yml` "
+                                                   "with `sshd_settings: {PermitEmptyPasswords: \"no\"}`"))
     if sshd.get("x11forwarding") == "yes":
-        out.append(("ssh-x11-forwarding", "info", "`X11Forwarding yes`: `no` unless someone uses it"))
+        out.append(("ssh-x11-forwarding", "info", "`X11Forwarding yes`: `no` unless someone uses it — `sshd-settings.yml` "
+                    "with `sshd_settings: {X11Forwarding: \"no\"}` (on EL9/EL10 the distribution's "
+                    "`sshd_config.d/50-redhat.conf` sets `yes` and wins over sshd_config: the first value counts)"))
     for name in acc.get("empty", []):
         out.append((f"empty-password-{key_part(name)}", "high", f"account `{name}` has an empty password: lock it "
                                                                 f"(`passwd -l {name}`) or set one"))

@@ -921,6 +921,38 @@ class TemplateTests(unittest.TestCase):
         sys.path.insert(0, str(SCRIPTS))
         import init_repo
         self.assertIn("ansible/playbooks/security-audit.yml", init_repo.COMPONENTS["ansible"][2])
+        self.assertIn("ansible/playbooks/sshd-settings.yml", init_repo.COMPONENTS["ansible"][2])   # GitHub issue #227
+
+    def test_sshd_playbooks_share_the_safe_path(self):  # GitHub issue #227
+        pbs = TEMPLATE / "ansible/playbooks"
+        task = (pbs / "tasks/sshd-dropin.yml").read_text()
+        for step in ("/usr/sbin/sshd -t", "/usr/sbin/sshd -T", "TriggeredBy", "ControlPath=none",
+                     "Put the previous configuration back", "validate: /usr/sbin/sshd -t -f %s", "path: /run/sshd"):
+            self.assertIn(step, task)
+        self.assertNotIn("systemd-run", "\n".join(l for l in task.splitlines() if not l.lstrip().startswith("#")))
+        keys = (pbs / "ssh-keys-only.yml").read_text()
+        settings = (pbs / "sshd-settings.yml").read_text()
+        for pb in (keys, settings):
+            self.assertIn("ansible.builtin.include_tasks: tasks/sshd-dropin.yml", pb)
+            self.assertNotIn("ansible.builtin.blockinfile", pb)                       # only through the task file
+        # hosts changed before keep their drop-in and block: same first line and marker (no change on a re-run)
+        self.assertIn('"# homelab-infrastructure (ssh-keys-only.yml): keys only, no passwords. Read first, so it wins."',
+                      keys)
+        self.assertIn('sshd_dropin_marker: "ssh-keys-only.yml: keys only"', keys)
+        self.assertIn('"# {mark} homelab-infrastructure {{ sshd_dropin_marker }} (sshd uses the first value it reads)"',
+                      task)
+        self.assertIn("Stop when an account would lose SSH access", keys)
+        self.assertLess(keys.index("path: /run/sshd"), keys.index("Accounts with a password"))   # sshd -T needs it
+        refused = settings[settings.index("sshd_settings_refused:"):settings.index("sshd_settings_only:")]
+        for kw in ("passwordauthentication", "permitrootlogin", "authenticationmethods", "allowusers", "port",
+                   "listenaddress", "match", "usepam", "pubkeyauthentication"):
+            self.assertRegex(refused, rf"\b{kw}\b")
+        self.assertIn("/etc/ssh/sshd_config.d/01-homelab-settings.conf", settings)       # before 50-redhat.conf
+        self.assertIn("v is boolean", settings)                                          # YAML `no` is false
+        text = sa.host_findings(sa.parse_host({"output": WEAK}))
+        x11 = next(t for k, _, t in text if k == "ssh-x11-forwarding")
+        self.assertIn("sshd-settings.yml", x11)
+        self.assertIn("50-redhat.conf", x11)
 
 
 if __name__ == "__main__":

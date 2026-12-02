@@ -1,0 +1,99 @@
+# sshd settings other than the login methods, applied safely: the fix for the security audit's `ssh-x11-forwarding`,
+# `ssh-empty-passwords` and similar findings (GitHub issue #227).
+#   ansible-playbook playbooks/sshd-settings.yml -e target=<host|group>[,…] --check --diff   # what would change
+#   ansible-playbook playbooks/sshd-settings.yml -e target=<host|group>[,…]                  # the user's yes
+# The settings are the var sshd_settings, a map of sshd keyword to value, e.g. in group_vars/linux.yml:
+#   sshd_settings:
+#     X11Forwarding: "no"
+#     AllowAgentForwarding: "no"
+# Keep it in group_vars or host_vars, not only in -e: the drop-in holds exactly this map, so a later run with another
+# map drops the settings it doesn't name. Values as `sshd -T` prints them (times in seconds: LoginGraceTime 60).
+#
+# It writes /etc/ssh/sshd_config.d/01-homelab-settings.conf, read before the distribution's files (EL9/EL10's
+# 50-redhat.conf sets `X11Forwarding yes`, and sshd takes the first value it reads, so a change in sshd_config alone
+# does nothing there), or, without sshd_config.d (EL8), the same lines at the top of sshd_config. tasks/sshd-dropin.yml
+# (shared with ssh-keys-only.yml) checks `sshd -t` and the values `sshd -T` shows before sshd is touched, restarts it
+# socket-aware, and rolls back unless a fresh SSH login from this Mac with a key works.
+#
+# Refused here: the keywords that decide who logs in and how, or where sshd listens (passwords, keys, PAM, root
+# login, Allow/Deny users and groups, AuthenticationMethods, Port, ListenAddress, Match, Include, …). Password logins
+# go through ssh-keys-only.yml (it stops for accounts without a key; root login: its ssh_permit_root_login).
+- name: sshd settings
+  hosts: "{{ (target | replace(',', ':')) if target is defined else '__no_target__' }}:!windows:!appliances:!qnap"
+  become: true
+  gather_facts: false
+  vars:
+    sshd_settings_refused: [passwordauthentication, kbdinteractiveauthentication, challengeresponseauthentication,
+                            pubkeyauthentication, authenticationmethods, permitrootlogin, usepam,
+                            authorizedkeysfile, authorizedkeyscommand, authorizedkeyscommanduser,
+                            authorizedprincipalsfile, authorizedprincipalscommand, authorizedprincipalscommanduser,
+                            trustedusercakeys, revokedkeys, gssapiauthentication, hostbasedauthentication,
+                            kerberosauthentication, allowusers, allowgroups, denyusers, denygroups, port,
+                            listenaddress, addressfamily, match, include, chrootdirectory, forcecommand, hostkey,
+                            pidfile, subsystem]
+    sshd_settings_only: {permitemptypasswords: ["no"]}   # allowed with these values only
+    # the map with yes/no for YAML booleans (`X11Forwarding: no` in a vars file is false, not "no")
+    sshd_settings_clean: >-
+      {%- set out = {} -%}
+      {%- for k, v in (sshd_settings | default({})).items() -%}
+        {%- set _ = out.update({k | string: ('yes' if v else 'no') if v is boolean else v | string}) -%}
+      {%- endfor -%}
+      {{ out }}
+    sshd_settings_problems: >-
+      {%- set out = [] -%}
+      {%- for k, v in sshd_settings_clean.items() -%}
+        {%- if k is not match('^[A-Za-z0-9]+$') -%}{%- set _ = out.append(k ~ ': not an sshd keyword') -%}
+        {%- elif k | lower in sshd_settings_refused -%}
+          {%- set _ = out.append(k ~ ': decides who logs in or where sshd listens (ssh-keys-only.yml, or by hand)') -%}
+        {%- elif k | lower in sshd_settings_only and v | lower not in sshd_settings_only[k | lower] -%}
+          {%- set _ = out.append(k ~ ': only ' ~ sshd_settings_only[k | lower] | join(' or ')) -%}
+        {%- elif v | length == 0 or v is search('[\\r\\n#]') -%}
+          {%- set _ = out.append(k ~ ': a value on one line, without #') -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+  tasks:
+    - name: A target
+      ansible.builtin.assert:
+        that: target is defined
+        fail_msg: Pass -e target=<host|group>[,…] (the hosts to change).
+        quiet: true
+      run_once: true
+
+    - name: Settings sshd-settings.yml may write
+      ansible.builtin.assert:
+        that:
+          - sshd_settings is defined and sshd_settings is mapping and sshd_settings | length > 0
+          - sshd_settings_problems | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ 'set sshd_settings (a map of sshd keyword to value) in group_vars or host_vars'
+          if sshd_settings is not defined or sshd_settings is not mapping or sshd_settings | length == 0
+          else 'refused: ' ~ sshd_settings_problems | join('; ') }}. Nothing was changed.
+        quiet: true
+
+    - name: Write and apply the settings, verified, rolled back on failure
+      ansible.builtin.include_tasks: tasks/sshd-dropin.yml
+      vars:
+        sshd_dropin_path: /etc/ssh/sshd_config.d/01-homelab-settings.conf
+        sshd_dropin_lines: |
+          {% for k, v in sshd_settings_clean | dictsort %}
+          {{ k }} {{ v }}
+          {% endfor %}
+        sshd_dropin_comment: "# homelab-infrastructure (sshd-settings.yml): sshd_settings. Read before the distribution's files."
+        sshd_dropin_marker: "sshd-settings.yml: sshd_settings"
+        sshd_dropin_expect: "{{ dict(sshd_settings_clean | dict2items | map(attribute='key') | map('lower')
+                                     | zip(sshd_settings_clean.values() | map('lower'))) }}"
+
+    - name: What sshd uses now
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_settings_now
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Settings in effect
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}{{ ' (now, before the change)' if ansible_check_mode else '' }}: {{
+             sshd_settings_now.stdout_lines | select('match', '(?i)^(' ~ (sshd_settings_clean.keys() | map('lower')
+             | join('|')) ~ ') ') | list | join(', ') }}

@@ -1,0 +1,180 @@
+# sshd settings that win over every other file, applied safely: shared by ssh-keys-only.yml and sshd-settings.yml
+# (GitHub issues #203, #211, #227). In:
+#   sshd_dropin_path     the drop-in, e.g. /etc/ssh/sshd_config.d/00-keys-only.conf (read before every other file)
+#   sshd_dropin_lines    the sshd lines ("Keyword value", one per line)
+#   sshd_dropin_comment  the drop-in's first line (a comment)
+#   sshd_dropin_marker   what the block at the top of sshd_config is called (no sshd_config.d: EL8, OpenSSH 8.0)
+#   sshd_dropin_expect   {keyword: value} (lower case) `sshd -T` must show: a keyword it prints must have that value,
+#                        and it must print at least one of them
+# Out: sshd_dropin_include (rc 0: sshd_config.d is included), sshd_dropin_written (true when it changed).
+#
+# sshd takes the first value it reads for each keyword, so:
+# - with `Include /etc/ssh/sshd_config.d/*.conf` (OpenSSH 8.2+, at the top of Debian's, Ubuntu's and EL9's
+#   sshd_config) it writes the drop-in, read before any other file: it wins over generated ones such as FreeIPA's
+#   04-ipa.conf, EL9's 50-redhat.conf (`X11Forwarding yes`) and cloud-init's 50-cloud-init.conf without editing them;
+# - without it it puts the same lines at the very top of sshd_config.
+# Safety:
+# - /run/sshd is created when missing (socket-activated ssh.service on Debian 13 / Ubuntu 24.04: `sshd -t` needs
+#   it). Never through `systemd-run -p RuntimeDirectory=sshd`: its cleanup deletes /run/sshd under a running sshd,
+#   and every new login then fails in chroot.
+# - the effective values (`sshd -T`) are checked before sshd is touched; then sshd is restarted where ssh.socket
+#   triggers it (a reload makes it re-execute and fail to bind port 22 the socket holds) and reloaded elsewhere.
+# - a fresh SSH connection from this Mac (`-o ControlPath=none`: Ansible's open connection would hide a broken
+#   sshd) must log in with a key, else the change is rolled back over the connection still open.
+- name: Does sshd_config include sshd_config.d?
+  ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+  register: sshd_dropin_include
+  changed_when: false
+  failed_when: sshd_dropin_include.rc > 1
+  check_mode: false
+
+- name: Is sshd_config managed by another tool?
+  ansible.builtin.command: grep -m1 -iE 'managed by|puppet|salt|chef|rudder|cfengine' /etc/ssh/sshd_config
+  register: sshd_dropin_managed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Another tool may undo this
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: /etc/ssh/sshd_config says "{{ sshd_dropin_managed.stdout | trim | truncate(80) }}":
+      {{ 'the drop-in is a separate file, but' if sshd_dropin_include.rc == 0 else 'its next run may remove the lines at
+      the top, and' }} the same change belongs in that tool too, or it may undo it.
+  when: sshd_dropin_managed.rc == 0
+
+- name: Debian-family sshd (privilege separation in /run/sshd)
+  ansible.builtin.stat:
+    path: /etc/debian_version
+  register: sshd_dropin_debian
+
+- name: Privilege separation directory for the config test
+  when: sshd_dropin_debian.stat.exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Drop-in read before every other file
+  when: sshd_dropin_include.rc == 0
+  ansible.builtin.copy:
+    dest: "{{ sshd_dropin_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    content: |
+      {{ sshd_dropin_comment }}
+      {{ sshd_dropin_lines }}
+  register: sshd_dropin_file_write
+
+- name: The same lines at the top of sshd_config (no sshd_config.d)
+  when: sshd_dropin_include.rc != 0
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    insertbefore: BOF
+    marker: "# {mark} homelab-infrastructure {{ sshd_dropin_marker }} (sshd uses the first value it reads)"
+    block: "{{ sshd_dropin_lines | trim }}"
+    backup: true
+    validate: /usr/sbin/sshd -t -f %s
+  register: sshd_dropin_top_write
+
+- name: Which write ran
+  ansible.builtin.set_fact:
+    # a skipped task registers too, so each branch has its own name (#211)
+    sshd_dropin_result: "{{ sshd_dropin_file_write if sshd_dropin_include.rc == 0 else sshd_dropin_top_write }}"
+    sshd_dropin_written: "{{ (sshd_dropin_file_write if sshd_dropin_include.rc == 0 else sshd_dropin_top_write) is changed }}"
+
+- name: Apply and verify
+  when: sshd_dropin_written | bool and not ansible_check_mode
+  vars:
+    # how this Mac reaches the host, as Ansible does (ansible_host, ansible_user, ansible_port, common SSH args)
+    sshd_dropin_ssh: >-
+      {{ ['ssh', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+         + (ansible_ssh_common_args | default('') | split if ansible_ssh_common_args | default('') | length else [])
+         + (['-p', ansible_port | string] if ansible_port is defined else [])
+         + (['-l', ansible_user] if ansible_user is defined else []) }}
+    # `keyword=value` of every expected keyword sshd -T prints with another value, and whether it printed any
+    sshd_dropin_check: >-
+      {%- set eff = {} -%}
+      {%- for line in sshd_dropin_effective.stdout_lines | default([]) if line.split() | length > 1 -%}
+        {%- set _ = eff.update({line.split()[0] | lower: line.split(None, 1)[1] | trim | lower}) -%}
+      {%- endfor -%}
+      {%- set wrong = [] -%}
+      {%- for k, v in sshd_dropin_expect.items() if k | lower in eff and eff[k | lower] != v | string | lower -%}
+        {%- set _ = wrong.append(k ~ '=' ~ eff[k | lower]) -%}
+      {%- endfor -%}
+      {{ {'wrong': wrong, 'seen': sshd_dropin_expect.keys() | map('lower') | select('in', eff) | list | length} }}
+  block:
+    - name: Test the full sshd configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: The values sshd will use
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_dropin_effective
+      changed_when: false
+      failed_when: >-
+        sshd_dropin_effective.rc != 0 or sshd_dropin_check.wrong | length > 0 or sshd_dropin_check.seen == 0
+
+    - name: Restart (socket-triggered) or reload sshd
+      ansible.builtin.shell: |
+        if ! command -v systemctl >/dev/null 2>&1; then
+          service sshd reload 2>/dev/null || service ssh reload
+          exit
+        fi
+        for unit in ssh sshd; do
+          systemctl is-active --quiet "$unit.service" || continue
+          if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
+            systemctl try-restart "$unit.service"
+          else
+            systemctl reload "$unit.service"
+          fi
+        done
+      changed_when: true
+
+    - name: A fresh connection logs in with a key
+      ansible.builtin.command:
+        argv: "{{ sshd_dropin_ssh + [ansible_host | default(inventory_hostname), 'true'] }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+  rescue:
+    - name: Put the previous configuration back
+      ansible.builtin.copy:
+        src: "{{ sshd_dropin_result.backup_file }}"
+        dest: "{{ sshd_dropin_path if sshd_dropin_include.rc == 0 else '/etc/ssh/sshd_config' }}"
+        remote_src: true
+        mode: preserve
+      when: sshd_dropin_result.backup_file is defined
+
+    - name: Remove the new drop-in
+      ansible.builtin.file:
+        path: "{{ sshd_dropin_path }}"
+        state: absent
+      when: sshd_dropin_result.backup_file is not defined and sshd_dropin_include.rc == 0
+
+    - name: Restart (socket-triggered) or reload sshd with the previous configuration
+      ansible.builtin.shell: |
+        command -v systemctl >/dev/null 2>&1 || { service sshd reload 2>/dev/null || service ssh reload; exit; }
+        for unit in ssh sshd; do
+          systemctl is-active --quiet "$unit.service" || continue
+          if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
+            systemctl try-restart "$unit.service"
+          else
+            systemctl reload "$unit.service"
+          fi
+        done
+      changed_when: true
+
+    - name: Rolled back
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: {{ ansible_failed_task.name }} failed, so the previous SSH configuration is back
+          ({{ (ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg | default('?'))
+              | trim | truncate(300) }}){{ ('; sshd -T shows ' ~ sshd_dropin_check.wrong | join(', ')
+              ~ ' (write values as sshd -T prints them)') if sshd_dropin_check.wrong | default([]) | length > 0
+              else '' }}. Check sshd on the host before trying again.

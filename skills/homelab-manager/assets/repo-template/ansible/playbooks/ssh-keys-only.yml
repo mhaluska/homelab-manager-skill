@@ -5,12 +5,10 @@
 # Optional host var ssh_permit_root_login (e.g. prohibit-password): written only when set, because these lines win
 # over every later setting and must not loosen a stricter PermitRootLogin elsewhere.
 #
-# sshd takes the first value it reads for each keyword, so:
-# - with `Include /etc/ssh/sshd_config.d/*.conf` (OpenSSH 8.2+, at the top of Debian's, Ubuntu's and EL9's
-#   sshd_config) it writes the drop-in 00-keys-only.conf, read before any other file: it wins over generated ones
-#   such as FreeIPA's 04-ipa.conf (`ChallengeResponseAuthentication yes`) and cloud-init's 50-cloud-init.conf
-#   without editing them;
-# - without it (EL8: OpenSSH 8.0 has no sshd_config.d) it puts the same lines at the very top of sshd_config.
+# sshd takes the first value it reads for each keyword, so it writes the drop-in 00-keys-only.conf, read before any
+# other file (it wins over FreeIPA's 04-ipa.conf `ChallengeResponseAuthentication yes` and cloud-init's
+# 50-cloud-init.conf), or, without sshd_config.d (EL8: OpenSSH 8.0), the same lines at the very top of sshd_config:
+# tasks/sshd-dropin.yml, shared with sshd-settings.yml (other sshd settings: GitHub issue #227).
 # ChallengeResponseAuthentication is set too: before OpenSSH 8.7 it turns keyboard-interactive (PAM) back on even
 # with KbdInteractiveAuthentication no. A Match block can still allow passwords for the users it matches.
 #
@@ -18,14 +16,9 @@
 # - it stops before changing anything when an account with a password and a login shell has no SSH key (it could
 #   not log in over SSH any more; the console still works): add the keys, or -e ssh_keys_only_confirm=true (the
 #   user's yes). Keys from an AuthorizedKeysCommand (FreeIPA's sss_ssh_authorizedkeys) are not seen.
-# - /run/sshd is created when missing (socket-activated ssh.service on Debian 13 / Ubuntu 24.04: `sshd -t` needs
-#   it). Never through `systemd-run -p RuntimeDirectory=sshd`: its cleanup deletes /run/sshd under a running sshd,
-#   and every new login then fails in chroot.
-# - the effective values (`sshd -T`) are checked before sshd is touched; then sshd is restarted where ssh.socket
-#   triggers it (a reload makes it re-execute and fail to bind port 22 the socket holds) and reloaded elsewhere.
-# - a fresh SSH connection from this Mac (`-o ControlPath=none`: Ansible's open connection would hide a broken
-#   sshd) must log in with a key, else the change is rolled back over the connection still open; a client without
-#   a key must then be offered no password or keyboard-interactive method.
+# - the change itself (tasks/sshd-dropin.yml): `sshd -t` and the effective values (`sshd -T`) before sshd is
+#   touched, a socket-aware restart, a fresh SSH login from this Mac with a key, else a rollback over the connection
+#   still open; then a client without a key must be offered no password or keyboard-interactive method.
 - name: SSH keys only
   hosts: "{{ (target | replace(',', ':')) if target is defined else '__no_target__' }}:!windows:!appliances:!qnap"
   become: true
@@ -40,8 +33,6 @@
       {% if ssh_permit_root_login is defined %}
       PermitRootLogin {{ ssh_permit_root_login }}
       {% endif %}
-    # the write of the branch that ran: a skipped task registers too, so each branch has its own name (#211)
-    ssh_keys_only_write: "{{ ssh_keys_only_dropin_write if ssh_keys_only_include.rc == 0 else ssh_keys_only_top_write }}"
     # how this Mac reaches the host, as Ansible does (ansible_host, ansible_user, ansible_port, common SSH args)
     ssh_keys_only_ssh: >-
       {{ ['ssh', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
@@ -56,34 +47,12 @@
         quiet: true
       run_once: true
 
-    - name: Does sshd_config include sshd_config.d?
-      ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
-      register: ssh_keys_only_include
-      changed_when: false
-      failed_when: ssh_keys_only_include.rc > 1
-      check_mode: false
-
-    - name: Is sshd_config managed by another tool?
-      ansible.builtin.command: grep -m1 -iE 'managed by|puppet|salt|chef|rudder|cfengine' /etc/ssh/sshd_config
-      register: ssh_keys_only_managed
-      changed_when: false
-      failed_when: false
-      check_mode: false
-
-    - name: Another tool may undo this
-      ansible.builtin.debug:
-        msg: >-
-          {{ inventory_hostname }}: /etc/ssh/sshd_config says "{{ ssh_keys_only_managed.stdout | trim | truncate(80) }}":
-          {{ 'the drop-in is a separate file, but' if ssh_keys_only_include.rc == 0 else 'its next run may remove the lines at
-          the top, and' }} the same change belongs in that tool too, or it may undo it.
-      when: ssh_keys_only_managed.rc == 0
-
     - name: Debian-family sshd (privilege separation in /run/sshd)
       ansible.builtin.stat:
         path: /etc/debian_version
       register: ssh_keys_only_debian
 
-    - name: Privilege separation directory for the config test
+    - name: Privilege separation directory, so `sshd -T` below reads the real AuthorizedKeysFile
       when: ssh_keys_only_debian.stat.exists
       ansible.builtin.file:
         path: /run/sshd
@@ -121,102 +90,17 @@
           was changed. Add their keys first, or with the user's yes run again with -e ssh_keys_only_confirm=true.
         quiet: true
 
-    - name: Drop-in read before every other file
-      when: ssh_keys_only_include.rc == 0
-      ansible.builtin.copy:
-        dest: "{{ ssh_keys_only_dropin }}"
-        owner: root
-        group: root
-        mode: "0644"
-        backup: true
-        content: |
-          # homelab-infrastructure (ssh-keys-only.yml): keys only, no passwords. Read first, so it wins.
-          {{ ssh_keys_only_lines }}
-      register: ssh_keys_only_dropin_write
-
-    - name: The same lines at the top of sshd_config (no sshd_config.d)
-      when: ssh_keys_only_include.rc != 0
-      ansible.builtin.blockinfile:
-        path: /etc/ssh/sshd_config
-        insertbefore: BOF
-        marker: "# {mark} homelab-infrastructure ssh-keys-only.yml: keys only (sshd uses the first value it reads)"
-        block: "{{ ssh_keys_only_lines | trim }}"
-        backup: true
-        validate: /usr/sbin/sshd -t -f %s
-      register: ssh_keys_only_top_write
-
-    - name: Apply and verify
-      when: ssh_keys_only_write is changed and not ansible_check_mode
-      block:
-        - name: Test the full sshd configuration
-          ansible.builtin.command: /usr/sbin/sshd -t
-          changed_when: false
-
-        - name: The values sshd will use
-          ansible.builtin.shell: /usr/sbin/sshd -T 2>/dev/null | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication) '
-          register: ssh_keys_only_effective
-          changed_when: false
-          failed_when: >-
-            ssh_keys_only_effective.rc != 0
-            or ssh_keys_only_effective.stdout_lines | select('search', ' yes$') | list | length > 0
-
-        - name: Restart (socket-triggered) or reload sshd
-          ansible.builtin.shell: |
-            if ! command -v systemctl >/dev/null 2>&1; then
-              service sshd reload 2>/dev/null || service ssh reload
-              exit
-            fi
-            for unit in ssh sshd; do
-              systemctl is-active --quiet "$unit.service" || continue
-              if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
-                systemctl try-restart "$unit.service"
-              else
-                systemctl reload "$unit.service"
-              fi
-            done
-          changed_when: true
-
-        - name: A fresh connection logs in with a key
-          ansible.builtin.command:
-            argv: "{{ ssh_keys_only_ssh + [ansible_host | default(inventory_hostname), 'true'] }}"
-          delegate_to: localhost
-          become: false
-          changed_when: false
-
-      rescue:
-        - name: Put the previous configuration back
-          ansible.builtin.copy:
-            src: "{{ ssh_keys_only_write.backup_file }}"
-            dest: "{{ ssh_keys_only_dropin if ssh_keys_only_include.rc == 0 else '/etc/ssh/sshd_config' }}"
-            remote_src: true
-            mode: preserve
-          when: ssh_keys_only_write.backup_file is defined
-
-        - name: Remove the new drop-in
-          ansible.builtin.file:
-            path: "{{ ssh_keys_only_dropin }}"
-            state: absent
-          when: ssh_keys_only_write.backup_file is not defined and ssh_keys_only_include.rc == 0
-
-        - name: Restart (socket-triggered) or reload sshd with the previous configuration
-          ansible.builtin.shell: |
-            command -v systemctl >/dev/null 2>&1 || { service sshd reload 2>/dev/null || service ssh reload; exit; }
-            for unit in ssh sshd; do
-              systemctl is-active --quiet "$unit.service" || continue
-              if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
-                systemctl try-restart "$unit.service"
-              else
-                systemctl reload "$unit.service"
-              fi
-            done
-          changed_when: true
-
-        - name: Rolled back
-          ansible.builtin.fail:
-            msg: >-
-              {{ inventory_hostname }}: {{ ansible_failed_task.name }} failed, so the previous SSH configuration is back
-              ({{ (ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg | default('?'))
-                  | trim | truncate(300) }}). Check sshd on the host before trying again.
+    - name: Write and apply the lines, verified, rolled back on failure
+      ansible.builtin.include_tasks: tasks/sshd-dropin.yml
+      vars:
+        sshd_dropin_path: "{{ ssh_keys_only_dropin }}"
+        sshd_dropin_lines: "{{ ssh_keys_only_lines }}"
+        sshd_dropin_comment: "# homelab-infrastructure (ssh-keys-only.yml): keys only, no passwords. Read first, so it wins."
+        sshd_dropin_marker: "ssh-keys-only.yml: keys only"
+        sshd_dropin_expect:
+          passwordauthentication: "no"
+          kbdinteractiveauthentication: "no"
+          challengeresponseauthentication: "no"
 
     - name: A client without a key is offered no password method
       ansible.builtin.command:
