@@ -5,7 +5,8 @@
 # (and `last_ok_at`, when its last good result was), so a gap is visible instead of silently missing.
 # Safe to run any time. A subset: -e target=<group|host> (or -l <host>: the result is still written).
 # autoremove_packages lists what patch-linux.yml's autoremove would remove; autoremove_protected the ones
-# matching autoremove_protect (patch-linux.yml skips autoremove on such a host: review them first).
+# matching autoremove_protect or providing Ansible's Python (tasks/python-package.yml, GitHub issue #229;
+# patch-linux.yml skips autoremove on such a host: review them first).
 # Windows hosts (-e windows_target=…): a search only. QNAP NAS (-e qnap_target=…): firmware and app versions.
 # With -e target=X every play keeps to X (GitHub issue #92): the Linux play skips windows/appliances/qnap hosts in X,
 # the Windows and QNAP plays run only on X's windows/qnap hosts unless windows_target/qnap_target are given.
@@ -89,6 +90,9 @@
           failed_when: false
           when: ansible_facts.os_family == "RedHat"
 
+        - name: Package of Ansible's Python, never autoremoved (GitHub issue #229)
+          ansible.builtin.include_tasks: tasks/python-package.yml
+
         - name: Free space on /, /var and /boot (MB)
           ansible.builtin.shell: |
             for d in / /var /boot; do [ -d "$d" ] && df -Pm "$d" | tail -n +2; done; true
@@ -144,7 +148,7 @@
             hm_protected: >-
               {%- set out = [] -%}
               {%- for pkg in hm_removable -%}
-                {%- for pat in autoremove_protect | default(hm_autoremove_protect, true)
+                {%- for pat in hm_protect_patterns
                     if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
                   {%- set _ = out.append(pkg) -%}
                 {%- endfor -%}

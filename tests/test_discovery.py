@@ -625,6 +625,20 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertNotIn("stdout[0] | trim", pb)                             # value lines only (GitHub #160)
         self.assertIn("ansible/playbooks/routeros-upgrade.yml", (SCRIPTS / "init_repo.py").read_text())
 
+    def test_autoremove_keeps_ansibles_python(self):  # GitHub issue #229
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        task = (pbs / "tasks/python-package.yml").read_text()
+        self.assertIn('- "{{ ansible_facts.python.executable }}"', task)        # an argument, not script text
+        self.assertNotIn("{{", task[task.index("- |"):task.index("      - sh\n      - \"{{")])
+        for name in ("check-updates.yml", "patch-linux.yml"):
+            pb = (pbs / name).read_text()
+            self.assertIn("ansible.builtin.include_tasks: tasks/python-package.yml", pb, name)
+            self.assertIn("{%- for pat in hm_protect_patterns", pb, name)
+            self.assertNotIn("for pat in autoremove_protect", pb, name)
+            self.assertLess(pb.index("tasks/python-package.yml"), pb.index("for pat in hm_protect_patterns"), name)
+        for name in ("dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml"):             # a release upgrade replaces it
+            self.assertNotIn("python-package.yml", (pbs / name).read_text())
+
     def test_check_updates_target_scopes_every_play(self):  # GitHub issue #92
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/check-updates.yml").read_text()
         hosts = dict(re.findall(r'^- name: (.+)\n  hosts: "(.+)"$', pb, re.M))

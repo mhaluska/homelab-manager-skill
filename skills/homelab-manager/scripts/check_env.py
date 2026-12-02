@@ -660,7 +660,7 @@ def check_ansible_targets(cfg):
         out.append({"check": "ansible:python", "ok": False,
                     "detail": f"{len(hosts)} EL8 host(s) without ansible_python_interpreter ({', '.join(hosts[:5])}"
                               f"{', …' if len(hosts) > 5 else ''}): ansible-core 2.17+ can't use EL8's Python 3.6. "
-                              "Install python3.12 there and set ansible_python_interpreter: /usr/bin/python3.12 in the "
+                              "Install python3.12 there (and `dnf mark install python3.12`) and set ansible_python_interpreter: /usr/bin/python3.12 in the "
                               "group's group_vars (references/ansible.md, Onboarding existing hosts)"})
     off = unverified_cert_hosts(inventory)
     for var, what, where in CERT_VARS:

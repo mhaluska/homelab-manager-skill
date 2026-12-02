@@ -1,0 +1,34 @@
+# Read-only: the package that provides the Python Ansible runs on this host (GitHub issue #229), so autoremove never
+# takes it: EL8's python3.12 is often marked as a dependency, and once it is gone every module call fails
+# ("module interpreter '/usr/bin/python3.12' was not found"). Included by check-updates.yml and patch-linux.yml
+# (not by the dist-upgrade playbooks: a release upgrade replaces the old Python on purpose).
+#   → hm_python_package: the package name, '' when unknown (no python fact, no owner, another package manager)
+#   → hm_protect_patterns: autoremove_protect (group_vars) or hm_autoremove_protect, plus that package
+- name: Package of Ansible's Python
+  # the path and the OS family go in as arguments, never into the script text: facts are data from the host
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - |
+        p=$(readlink -f "$1" 2>/dev/null) || exit 0
+        case "$2" in
+          RedHat) rpm -qf --qf '%{NAME}\n' "$p" 2>/dev/null | grep -v ' ' | head -n 1 ;;
+          Debian) dpkg -S "$p" 2>/dev/null | head -n 1 | cut -d: -f1 ;;
+        esac
+        true
+      - sh
+      - "{{ ansible_facts.python.executable }}"
+      - "{{ ansible_facts.os_family }}"
+  register: hm_python_pkg
+  changed_when: false
+  check_mode: false
+  when: ansible_facts.python.executable | default('') is match('/')
+        and ansible_facts.os_family | default('') in ['RedHat', 'Debian']
+
+- name: Protected from autoremove
+  ansible.builtin.set_fact:
+    hm_python_package: "{{ hm_python_pkg.stdout | default('') | trim }}"
+    hm_protect_patterns: >-
+      {{ (autoremove_protect | default(hm_autoremove_protect, true))
+         + ([hm_python_pkg.stdout | trim] if hm_python_pkg.stdout | default('') | trim | length > 0 else []) }}

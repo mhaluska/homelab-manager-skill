@@ -80,7 +80,8 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    kernel goes too (`-e autoremove=false` skips it). It simulates it first and skips it on a host (reported as
    `autoremove skipped`, not a failure) when it would remove a package matching `autoremove_protect`
    (authentication, NSS/PAM, sudo, SSH, systemd, networking; default list in `playbooks/vars/patch-lists.yml`,
-   replaced by `autoremove_protect` in group_vars) or more than `autoremove_max` (20) packages:
+   replaced by `autoremove_protect` in group_vars), the package of Ansible's own Python (found on each host:
+   EL8's `python3.12`) or more than `autoremove_max` (20) packages:
    a removed `freeipa-client` leaves SSSD autoremovable, and removing it locks out an IPA `ansible_user`.
    Free space: before anything is snapshotted or patched the run checks every target for `patch_min_free_mb`
    (500) free on `/` and `/var` and `patch_min_free_boot_mb` (100) on a separate `/boot`, and refuses with the
@@ -89,8 +90,8 @@ QNAP NAS entries carry `firmware` and `apps` instead of package counts (referenc
    those hosts first) or ask the user to free space. A run stopped part-way can be repeated with the same
    `-e snapshot=true`: a guest that already has that day's `prepatch-YYYYMMDD` snapshot keeps it.
    Before patching, review check-updates' `autoremove_protected` (and `autoremove_packages`): show the user
-   any host that has some, and leave it to them (a package to mark manual with `apt-mark manual`, or a
-   removal they want). check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
+   any host that has some, and leave it to them (a package to mark manual with `apt-mark manual` /
+   `dnf mark install`, or a removal they want). A cleanup by hand never removes the interpreter Ansible uses. check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
    user wants the configuration of removed Debian packages gone as well.
 4. Approval (the guard asks for any patch run outside `--check`).
 5. Run: `ansible-playbook playbooks/patch-linux.yml -e target=<group> [-e security_only=true]`.

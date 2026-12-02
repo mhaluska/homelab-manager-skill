@@ -50,7 +50,8 @@
 # (apt/dnf autoremove). Only then can the kernel that was running during the update go, so old kernels
 # don't pile up. It is simulated first and skipped on a host (reported, not failed) when it would remove a
 # package matching autoremove_protect (authentication, NSS/PAM, sudo, SSH, systemd, networking: e.g. the
-# SSSD stack left behind by a removed freeipa-client) or more than autoremove_max (default 20) packages;
+# SSSD stack left behind by a removed freeipa-client), the package of Ansible's Python (EL8's python3.12: GitHub
+# issue #229) or more than autoremove_max (default 20) packages;
 # set either in group_vars. purge=true also removes the configuration left behind by removed Debian packages (`rc` in
 # dpkg -l); off by default, those files may still be wanted.
 #
@@ -544,6 +545,10 @@
       check_mode: false
       when: autoremove | bool and ansible_facts.os_family == "RedHat"
 
+    - name: Package of Ansible's Python, never autoremoved (GitHub issue #229)
+      ansible.builtin.include_tasks: tasks/python-package.yml
+      when: autoremove | bool
+
     - name: Autoremove only when it touches nothing protected
       ansible.builtin.set_fact:
         # a block that renders nothing is None, not '' (GitHub issue #136): default('', true) keeps it a string
@@ -563,7 +568,7 @@
         hm_protected: >-
           {%- set out = [] -%}
           {%- for pkg in hm_removable -%}
-            {%- for pat in autoremove_protect | default(hm_autoremove_protect, true)
+            {%- for pat in hm_protect_patterns
                 if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
               {%- set _ = out.append(pkg) -%}
             {%- endfor -%}

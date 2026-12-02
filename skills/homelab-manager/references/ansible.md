@@ -45,8 +45,11 @@ that release's breaking changes, then `--syntax-check` and a `--check` run of th
 Target Python vs the Mac's ansible-core (`ansible --version`): 2.16 runs on Python 3.6+, 2.17 needs 3.7+,
 2.18–2.19 need 3.8+, newer releases drop more (check the ansible-core support matrix). EL8 (RHEL, Rocky,
 Alma, CentOS Stream 8) ships 3.6: with 2.17+ install a newer Python from AppStream —
-`ansible el8 -b -m raw -a 'dnf -y install python3.12'` (a change: approval) — and set
-`ansible_python_interpreter: /usr/bin/python3.12` in `group_vars/el8.yml`. `dnf` and `package_facts` keep
+`ansible el8 -b -m raw -a 'dnf -y install python3.12 && dnf -y mark install python3.12'` (a change: approval;
+the mark keeps a python3.12 that another package pulled in from being autoremoved) — and set
+`ansible_python_interpreter: /usr/bin/python3.12` in `group_vars/el8.yml`. check-updates.yml and patch-linux.yml
+never autoremove the package of the interpreter Ansible uses (GitHub issue #229); if a manual `dnf autoremove`
+took it, `ansible <host> -b -m raw -a 'dnf -y install python3.12'` brings it back. `dnf` and `package_facts` keep
 working (they re-run under the system Python for its bindings). Same for other old releases (Ubuntu 18.04,
 Debian 10). `check_env.py` flags hosts in EL8-named groups without an interpreter set.
 
