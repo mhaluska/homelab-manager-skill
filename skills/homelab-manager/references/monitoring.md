@@ -66,7 +66,8 @@ web:                                         # web scenario; tls_expiry_days add
 services: [{name: Web, children: [Site]}, {name: Site, problem_tags: [{tag: service, value: site}]}]
 slas: [{name: Core, slo: 99.9, service_tags: [{tag: service, value: site}]}]
 global_macros: {"{$ALERT.EMAIL}": ops@example.lan}     # admin token (plan --admin)
-objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange: 10.0.0.1-254}}], regexp: […]}
+objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange: 10.0.0.1-254}}], regexp: […],
+          usergroup: [{name: Admins, params: {mfa_status: true, mfa: TOTP}}, {name: API, params: {gui_access: disabled}}]}
 ```
 
 - Host keys: name, groups, templates, tags, macros, inventory, interfaces (agent on ansible_host when omitted),
@@ -76,6 +77,11 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
 - Secret values: `{secret: <name>}` (a kind env secret); compared never, `rotate: true` forces an update. Plans
   hold the name, never the value.
 - Network discovery ranges must lie inside `network.authorized_ranges`. Users are read and reported, not managed.
+- `objects.usergroup` (GitHub issue #224): existing groups by name, only `gui_access` (default | internal | ldap |
+  disabled), `mfa_status` and `mfa` (an MFA method's name, or `default`). Members, rights and `users_status` stay in
+  the UI, and so do the MFA methods themselves (Users → Authentication → MFA settings). Turning off the frontend of a
+  group with a Super admin needs `confirm: true` on the entry, with the user's yes. MFA needs Zabbix 7.0+; users get
+  the enrolment prompt at their next login, and API tokens are not affected.
 
 **Plan, then apply**: `with_secrets.py zabbix-ro -- … plan [--admin]` prints the changes and saves
 `zabbix/plan.json`; show it to the user (destructive lines are marked). After their yes, run the printed

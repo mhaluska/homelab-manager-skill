@@ -373,6 +373,56 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(any("authorized_ranges" in e for e in p.errors))
 
 
+    def test_usergroup_frontend_access_and_mfa(self):  # GitHub issue #224
+        data = base_data()
+        data["usergroup"] = [{"usrgrpid": "7", "name": "Admins", "gui_access": "0", "users_status": "0",
+                              "mfa_status": "0", "mfaid": "0"},
+                             {"usrgrpid": "8", "name": "API", "gui_access": "0", "users_status": "0",
+                              "mfa_status": "0", "mfaid": "0"}]
+        data["mfa"] = [{"mfaid": "3", "name": "TOTP"}]
+        data["user"] = [{"userid": "1", "username": "Admin", "role": {"name": "Super admin role", "type": "3"},
+                         "usrgrps": [{"name": "Admins"}]}]
+        conf = {"objects": {"usergroup": [
+            {"name": "Admins", "params": {"mfa_status": True, "mfa": "TOTP"}},
+            {"name": "API", "params": {"gui_access": "disabled"}}]}}
+        p, _ = self.plan(conf, data, admin=True)
+        self.assertEqual(p.errors, [])
+        ops = {o["target"]: o for o in p.ops}
+        self.assertEqual(ops["Admins"]["params"], {"usrgrpid": "7", "mfa_status": "1", "mfaid": "3"})
+        self.assertEqual(ops["API"]["params"], {"usrgrpid": "8", "gui_access": "3"})
+        self.assertTrue(all(o["admin"] and o["method"] == "usergroup.update" for o in p.ops))
+        for o in p.ops:
+            zbx_sync.check_ids(o, p)                                                  # ids resolved by the plan
+        with self.assertRaises(zbx_sync.PlanError):
+            zbx_sync.check_ids({**ops["API"], "params": {"usrgrpid": "99", "gui_access": "3"}}, p)
+        for entry, why in (({"name": "Admins", "params": {"users": [{"userid": "1"}]}}, "not managed here"),
+                           ({"name": "Admins", "params": {"users_status": 1}}, "not managed here"),
+                           ({"name": "Admins", "params": {"gui_access": "disabled"}}, "confirm: true"),
+                           ({"name": "Admins", "params": {"mfa": "Duo"}}, "no MFA method 'Duo'"),
+                           ({"name": "Nope", "params": {"gui_access": "internal"}}, "no such user group"),
+                           ({"name": "API", "absent": True}, "never deleted")):
+            p, _ = self.plan({"objects": {"usergroup": [entry]}}, data, admin=True)
+            self.assertEqual(p.ops, [], entry)
+            self.assertTrue(any(why in e for e in p.errors), (entry, p.errors))
+        p, _ = self.plan({"objects": {"usergroup": [{"name": "Admins", "confirm": True,
+                                                     "params": {"gui_access": "disabled"}}]}}, data, admin=True)
+        self.assertEqual([o["params"]["gui_access"] for o in p.ops], ["3"])
+        data["usergroup"][0].update(mfa_status="1", mfaid="3")
+        p, _ = self.plan({"objects": {"usergroup": [{"name": "Admins", "params": {"mfa_status": "enabled",
+                                                                                "mfa": "TOTP"}}]}}, data, admin=True)
+        self.assertEqual(p.ops, [])                                                    # already so
+        data["mfa"] = []
+        p, _ = self.plan({"objects": {"usergroup": [{"name": "API", "params": {"mfa_status": True}}]}}, data,
+                         admin=True)
+        self.assertTrue(any("no MFA method on the server yet" in e for e in p.errors))
+        c = FakeZabbix(data, version="6.4.0")
+        st = zbx_sync.read_state(c, c)
+        self.assertNotIn("mfa.get", c.calls)
+        p = zbx_sync.build_plan(CFG, {"objects": {"usergroup": [{"name": "API", "params": {"mfa_status": True}}]}},
+                                st, INV, admin=True)
+        self.assertTrue(any("Zabbix 7.0" in e for e in p.errors))
+
+
 class ApplyTests(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

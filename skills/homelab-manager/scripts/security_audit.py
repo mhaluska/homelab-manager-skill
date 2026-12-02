@@ -1182,11 +1182,13 @@ def zabbix_findings(d: dict, now: float | None = None) -> list[tuple[str, str, s
                         "sees what the Guests group may see; disable it", z))
         mfa = adm.get("mfa") or {}
         if mfa.get("configured") is False:
-            out.append(("zabbix-no-mfa", "low", "no multi-factor authentication is set up for frontend logins "
-                        "(Users → Authentication → MFA settings)", z))
+            out.append(("zabbix-no-mfa", "low", "no multi-factor authentication is set up for frontend logins: add "
+                        "a method (Users → Authentication → MFA settings), then turn it on for the groups with "
+                        "`objects.usergroup` in zabbix/config.yaml (`mfa_status: true`, `mfa: <method>`)", z))
         elif mfa.get("groups_without"):
             out.append(("zabbix-users-without-mfa", "low", "user groups with frontend access but no MFA: "
-                        + ", ".join(mfa["groups_without"][:10]), z))
+                        + ", ".join(mfa["groups_without"][:10]) + " — `objects.usergroup` in zabbix/config.yaml "
+                        "(`mfa_status: true`), or `gui_access: disabled` for a group only API tokens use", z))
         stale, never = [], []
         for t in adm.get("tokens") or []:
             if not t.get("enabled"):

@@ -136,8 +136,14 @@ def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
             "globalmacro": True, "output": ["globalmacroid", "macro", "value", "type", "description"]}) or []}
         for kind, (api, idf, extra) in OBJECT_API.items():
             st[kind] = {o["name"]: o for o in admin.call(f"{api}.get", {"output": "extend", **extra}) or []}
-        st["users"] = admin.call("user.get", {"output": ["username", "roleid"], "selectRole": ["name"],
+        st["users"] = admin.call("user.get", {"output": ["username", "roleid"], "selectRole": ["name", "type"],
                                               "selectUsrgrps": ["name"]}) or []
+        # user groups: only the settings objects.usergroup may change (GitHub issue #224)
+        st["usergroup"] = {g["name"]: g for g in admin.call("usergroup.get", {
+            "output": ["usrgrpid", "name", "gui_access", "users_status"] + (["mfa_status", "mfaid"]
+                                                                         if mfa_api(st["version"]) else [])}) or []}
+        st["mfa_methods"] = ({m["name"]: m["mfaid"] for m in admin.call("mfa.get", {"output": ["mfaid", "name"]}) or []}
+                             if mfa_api(st["version"]) else None)
     return st
 
 
@@ -686,6 +692,86 @@ def plan_services(plan: Plan, conf: dict, st: dict):
 
 # --------------------------------------------------------------------------- global objects (#174, admin token)
 
+def mfa_api(version) -> bool:
+    """Zabbix 7.0 brought MFA (mfa.get, a user group's mfa_status and mfaid)."""
+    try:
+        return tuple(int(x) for x in str(version).split(".")[:2]) >= (7, 0)
+    except ValueError:
+        return False
+
+
+GUI_ACCESS = {"default": "0", "internal": "1", "ldap": "2", "disabled": "3"}
+USERGROUP_KEYS = ("gui_access", "mfa_status", "mfa")   # never users, rights, users_status (GitHub issue #224)
+
+
+def plan_usergroups(plan: Plan, entries, st: dict):
+    """objects.usergroup (GitHub issue #224): existing user groups by name, only their frontend access (gui_access:
+    default | internal | ldap | disabled) and MFA (mfa_status: true/false, mfa: the method's name or default).
+    Membership, rights and disabling a group's users stay in the Zabbix UI. Turning a group's frontend off while a
+    Super admin is in it needs `confirm: true` on the entry (it may be the account the UI is used with)."""
+    groups = st.get("usergroup") or {}
+    methods = st.get("mfa_methods")
+    supers = {g["name"] for u in st.get("users") or [] if str((u.get("role") or {}).get("type")) == "3"
+              for g in u.get("usrgrps") or []}
+    for e in entries or []:
+        name = e.get("name")
+        want = dict(e.get("params") or {})
+        where = f"objects.usergroup.{name}"
+        if not name:
+            plan.errors.append("objects.usergroup: an entry needs a name")
+            continue
+        if e.get("absent"):
+            plan.errors.append(f"{where}: user groups are never deleted here (the Zabbix UI)")
+            continue
+        bad = sorted(set(want) - set(USERGROUP_KEYS))
+        if bad:
+            plan.errors.append(f"{where}: {', '.join(bad)} not managed here (only {', '.join(USERGROUP_KEYS)}): "
+                               "members, rights and users_status stay in the Zabbix UI")
+            continue
+        cur = groups.get(name)
+        if cur is None:
+            plan.errors.append(f"{where}: no such user group (groups are created in the Zabbix UI)")
+            continue
+        params, changes = {}, []
+        if "gui_access" in want:
+            g = GUI_ACCESS.get(str(want["gui_access"]).lower(), str(want["gui_access"]))
+            if g not in GUI_ACCESS.values():
+                plan.errors.append(f"{where}: gui_access is one of {', '.join(GUI_ACCESS)}")
+                continue
+            if g == "3" and name in supers and not e.get("confirm"):
+                plan.errors.append(f"{where}: gui_access disabled locks a Super admin of this group out of the "
+                                   "frontend: with the user's yes add `confirm: true` to the entry")
+                continue
+            if str(cur.get("gui_access")) != g:
+                params["gui_access"] = g
+                changes.append(f"gui_access {cur.get('gui_access')} → {g}")
+        if ("mfa_status" in want or "mfa" in want) and methods is None:
+            plan.errors.append(f"{where}: MFA needs Zabbix 7.0 or newer")
+            continue
+        if "mfa_status" in want:
+            m = "1" if str(want["mfa_status"]).lower() in ("1", "true", "yes", "enabled", "on") else "0"
+            if m == "1" and not methods:
+                plan.errors.append(f"{where}: no MFA method on the server yet: add one (Users → Authentication → "
+                                   "MFA settings), then plan again")
+                continue
+            if str(cur.get("mfa_status")) != m:
+                params["mfa_status"] = m
+                changes.append(f"mfa_status {cur.get('mfa_status')} → {m}")
+        if "mfa" in want:
+            mid = "0" if str(want["mfa"]).lower() == "default" else (methods or {}).get(str(want["mfa"]))
+            if mid is None:
+                plan.errors.append(f"{where}: no MFA method {want['mfa']!r} (there are: "
+                                   f"{', '.join(sorted(methods or {})) or 'none'})")
+                continue
+            if str(cur.get("mfaid") or "0") != str(mid):
+                params["mfaid"] = str(mid)
+                changes.append(f"mfa → {want['mfa']}")
+        if params:
+            plan.allow("usergroup", cur["usrgrpid"])
+            plan.add("usergroup", "update", name, "usergroup.update", {"usrgrpid": cur["usrgrpid"], **params},
+                     ["~ usergroup: " + "; ".join(changes)], admin=True)
+
+
 def _norm(v):
     if isinstance(v, dict):
         return {k: _norm(x) for k, x in sorted(v.items())}
@@ -745,8 +831,11 @@ def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict):
                      admin=True)
     objects = conf.get("objects") or {}
     for kind, entries in objects.items():
+        if kind == "usergroup":
+            plan_usergroups(plan, entries, st)
+            continue
         if kind not in OBJECT_API:
-            plan.errors.append(f"objects.{kind}: not supported (only {', '.join(OBJECT_API)})")
+            plan.errors.append(f"objects.{kind}: not supported (only {', '.join([*OBJECT_API, 'usergroup'])})")
             continue
         api, idf, _ = OBJECT_API[kind]
         current = st.get(kind) or {}
@@ -774,7 +863,8 @@ def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict):
                 diff = [k for k, v in params.items() if not _subset(v, cur.get(k))]
                 plan.add(kind, "update", name, f"{api}.update", {idf: cur[idf], **params},
                          [f"~ {kind}: {', '.join(diff)}"], admin=True)
-    # users, user groups and roles stay read-only (GitHub #174 triage): differences are reported, never changed
+    # users, membership and roles stay read-only (GitHub #174 triage): differences are reported, never changed;
+    # a user group's frontend access and MFA are objects.usergroup (GitHub issue #224)
     users = {u["username"]: u for u in st.get("users") or []}
     for user, want in ((conf.get("access") or {}).get("users") or {}).items():
         want = want or {}
@@ -932,7 +1022,8 @@ class Resolver:
 
 ID_FIELDS = {"hostid": "host", "templateid": "template", "hostmacroid": "hostmacro", "interfaceid": "interface",
              "httptestid": "httptest", "serviceid": "service", "slaid": "sla", "globalmacroid": "globalmacro",
-             "actionid": "action", "mediatypeid": "mediatype", "druleid": "drule", "regexpid": "regexp"}
+             "actionid": "action", "mediatypeid": "mediatype", "druleid": "drule", "regexpid": "regexp",
+             "usrgrpid": "usergroup"}
 DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro", "hostinterface.delete": "interface",
                "httptest.delete": "httptest", "action.delete": "action", "mediatype.delete": "mediatype",
                "drule.delete": "drule", "regexp.delete": "regexp"}
