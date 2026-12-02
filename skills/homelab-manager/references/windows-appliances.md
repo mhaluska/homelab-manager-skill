@@ -139,7 +139,8 @@ instead of a service address), record the decision with its reason in `docs/deci
 var `routeros_audit_accept: [ssh-any-address, default-admin]` (or group var), then `routeros_audit.py --recompute`.
 The report lists them as accepted and gives no fix for them, OVERVIEW.md doesn't count them, and a new finding still
 shows; keys that no longer match are listed so the user can remove them. Version keys change with each release, so
-accepting an update postpones only that one. Only on the user's request.
+accepting an update postpones only that one (a pattern such as `update-7.20.*` accepts a series; patterns never
+accept a high finding: references/security.md). Only on the user's request.
 
 The audit never triggers an update check, so `update-<version>` only shows what the device's own last check found.
 It also compares the devices (this run and those already in `routeros.json`): a device behind the newest RouterOS

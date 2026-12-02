@@ -6,6 +6,7 @@ YAML is read through `yq`, which the skill installs as a prerequisite.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import ipaddress
 import json
@@ -746,9 +747,43 @@ def literal(value):
 
 def accept_keys(raw) -> set[str]:
     """Finding keys from an accept list (routeros_audit_accept, security_audit_accept, …; GitHub issues #138, #139):
-    a list of keys or one key, matched exactly and case-insensitive; Jinja templates and empty entries are dropped."""
+    a list of keys or one key, case-insensitive; Jinja templates and empty entries are dropped. An entry with `*`,
+    `?` or `[` is a pattern (accept_match)."""
     return {str(k).strip().lower() for k in ([raw] if isinstance(raw, str) else raw if isinstance(raw, list) else [])
             if literal(k) is not None and str(k).strip()}
+
+
+ACCEPT_PATTERN_MIN = 3          # fixed characters before a pattern's first wildcard: `sudo-nopasswd-*`, never `*`
+NEVER_BY_PATTERN = ("critical", "high")
+
+
+def accept_pattern(entry: str) -> bool:
+    return any(c in entry for c in "*?[")
+
+
+def accept_pattern_ok(entry: str) -> bool:
+    """A pattern with a fixed start long enough to name one family of keys (`*` or `*-nopasswd` would hide anything)."""
+    return len(re.split(r"[*?\[]", entry, maxsplit=1)[0]) >= ACCEPT_PATTERN_MIN
+
+
+def accept_match(key: str, accepted, severity: str | None = None) -> str | None:
+    """The entry of an accept list that accepts finding `key` (GitHub issue #222): the key itself, or a pattern
+    (fnmatch: `sudo-nopasswd-*`) — a pattern never accepts a high or critical finding, which needs its exact key."""
+    key = str(key).lower()
+    if key in (accepted or ()):
+        return key
+    if severity in NEVER_BY_PATTERN:
+        return None
+    return next((e for e in sorted(accepted or ()) if accept_pattern(e) and accept_pattern_ok(e)
+                 and fnmatch.fnmatchcase(key, e)), None)
+
+
+def accept_unused(accepted, keys) -> set[str]:
+    """The entries of an accept list that name none of `keys` (stale): a key not among them, a pattern matching none of
+    them (and one without a fixed start, which never matches)."""
+    keys = {str(k).lower() for k in keys}
+    return {e for e in accepted or () if not (e in keys or accept_pattern(e) and accept_pattern_ok(e)
+                                              and any(fnmatch.fnmatchcase(k, e) for k in keys))}
 
 
 _ANSIBLE: dict = {}

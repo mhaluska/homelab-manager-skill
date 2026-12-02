@@ -505,10 +505,14 @@ def licence_findings(level: str, deadline: str | None, renewal: str | None, toda
 
 def device_findings(dev: dict, accepted: set | frozenset = frozenset(), today: dt.date | None = None,
                     min_free: float = MIN_FREE_FLASH, fleet: dict | None = None) -> list[dict]:
-    """[{key, severity, text[, accepted: True]}] as routeros.json keeps them; accepted holds the keys the device's
-    routeros_audit_accept names (GitHub issue #138)."""
-    return [{"key": k, "severity": sev, "text": t, **({"accepted": True} if k in accepted else {})}
-            for k, sev, t in keyed_findings(dev, today, min_free, fleet)]
+    """[{key, severity, text[, accepted: True[, accepted_by: pattern]]}] as routeros.json keeps them; accepted holds
+    the keys and patterns the device's routeros_audit_accept names (GitHub issues #138, #222)."""
+    out = []
+    for k, sev, t in keyed_findings(dev, today, min_free, fleet):
+        by = hmlib.accept_match(k, accepted, sev)
+        out.append({"key": k, "severity": sev, "text": t, **({"accepted": True} if by else {}),
+                    **({"accepted_by": by} if by and by != k else {})})
+    return out
 
 
 def accept_lists(hosts: dict) -> dict[str, set[str]]:
@@ -613,7 +617,7 @@ def wide_open(dev: dict) -> bool:
 def fix_hint(dev: dict, name: str | None, accepted: set | frozenset = frozenset()) -> str | None:
     """The playbook commands that fix a device's findings: plain-text services (GitHub issue #79), management
     access from anywhere (GitHub issue #80), RouterBOOT behind RouterOS (GitHub issue #140); none for findings
-    the user accepted (GitHub issue #138)."""
+    the user accepted (GitHub issue #138): `accepted` is the keys of the device's accepted findings."""
     svc = [s for s in plaintext_enabled(dev) if f"plaintext-{s}" not in accepted]
     wide = (any(f"{s}-any-address" not in accepted for s in open_management(dev))
             or any((dev.get(s) or {}).get(k) == "all" and f"{LIST_KEYS[s]}-all-interfaces" not in accepted
@@ -686,17 +690,19 @@ def report(devs: list[dict], today: dt.date | None = None, names: dict[str, str]
     by_host = {d["host"]: d for d in devs}
     for host, f in per.items():
         acc = accepts.get(host, set())
-        stale = sorted(acc - {x["key"] for x in f}) if by_host[host].get("reachable") else []
+        stale = sorted(hmlib.accept_unused(acc, {x["key"] for x in f})) if by_host[host].get("reachable") else []
         if f or stale:
             lines += ["", f"## {host}"] + [f"- **{x['severity']}** — {x['text']} · `{x['key']}`"
                                            for x in f if not x.get("accepted")]
             done = [x for x in f if x.get("accepted")]
             if done:
-                lines.append(f"- Accepted ({ACCEPT_VAR}): " + ", ".join(f"`{x['key']}` ({x['severity']})" for x in done))
+                lines.append(f"- Accepted ({ACCEPT_VAR}): " + ", ".join(
+                    f"`{x['key']}` ({x['severity']}" + (f", by `{x['accepted_by']}`" if x.get("accepted_by") else "") + ")"
+                    for x in done))
             if stale:
                 lines.append(f"- In {ACCEPT_VAR} but not found any more (remove them?): "
                              + ", ".join(f"`{k}`" for k in stale))
-            hint = fix_hint(by_host[host], (names or {}).get(host), acc)
+            hint = fix_hint(by_host[host], (names or {}).get(host), {x["key"] for x in done})
             if hint:
                 lines.append(hint)
     return "\n".join(lines) + "\n"

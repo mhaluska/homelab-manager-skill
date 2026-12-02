@@ -103,7 +103,11 @@ group_vars: every `security_audit_accept_*` var adds to a host's list (Ansible r
 for every site; an unnamed default site is `default`); `security_audit.mac_accept` for this Mac. A Proxmox finding
 about one guest or node (`lxc-privileged-<vmid>`) takes either: put the decision in that host's
 `security_audit_accept`, next to the rest of its record (one place is enough, in every run mode). The report lists
-them apart, OVERVIEW.md doesn't count them, new ones still show; then run the script again. Typical accepts:
+them apart, OVERVIEW.md doesn't count them, new ones still show; then run the script again. A policy for a family
+of per-item keys is one pattern (`security_audit_accept_sudo: [sudo-nopasswd-*]`; also `password-*`,
+`container-socket-*`, `listen-*`; `routeros_audit_accept` too): `*`, `?`, `[…]` after at least 3 fixed characters.
+It covers new accounts and hosts, shows which keys it accepted, is stale only once it matches nothing, and never
+accepts a high or critical finding — those need their exact key, a decision of their own. Typical accepts:
 Proxmox Datacenter Manager's `pve-root-token-pdm-admin`, a privileged container that serves NFS.
 
 ### Zabbix

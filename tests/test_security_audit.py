@@ -725,6 +725,31 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sa.refresh_report("# by hand\n", new)
 
+    def test_accept_patterns(self):  # GitHub issue #222
+        h = sa.hmlib
+        acc = h.accept_keys(["SUDO-nopasswd-*", "smb-guest-*", "*", "*-pi", "cloudflared-20??.*", "x"])
+        self.assertEqual(h.accept_match("sudo-nopasswd-pi", acc, "medium"), "sudo-nopasswd-*")
+        self.assertIsNone(h.accept_match("empty-password-guest", {"empty-*"}, "high"))     # never high by pattern
+        self.assertEqual(h.accept_match("empty-password-guest", {"empty-password-guest"}, "high"), "empty-password-guest")
+        self.assertIsNone(h.accept_match("password-pi", acc, "low"))                        # `*`, `*-pi`: no fixed start
+        self.assertEqual(h.accept_unused(acc, {"sudo-nopasswd-pi", "cloudflared-2024.6.1"}),
+                         {"smb-guest-*", "*", "*-pi", "x"})
+        inv = self.d / "ansible/inventory/managed"
+        (inv / "group_vars").mkdir(exist_ok=True)
+        (inv / "group_vars/linux.yml").write_text(
+            "security_audit_accept_linux: [sudo-nopasswd-*, uid0-*, nothing-like-this-*]\n")
+        out = self.audit("--no-write").stdout
+        accepted = out[out.index("## Accepted"):]
+        self.assertIn("`sudo-nopasswd-pi` (medium, by `sudo-nopasswd-*`)", accepted)
+        self.assertIn("`sudo-nopasswd-group-sudo` (low, by `sudo-nopasswd-*`)", accepted)
+        self.assertIn("· `uid0-toor`", out[:out.index("## Accepted")])                     # high: still open
+        self.assertIn("found on no host any more (remove them?): `nothing-like-this-*`", accepted)
+        self.assertNotIn("`sudo-nopasswd-*`,", accepted.split("found on no host")[1])       # in use: not stale
+        (inv / "host_vars/web1.yml").write_text("security_audit_accept: [listen-*, gone-*]\n")
+        out = self.audit("--no-write").stdout
+        self.assertIn("- web1: in security_audit_accept but not found any more (remove them?): `gone-*`", out)
+        self.assertIn("`listen-redis` (medium, by `listen-*`)", out)
+
     def test_host_accept_of_a_proxmox_guest_finding(self):  # GitHub issue #223
         db = json.loads(self.db.read_text())
         db["proxmox"] = {"home": {**sa.pve_collect(FakePVE(PVE_ANSWERS)), "collected_at": "2026-11-21T07:00:00+00:00"}}

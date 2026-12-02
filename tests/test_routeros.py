@@ -387,6 +387,14 @@ class RouterosAuditTests(unittest.TestCase):  # issue 26
         self.assertIn("add the device to the `routeros` group", self.ra.fix_hint(dev, None))
         self.assertIn('["api"]', self.ra.fix_hint(dev, "r1"))
         self.assertIsNone(self.ra.fix_hint({"services": [{"name": "api", "_flags": "X"}]}, "r1"))
+        dev = {"reachable": True, "errors": {}, "resource": {"version": "7.16.1"},      # patterns (GitHub issue #222)
+               "services": [{"name": n, "_flags": ""} for n in ("telnet", "www", "ssh")]}
+        got = {f["key"]: f for f in self.ra.device_findings(dev, {"plaintext-*", "ssh-*"})}
+        self.assertNotIn("accepted", got["plaintext-telnet"])                            # high: needs its exact key
+        self.assertEqual(got["plaintext-www"]["accepted_by"], "plaintext-*")
+        self.assertTrue(got["ssh-any-address"]["accepted"])
+        hint = self.ra.fix_hint(dev, "r1", {k for k, f in got.items() if f.get("accepted")})
+        self.assertIn('["telnet"]', hint)
         chr_ = out[out.index("## 10.0.0.2"):]
         self.assertIn("RouterOS 7.16.1 available on channel stable (installed 7.15.3", chr_)
         self.assertIn("CHR licence level `free`", chr_)
