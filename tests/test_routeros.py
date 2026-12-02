@@ -44,7 +44,7 @@ out = {
    "  current-firmware: 7.12\n  upgrade-firmware: 7.16.1\n",
  "/system package update print without-paging": "          channel: stable\n  installed-version: "
    + ("7.15.3" if chr_ else "7.16.1") + "\n     latest-version: 7.16.1\n",
- "/system license print without-paging": ("  system-id: abc\n      level: free\n  next-renewal-at: 2026-12-01 10:00:00\n"
+ "/system license print without-paging": ("  system-id: abc\n      level: free\n  next-renewal-at: 2099-12-01 10:00:00\n"
    if chr_ else "  software-id: XYZ\n  level: 5\n"),
  "/interface print terse without-paging": " 0  R name=ether1 default-name=ether1 type=ether mtu=1500\n"
    " 1 X  name=ether2 default-name=ether2 type=ether mtu=1500\n",
