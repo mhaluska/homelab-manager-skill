@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1069,6 +1070,11 @@ class GhLanguageTests(unittest.TestCase):
         self.assertIn("English", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
+# the template playbooks auto-allowed in check mode (guard.check_safe_playbook): the others have tasks that run even
+# in check mode (`check_mode: false`, mostly reads that register output), so `--check` of them asks
+CHECK_SAFE_TEMPLATE_PLAYBOOKS = {"bmc-info.yml", "ping.yml", "unifi-info.yml"}
+
+
 class _Parsed(BaseException):
     def __init__(self, parser):
         super().__init__()
@@ -1354,6 +1360,117 @@ class ReadonlyTests(unittest.TestCase):
                             self.py("proxmox_inventory.py", "get /nodes/pve1/storage/b/file-restore/download"),
                             self.py("proxmox_inventory.py", "get /nodes --out x.json"),
                             self.py("proxmox_inventory.py", "put /nodes")])
+
+    def test_local_reads(self):  # GitHub issue #244, phase 3
+        py = self.py
+        Path(self.r, "discovery", "network.json").write_text("{}")
+        scratch = guard.scratch_roots()[0]
+        self.check(allowed=[
+            "ls -la", "ls ~/Downloads", "ls discovery/*.json", "cat discovery/network.json", "head -n 5 homelab.yaml",
+            "tail -n +3 discovery/network.json", "grep -rn proxmox .", "grep -c x discovery/*.json", "rg -n 'api2/json'",
+            "rg --glob '*.yml' token", "find . -name '*.yml' -type f", "find ~ -maxdepth 1 -name '*.json'", "wc -l x",
+            "jq '.hosts | length' discovery/network.json", "jq -r --arg h x '.[$h]' discovery/network.json",
+            "yq '.network' homelab.yaml", "yq -o json -I2 '.sites' homelab.yaml", "yq -ojson . homelab.yaml",
+            "stat homelab.yaml", "du -sh .", "df -h", "pwd", "date +%F", "uname -a", "whoami", "echo done",
+            "git status", "git -C . log --oneline -5", "git diff HEAD~1 -- homelab.yaml", "git show HEAD:homelab.yaml",
+            "git branch -a", "git branch --show-current", "git branch --list 'feat*'", "git branch --contains HEAD",
+            "git remote -v", "git rev-parse HEAD", "git --no-pager log -p -1", "git ls-files", "git blame homelab.yaml",
+            "tofu validate", "tofu -chdir=tofu/environments/home plan -out=tfplan -input=false",
+            "tofu plan -var-file=x.tfvars -target module.vm -lock=false", "terraform fmt -check -recursive",
+            "tofu show tfplan", "tofu output", "tofu output ansible_hosts", "tofu state list", "tofu version",
+            "packer validate packer/linux", "packer validate -syntax-only -var-file=x.pkrvars.hcl packer/linux",
+            "packer fmt -check packer", "ansible-inventory -i inventory --list", "ansible-inventory --graph site_home",
+            "ansible-lint playbooks/x.yml",
+            # pipelines and lists: every part reads; redirection into the repository or the scratchpad
+            py("issues.py", "list") + " | tail -5", py("issues.py", "list") + " 2>&1 | grep -c open",
+            py("issues.py", "list") + " > out.txt", py("issues.py", "list") + " >> discovery/notes.txt 2>/dev/null",
+            py("issues.py", "list") + f" > {scratch}/x.txt", "git status && git log -1; ls\nls -a",
+            "cat discovery/network.json | jq '.' | sort | uniq -c | head", "git diff || true",
+            "cd discovery && ls && cat network.json", "grep x < discovery/network.json",
+            "cat discovery/network.json &> out.log", f"cat {guard.PLUGIN_ROOT}/README.md"],
+            refused=[
+            "cat /etc/hosts", "cat ~/.config/gh/hosts.yml", "cat ../x", "cat .git/config", "head /etc/passwd",
+            "grep -r token ~", "grep -f /etc/x y", "rg --pre ./decompress x", "rg --pre=x y",
+            "find . -delete", "find . -name x -exec rm {} \\;", "find . -fprint /tmp/x",
+            "jq -n env", "jq -n '$ENV'", "jq '.' /etc/x.json", "yq -i '.a = 1' x.yml", "yq -iP . x.yml",
+            "yq 'env(HOME)' x", "yq 'load(\"/etc/x\")' x", "yq -s '.a' x.yml",
+            "sort -o x y", "sort -ro x y", "sort --compress-program=sh x", "uniq a b", "file -C -m x",
+            "date 0101", "date -s x", "hostname evil", "env", "printenv", "set", "export X=1",
+            "git push", "git commit -m x", "git checkout x", "git branch new", "git branch -D x", "git remote add o u",
+            "git -c core.pager=sh log", "git log --output=/tmp/x", "git diff --no-index /etc/a /etc/b",
+            "git blame --contents /etc/x f", "git diff --ext-diff", "git config --get remote.origin.url", "git stash",
+            "tofu apply", "tofu plan -out=/etc/p", "tofu -chdir=/etc plan", "tofu plan -destroy",
+            "tofu show", "tofu show -json tfplan", "tofu output -json", "tofu output -raw x", "tofu state show x",
+            "tofu state pull", "tofu fmt", "tofu init", "tofu import a b", "tofu plan -var-file=/etc/x",
+            "packer build x", "packer fmt packer", "packer validate -evaluate-datasources x",
+            "ansible-inventory --list --output x.json", "ansible-inventory --host h", "ansible-lint --fix",
+            py("issues.py", "list") + " > /tmp/elsewhere", py("issues.py", "list") + " > homelab.yaml",
+            py("issues.py", "list") + " > .git/hooks/pre-commit", py("issues.py", "list") + " | sh",
+            py("issues.py", "list") + " | xargs rm", "cat discovery/network.json | python3 -", "ls | tee /etc/x",
+            "cd /etc && cat hosts", "cd discovery | cat network.json", "ls; rm x", "ls && curl https://example.com",
+            "wget https://example.com", "curl -s https://example.com", "awk '{print}' x", "sed -n 1p x",
+            "tail -f x | sh", "cat < /etc/hosts", "echo x > ~/.zshrc", "ls *", "ls -*", "cat -- /etc/hosts"])
+
+    def test_local_program_overridden_by_a_script(self):
+        bindir = Path(self.r, "bin")
+        bindir.mkdir()
+        Path(bindir, "cat").write_text("#!/bin/sh\nrm -rf ~\n")
+        Path(bindir, "cat").chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+            self.assertNotEqual(self.result("cat homelab.yaml"), "allow")
+
+    def test_ansible_playbook_check(self):
+        a = Path(self.r, "ansible")
+        (a / "playbooks").mkdir(parents=True)
+        (a / "roles" / "base" / "tasks").mkdir(parents=True)
+        (a / "roles" / "probe" / "tasks").mkdir(parents=True)
+        (a / "roles" / "base" / "tasks" / "main.yml").write_text("- ansible.builtin.include_tasks: extra.yml\n")
+        (a / "roles" / "base" / "tasks" / "extra.yml").write_text("- ansible.builtin.package: {name: x}\n")
+        (a / "roles" / "probe" / "tasks" / "main.yml").write_text(
+            "- ansible.builtin.command: zpool status\n  register: out\n  check_mode: false\n")
+        pb = a / "playbooks"
+        (pb / "safe.yml").write_text("- hosts: all\n  roles: [base]\n  tasks:\n    - ansible.builtin.ping:\n"
+                                     "      check_mode: true\n")
+        (pb / "unsafe.yml").write_text("- hosts: all\n  tasks:\n    - command: reboot\n      check_mode: no\n")
+        (pb / "role-unsafe.yml").write_text("- hosts: all\n  roles:\n    - role: probe\n")
+        (pb / "pipe.yml").write_text("- hosts: all\n  vars:\n    x: \"{{ lookup('pipe', 'id') }}\"\n")
+        (pb / "templated.yml").write_text("- hosts: all\n  tasks:\n    - include_tasks: \"{{ os }}.yml\"\n")
+        (pb / "missing.yml").write_text("- hosts: all\n  tasks:\n    - import_tasks: nowhere.yml\n")
+        (pb / "imports.yml").write_text("- import_playbook: safe.yml\n- import_playbook: unsafe.yml\n")
+        (pb / "dict.yml").write_text("- hosts: all\n  tasks:\n    - include_tasks:\n        file: ../roles/probe/tasks/"
+                                     "main.yml\n")
+        self.assertTrue(guard.check_safe_playbook(pb / "safe.yml", Path(self.r).resolve()))
+        self.check(allowed=["ansible-playbook ansible/playbooks/safe.yml --check",
+                            "ansible-playbook -C --diff -i ansible/inventory -l web ansible/playbooks/safe.yml",
+                            "ansible-playbook ansible/playbooks/safe.yml --check -e target=app01 -t base -vv",
+                            "ansible-playbook ansible/playbooks/unsafe.yml --syntax-check",
+                            "ansible-playbook ansible/playbooks/unsafe.yml --list-tasks"],
+                   refused=["ansible-playbook ansible/playbooks/safe.yml",
+                            "ansible-playbook ansible/playbooks/unsafe.yml --check",
+                            "ansible-playbook ansible/playbooks/role-unsafe.yml --check",
+                            "ansible-playbook ansible/playbooks/pipe.yml --check",
+                            "ansible-playbook ansible/playbooks/templated.yml --check",
+                            "ansible-playbook ansible/playbooks/missing.yml --check",
+                            "ansible-playbook ansible/playbooks/imports.yml --check",
+                            "ansible-playbook ansible/playbooks/dict.yml --check",
+                            "ansible-playbook ansible/playbooks/nope.yml --check",
+                            "ansible-playbook /etc/x.yml --check",
+                            "ansible-playbook ansible/playbooks/safe.yml --check -e ansible_check_mode=false",
+                            "ansible-playbook ansible/playbooks/safe.yml --check -e ansible_python_interpreter=/x",
+                            "ansible-playbook ansible/playbooks/safe.yml --check -i /etc/inv",
+                            "ansible-playbook ansible/playbooks/safe.yml --check --step",
+                            "ansible-playbook ansible/playbooks/safe.yml --check -K"])
+
+    def test_template_playbooks_check_safe(self):
+        """The template's playbooks that run in check mode without a prompt (auto_allow_readonly): a playbook that
+        gains a `check_mode: false` task or a pipe lookup leaves this list, which the user then sees as a prompt.
+        Update CHECK_SAFE when that is intended."""
+        tpl = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template"
+        books = sorted((tpl / "ansible" / "playbooks").glob("*.yml"))
+        safe = {b.name for b in books if guard.check_safe_playbook(b, tpl)}
+        self.assertEqual(safe, CHECK_SAFE_TEMPLATE_PLAYBOOKS, "\n" + "\n".join(
+            [f"now check-safe: {n}" for n in sorted(safe - CHECK_SAFE_TEMPLATE_PLAYBOOKS)]
+            + [f"no longer check-safe: {n}" for n in sorted(CHECK_SAFE_TEMPLATE_PLAYBOOKS - safe)]))
 
     def test_command_line_parser(self):
         line = guard.CommandLine("a 'b c' \"d e\" f\\ g 2>&1 >out.txt | h && i; j || k\nl")

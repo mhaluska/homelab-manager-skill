@@ -2054,7 +2054,318 @@ def words_readonly(words: list[str], ctx: ReadContext) -> bool:
         return False
     if words[0] == "python3":
         return python_readonly(words[1:], ctx)
-    return False
+    check = LOCAL_READS.get(words[0])
+    return check is not None and installed_program(words[0]) and check(words[1:], ctx)
+
+
+def installed_program(name: str) -> bool:
+    """The program a bare name runs is no script of the user's own outside the system and Homebrew directories (a
+    generated ~/bin/cat would read anything)."""
+    found = shutil.which(name)
+    return not found or found.startswith(SYSTEM_DIRS) or not is_text_file(Path(found))
+
+
+# --- common local reads (phase 3): {program: test of its arguments} -----------------------------------------------
+def _options_ok(args: list[str], bad: tuple[str, ...], values: str = "") -> bool:
+    """No argument is one of these options: `--opt`, `--opt=value`, `-x`, also inside a cluster of short options
+    (`-ri`) up to the first letter that takes a value (values: `-ojson` is -o with json)."""
+    long_bad = tuple(b for b in bad if b.startswith("--"))
+    for a in args:
+        if a in bad or (long_bad and a.startswith(long_bad)):
+            return False
+        if a.startswith("-") and not a.startswith("--"):
+            for c in a[1:]:
+                if f"-{c}" in bad:
+                    return False
+                if c in values:
+                    break
+    return True
+
+
+def _reads(bad: tuple[str, ...] = (), max_pos: int | None = None, values: str = ""):
+    """A program that prints files: every word that is no option is a file in the repository, the scratchpad or
+    the plugin (a pattern resolves there too); an `--opt=FILE` value as well; the working directory too (rg, grep
+    -r read it)."""
+    def test(args: list[str], ctx: ReadContext) -> bool:
+        if not ctx.readable(".") or not _options_ok(args, bad, values):
+            return False
+        words = [a for a in args if not a.startswith("-") or a == "-"]
+        attached = [a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a]
+        if max_pos is not None and len(words) > max_pos:
+            return False
+        return all(w == "-" or ctx.readable(w) for w in words + [v for v in attached if "/" in v or "~" in v])
+    return test
+
+
+def _anywhere(bad: tuple[str, ...] = (), max_pos: int | None = None, values: str = ""):
+    """A program that only shows names or metadata (ls, stat, du): any path."""
+    def test(args: list[str], ctx: ReadContext) -> bool:
+        words = [a for a in args if not a.startswith("-")]
+        return _options_ok(args, bad, values) and (max_pos is None or len(words) <= max_pos)
+    return test
+
+
+def _no_args(args: list[str], ctx: ReadContext) -> bool:
+    return not args
+
+
+def _jq(args: list[str], ctx: ReadContext) -> bool:
+    """jq: no `env` / `$ENV` (the environment), files like _reads."""
+    return not any(re.search(r"\benv\b|\$ENV|\$__loc__|input_filename", a) for a in args) \
+        and _reads()(args, ctx)
+
+
+def _yq(args: list[str], ctx: ReadContext) -> bool:
+    """yq: not in place (-i), no split files, no env()/strenv() (the environment) or load() (another file)."""
+    return not any(re.search(r"\b(env|strenv|envsubst|load\w*)\b", a) for a in args) \
+        and _reads(("-i", "--inplace", "-s", "--split-exp"), values="opI")(args, ctx)
+
+
+def _find(args: list[str], ctx: ReadContext) -> bool:
+    """find prints names: no actions that run, delete or write (-exec, -ok, -delete, -fprint, -fls)."""
+    return not any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls")
+                   for a in args)
+
+
+def _date(args: list[str], ctx: ReadContext) -> bool:
+    return all(a.startswith("+") or a in ("-u", "-R", "-I", "--utc", "--iso-8601") for a in args)
+
+
+GIT_READS = {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe",
+             "shortlog"}
+GIT_BRANCH_FLAGS = {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "-l", "--list", "--show-current",
+                    "--no-color", "--no-column", "-i", "--ignore-case", "--no-abbrev"}
+GIT_BRANCH_VALUES = {"--merged", "--no-merged", "--contains", "--no-contains", "--points-at"}
+
+
+def _git(args: list[str], ctx: ReadContext) -> bool:
+    """git status|log|diff|show|branch (listing)|remote [-v]|rev-parse|ls-files|blame|describe|shortlog: no
+    -c (config that can run programs), no --output, no files outside the repository (--no-index, --contents)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C" and i + 1 < len(args):
+            i += 2
+        elif args[i] in ("--no-pager", "--no-optional-locks"):
+            i += 1
+        else:
+            return False
+    if i >= len(args) or args[i] not in GIT_READS:
+        return False
+    sub, rest = args[i], args[i + 1:]
+    if any(a.startswith(("--output", "--ext-diff", "--no-index", "--contents", "--exec", "--upload-pack"))
+           for a in rest):
+        return False
+    if sub == "remote":
+        return rest in ([], ["-v"], ["--verbose"])
+    if sub == "branch":
+        listing, k = "-l" in rest or "--list" in rest, 0
+        while k < len(rest):
+            a = rest[k]
+            if a in GIT_BRANCH_VALUES and k + 1 < len(rest):
+                k += 2
+                continue
+            if not (a in GIT_BRANCH_FLAGS or a.startswith(("--sort=", "--format=", "--color", "--column", "--abbrev=",
+                                                             "--merged=", "--contains=")) or (listing and a[:1] != "-")):
+                return False
+            k += 1
+    return True
+
+
+TOFU_PLAN_FLAGS = {"-input=false", "-no-color", "-detailed-exitcode", "-compact-warnings", "-concise",
+                   "-refresh=false", "-refresh=true", "-lock=false", "-lock=true"}
+TOFU_PLAN_VALUES = {"-var", "-var-file", "-target", "-exclude", "-out", "-parallelism", "-lock-timeout"}
+
+
+def _tofu(args: list[str], ctx: ReadContext) -> bool:
+    """tofu|terraform plan (-out into the repository or scratchpad), show <plan> (not -json: it has sensitive values
+    in clear), output (not -json/-raw), state list, validate, fmt -check, version, providers."""
+    i, chdir = 0, "."
+    while i < len(args) and args[i].startswith("-chdir="):
+        chdir, i = args[i].split("=", 1)[1], i + 1
+    if i >= len(args) or not ctx.readable(chdir):
+        return False
+    sub, rest = args[i], args[i + 1:]
+    opts = [a for a in rest if a.startswith("-")]
+    pos = [a for a in rest if not a.startswith("-")]
+    if sub == "version":
+        return set(opts) <= {"-json"} and not pos
+    if sub == "providers":
+        return not rest
+    if sub == "validate":
+        return set(opts) <= {"-json", "-no-color"} and not pos
+    if sub == "fmt":
+        return "-check" in opts and set(opts) <= {"-check", "-diff", "-recursive", "-no-color"}
+    if sub == "output":
+        return set(opts) <= {"-no-color"} and len(pos) <= 1
+    if sub == "show":
+        return set(opts) <= {"-no-color"} and len(pos) == 1 and ctx.readable(os.path.join(chdir, pos[0]))
+    if sub == "state":
+        return pos[:1] == ["list"] and all(o.startswith("-id=") for o in opts)
+    if sub != "plan":
+        return False
+    k = 0
+    while k < len(rest):
+        a = rest[k]
+        name, eq, value = a.partition("=")
+        if a in TOFU_PLAN_FLAGS:
+            k += 1
+            continue
+        if name not in TOFU_PLAN_VALUES:
+            return False
+        if not eq:
+            if k + 1 >= len(rest):
+                return False
+            value, k = rest[k + 1], k + 1
+        path = os.path.join(chdir, os.path.expanduser(value))
+        if (name == "-out" and not ctx.writable(path)) or (name == "-var-file" and not ctx.readable(path)):
+            return False
+        k += 1
+    return True
+
+
+def _packer(args: list[str], ctx: ReadContext) -> bool:
+    """packer validate|inspect|fmt -check|version."""
+    if not args:
+        return False
+    sub, rest = args[0], args[1:]
+    opts = [a for a in rest if a.startswith("-")]
+    pos = [a for a in rest if not a.startswith("-")]
+    if sub == "version":
+        return not rest
+    if sub == "fmt":
+        return "-check" in opts and set(opts) <= {"-check", "-diff", "-recursive"}
+    if sub == "inspect":
+        return not opts and len(pos) == 1
+    return sub == "validate" and all(o in ("-syntax-only", "-no-warn-undeclared-var")
+                                     or o.startswith(("-var=", "-var-file=")) for o in opts) and len(pos) == 1
+
+
+ANSIBLE_INVENTORY_VALUES = {"-i", "--inventory", "-l", "--limit", "--playbook-dir"}
+
+
+def _ansible_inventory(args: list[str], ctx: ReadContext) -> bool:
+    """ansible-inventory --list|--graph [GROUP] (not --output, which writes a file)."""
+    mode, k = None, 0
+    while k < len(args):
+        a = args[k]
+        if a in ANSIBLE_INVENTORY_VALUES and k + 1 < len(args):
+            k += 2
+            continue
+        if a in ("--list", "--graph"):
+            mode = mode or a
+        elif not (a in ("-y", "--yaml", "--toml", "--vars", "--export") or re.fullmatch(r"-v+", a)
+                  or (mode == "--graph" and not a.startswith("-"))):
+            return False
+        k += 1
+    return mode is not None
+
+
+def _ansible_lint(args: list[str], ctx: ReadContext) -> bool:
+    return _options_ok(args, ("--fix", "--write", "--generate-ignore"))
+
+
+ANSIBLE_PLAYBOOK_VALUES = {"-i", "--inventory", "-l", "--limit", "-t", "--tags", "--skip-tags", "-e", "--extra-vars",
+                           "-f", "--forks", "-u", "--user"}
+
+
+def _ansible_playbook(args: list[str], ctx: ReadContext) -> bool:
+    """ansible-playbook --check (or --syntax-check, --list-*) of playbooks in the repository whose tasks, and those of
+    their local roles, all honour check mode: no `check_mode: false` task (it runs even in check mode), no pipe
+    lookup (it runs on this Mac while templating). Extra vars must not touch check mode or connection variables."""
+    check = listing = False
+    books, k = [], 0
+    while k < len(args):
+        a = args[k]
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        if a in ("--check", "-C"):
+            check = True
+        elif a in ("--syntax-check", "--list-hosts", "--list-tasks", "--list-tags"):
+            listing = True
+        elif a in ("--diff", "-D", "-b", "--become") or re.fullmatch(r"-v+", a):
+            pass
+        elif name in ANSIBLE_PLAYBOOK_VALUES:
+            if not eq:
+                if k + 1 >= len(args):
+                    return False
+                value, k = args[k + 1], k + 1
+            if name in ("-e", "--extra-vars") and (re.search(r"check_mode|ansible_", value)
+                                                    or (value.startswith("@") and not ctx.readable(value[1:]))):
+                return False
+            if name in ("-i", "--inventory") and not ctx.readable(value):
+                return False
+        elif a.startswith("-"):
+            return False
+        else:
+            books.append(a)
+        k += 1
+    if not books or not all(ctx.readable(b) and ctx.resolved(b).is_file() for b in books):
+        return False
+    if listing and not check:
+        return True
+    return check and all(check_safe_playbook(ctx.resolved(b), ctx.repo) for b in books)
+
+
+CHECK_MODE_OFF_RE = re.compile(r"^[\s-]*check_mode\s*:\s*(?!(true|yes|on)\s*(#.*)?$)\S", re.I | re.M)
+PIPE_LOOKUP_RE = re.compile(r"""\b(lookup|query|q)\s*\(\s*['"](ansible\.builtin\.)?pipe['"]""")
+INCLUDE_RE = re.compile(r"^[\s-]*(?:ansible\.builtin\.)?(import_playbook|include_tasks|import_tasks|include)\s*:"
+                        r"[ \t]*(.*)$", re.M)
+PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-safe
+
+
+def check_safe_playbook(playbook: Path, repo: Path) -> bool:
+    """The playbook, the files it imports or includes, and every local role whose name it (or a scanned file)
+    mentions, have no task that runs in check mode (`check_mode: false`) and no pipe lookup; an include whose file
+    can't be found, or is templated, makes it unsafe."""
+    roots = [d / "roles" for d in [playbook.parent, *playbook.parents] if d.is_relative_to(repo)]
+    roles = {r.name: r for d in roots if d.is_dir() for r in d.iterdir() if r.is_dir()}
+    todo, seen, scanned_roles = [playbook], set(), set()
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        if len(seen) > PLAYBOOK_SCAN_LIMIT:
+            return False
+        try:
+            text = read_regular(f, 2_000_000)
+        except OSError:
+            return False
+        if CHECK_MODE_OFF_RE.search(text) or PIPE_LOOKUP_RE.search(text):
+            return False
+        if f.suffix not in (".yml", ".yaml"):
+            continue
+        for m in INCLUDE_RE.finditer(text):
+            target = m.group(2).strip().strip("'\"")
+            if not target:   # the dict form: `include_tasks:` then `file: x.yml` on a following line
+                nxt = re.match(r"(?:\s*\n)*\s*file\s*:\s*(\S+)", text[m.end():])
+                target = nxt.group(1).strip("'\"") if nxt else ""
+            if not target or "{{" in target:
+                return False
+            found = next((c for c in (f.parent / target, playbook.parent / target, f.parent.parent / "tasks" / target)
+                          if c.is_file()), None)
+            if found is None:
+                return False
+            todo.append(found)
+        for name, d in roles.items():
+            if name not in scanned_roles and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text):
+                scanned_roles.add(name)
+                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")]
+    return True
+
+
+LOCAL_READS = {
+    "cat": _reads(), "head": _reads(), "tail": _reads(), "grep": _reads(), "egrep": _reads(), "fgrep": _reads(),
+    "rg": _reads(("--pre",)), "jq": _jq, "yq": _yq, "diff": _reads(), "nl": _reads(),
+    "sort": _reads(("-o", "--output", "--compress-program"), values="ktST"), "uniq": _reads(max_pos=1), "cut": _reads(),
+    "tr": _anywhere(), "column": _reads(), "wc": _anywhere(),
+    "ls": _anywhere(), "stat": _anywhere(), "file": _anywhere(("-C",), values="mfFeP"), "du": _anywhere(), "df": _anywhere(),
+    "find": _find, "pwd": _anywhere(), "basename": _anywhere(), "dirname": _anywhere(), "realpath": _anywhere(),
+    "which": _anywhere(), "echo": _anywhere(), "printf": _anywhere(), "true": _anywhere(), "date": _date,
+    "uname": _anywhere(), "whoami": _no_args, "id": _anywhere(), "hostname": _no_args, "uptime": _no_args,
+    "sw_vers": _anywhere(),
+    "git": _git, "tofu": _tofu, "terraform": _tofu, "packer": _packer,
+    "ansible-inventory": _ansible_inventory, "ansible-lint": _ansible_lint, "ansible-playbook": _ansible_playbook,
+}
 
 
 AUTO_ALLOW_REASON = ("homelab-manager guard: a read-only command (permissions.auto_allow_readonly in homelab.yaml)")
