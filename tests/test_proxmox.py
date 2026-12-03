@@ -184,6 +184,57 @@ class InventoryErrorTests(unittest.TestCase):
         self.assertIsInstance(e.exception, SystemExit)   # scripts that don't catch it still end with the message
 
 
+class ProxmoxGetTests(unittest.TestCase):
+    """proxmox_inventory.py get <api-path> (GitHub issue #244): one GET, the JSON answer printed."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import proxmox_inventory
+        self.inv = proxmox_inventory
+
+    def run_get(self, *argv):
+        import argparse
+        a = argparse.Namespace(cmd="get", path=argv[0], param=list(argv[1:]))
+        calls = []
+
+        def fake_get(pve, path, _method="GET", **params):
+            calls.append((path, _method, params, pve.token_id))
+            return {"name": "app01", "note": "line\x1b[31m"}
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(self.inv.PVE, "get", fake_get), \
+                unittest.mock.patch.object(self.inv.hmlib, "proxmox_site", return_value={"tokens": {}}), \
+                unittest.mock.patch.object(self.inv.hmlib, "proxmox_token_name", return_value="proxmox-ro"), \
+                unittest.mock.patch.object(self.inv.hmlib, "read_secret", return_value="homelab@pve!ro=s3cret"), \
+                unittest.mock.patch.object(self.inv.hmlib, "pick_endpoint", return_value="https://pve.example:8006"), \
+                unittest.mock.patch.object(self.inv.hmlib, "proxmox_ssl_context", return_value=None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.inv.cmd_get({}, a)
+        return rc, out.getvalue(), err.getvalue(), calls
+
+    def test_get_prints_json(self):
+        rc, out, _, calls = self.run_get("/nodes/pve1/qemu/101/config", "current=1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [("/nodes/pve1/qemu/101/config", "GET", {"current": "1"}, "homelab@pve!ro")])
+        self.assertEqual(json.loads(out), {"name": "app01", "note": "line\x1b[31m"})
+        self.assertNotIn("\x1b", out)   # escaped: no terminal control from Proxmox data
+        self.assertNotIn("s3cret", out)
+
+    def test_get_refuses_paths(self):
+        for path in ("nodes", "/nodes/../access", "/nodes?x=1", "/nodes/pve1/qemu/101/agent/file-read",
+                     "/nodes/pve1/storage/pbs/file-restore/download", "/nodes/pve1/termproxy", "/a b"):
+            rc, out, err, calls = self.run_get(path)
+            self.assertEqual((rc, calls), (2, []), path)
+        rc, _, err, calls = self.run_get("/version", "novalue")
+        self.assertEqual((rc, calls), (2, []))
+        self.assertIn("KEY=VALUE", err)
+
+    def test_get_caps_output(self):
+        with unittest.mock.patch.object(self.inv, "GET_MAX_CHARS", 10):
+            rc, out, err, _ = self.run_get("/version")
+        self.assertEqual((rc, len(out)), (0, 11))
+        self.assertIn("only the first 10", err)
+
+
 class StorageHealthCollectTests(unittest.TestCase):
     """GitHub issues #151, #152: ZFS, disks, replication, Ceph and PBS datastores, from recorded (invented) answers."""
 

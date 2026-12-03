@@ -1341,6 +1341,20 @@ class ReadonlyTests(unittest.TestCase):
             f"{ws} '$x' -- python3 {self.S}/issues.py list", f"{ws} x -- python3 /tmp/mine.py",
             f"{ws} x -- curl https://example.com"])
 
+    def test_proxmox_get(self):  # GitHub issue #244, phase 2
+        ws = f"python3 {self.S}/with_secrets.py"
+        self.check(allowed=[self.py("proxmox_inventory.py", "get /cluster/resources"),
+                            self.py("proxmox_inventory.py", "--site home get /nodes/pve1/qemu/101/config"),
+                            self.py("proxmox_inventory.py", "get /nodes --param type=vm --secret proxmox-admin"),
+                            f"{ws} proxmox-ro -- " + self.py("proxmox_inventory.py", "get /version")],
+                   refused=[self.py("proxmox_inventory.py", "get"), self.py("proxmox_inventory.py", "get /a /b"),
+                            self.py("proxmox_inventory.py", "get nodes"),
+                            self.py("proxmox_inventory.py", "get /nodes/../access"),
+                            self.py("proxmox_inventory.py", "get /nodes/pve1/qemu/101/agent/file-read"),
+                            self.py("proxmox_inventory.py", "get /nodes/pve1/storage/b/file-restore/download"),
+                            self.py("proxmox_inventory.py", "get /nodes --out x.json"),
+                            self.py("proxmox_inventory.py", "put /nodes")])
+
     def test_command_line_parser(self):
         line = guard.CommandLine("a 'b c' \"d e\" f\\ g 2>&1 >out.txt | h && i; j || k\nl")
         self.assertTrue(line.ok)

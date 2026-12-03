@@ -7,6 +7,8 @@
                          # offline: the VMID for a new guest (vmid_scheme or the next free ID in
                          # vmid_ranges, the site's own when it has them), checked against that site's
                          # snapshot and OpenTofu environment
+    proxmox_inventory.py get <api-path> [--param KEY=VALUE …] [--site NAME] [--secret NAME]
+                         # one read-only API GET (e.g. /nodes/pve1/qemu/101/config), its JSON answer printed
 
 Uses only GET requests with the read-only API token from the keychain
 (homelab.yaml: proxmox.tokens.read_only → secrets.<name>). Writes a JSON snapshot
@@ -900,6 +902,47 @@ def summary(inv: dict, cfg: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+GET_PATH_RE = re.compile(r"/[A-Za-z0-9_./:@-]*")
+# GETs that read files out of a guest or a backup, or open a console: never through `get`
+GET_PATH_DENY_RE = re.compile(r"(file-read|file-restore|exec-status|/agent/exec|vncwebsocket|termproxy|spiceproxy)")
+GET_MAX_CHARS = 200_000
+
+
+def get_path_problem(path: str) -> str | None:
+    """Why `get` refuses this API path (GitHub issue #244), else None."""
+    if not GET_PATH_RE.fullmatch(path) or ".." in path:
+        return "an API path such as /nodes/pve1/qemu/101/config (letters, digits and _ . / : @ - only, no ..)"
+    if GET_PATH_DENY_RE.search(path):
+        return "reads files out of a guest or a backup, or opens a console: not through get"
+    return None
+
+
+def cmd_get(cfg: dict, a) -> int:
+    """One read-only API GET (GitHub issue #244): the answer's `data` as JSON, so ad-hoc questions need no scratch
+    script with a token. Only GET (PVE.get); --secret picks another token, which still only reads."""
+    why = get_path_problem(a.path)
+    params = {}
+    for p in a.param:
+        key, eq, value = p.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+            why = why or f"--param {p!r}: KEY=VALUE"
+        params[key] = value
+    if why:
+        print(f"proxmox_inventory get: {why}", file=sys.stderr)
+        return 2
+    px = hmlib.proxmox_site(cfg, getattr(a, "site", None))
+    token = hmlib.read_secret(cfg, getattr(a, "secret", None) or hmlib.proxmox_token_name(px, "read_only"))
+    data = PVE(hmlib.pick_endpoint(px), token, hmlib.proxmox_ssl_context(cfg, px)).get(a.path, **params)
+    text = json.dumps(data, indent=2, sort_keys=True)   # escapes control characters in what Proxmox returned
+    if len(text) > GET_MAX_CHARS:
+        print(text[:GET_MAX_CHARS])
+        print(f"proxmox_inventory get: the answer has {len(text)} characters; only the first {GET_MAX_CHARS} are "
+              f"shown (narrow it with --param or a longer path)", file=sys.stderr)
+    else:
+        print(text)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--secret", help="secret name (default: proxmox.tokens.read_only)")
@@ -913,9 +956,17 @@ def main():
     ap.add_argument("--all-sites", action="store_true", help="read every site that has a Proxmox")
     ap.add_argument("--ip", help="with --next-vmid: the new guest's static IP (for vmid_scheme)")
     ap.add_argument("--vlan", help="with --next-vmid: the new guest's VLAN tag or name from network.vlans (vmid_scheme)")
+    sub = ap.add_subparsers(dest="cmd")
+    g = sub.add_parser("get", help="one read-only API GET; prints its JSON answer")
+    g.add_argument("path", help="API path below /api2/json, e.g. /cluster/resources")
+    g.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="query parameter (repeatable)")
+    g.add_argument("--site", default=argparse.SUPPRESS, help="the site's Proxmox (default: the default site)")
+    g.add_argument("--secret", default=argparse.SUPPRESS, help="secret name (default: proxmox.tokens.read_only)")
     a = ap.parse_args()
     try:
         cfg = hmlib.load_config()
+        if a.cmd == "get":
+            return cmd_get(cfg, a)
         if a.next_vmid:
             s = hmlib.site(cfg, a.site)
             print(hmlib.next_vmid(hmlib.site_config(cfg, a.site), a.next_vmid, used_vmids(cfg, a.site), ip=a.ip,
