@@ -16,6 +16,7 @@ Read-only (token zabbix-ro):
     zabbix_api.py audit [--no-write]             # security and health of the Zabbix setup → discovery/zabbix-audit.json
 Writes (token zabbix-rw, the guard asks; zabbix-admin for objects only a Super admin may change):
     zabbix_api.py plan [--out zabbix/plan.json] [--admin]   # diff of zabbix/config.yaml against the server (rw token reads)
+                       [--rotate-psk]                       # write agent PSKs again (Zabbix never returns them)
     zabbix_api.py apply zabbix/plan.json                    # exactly that plan, refused if the server changed since
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix

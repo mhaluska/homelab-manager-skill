@@ -423,6 +423,136 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(any("Zabbix 7.0" in e for e in p.errors))
 
 
+PSK = "0123456789abcdef0123456789abcdef0123456789abcdef"
+PSK_CFG = {**CFG, "zabbix": {**CFG["zabbix"], "agent": {"psk_identity": "PSK home", "psk_secret": "zabbix-psk"}},
+           "secrets": {**CFG["secrets"], "zabbix-psk": {"service": "z", "kind": "env", "env": "ZABBIX_PSK"}}}
+
+
+class EncryptionTests(unittest.TestCase):   # GitHub issue #230
+    def plan(self, conf, data=None, cfg=PSK_CFG, admin=False, rotate=False):
+        c = FakeZabbix(data)
+        st = zbx_sync.read_state(c, c if admin else None)
+        return zbx_sync.build_plan(cfg, conf, st, INV, admin=admin, rotate_psk=rotate)
+
+    def data(self, connect="1", accept="1"):
+        d = base_data()
+        d["host"][0].update(tls_connect=connect, tls_accept=accept)
+        return d
+
+    def test_numeric_values(self):
+        want = zbx_sync.encryption_want(PSK_CFG, "x", {"connect": "psk", "accept": ["unencrypted", "psk"]})
+        self.assertEqual((want["connect"], want["accept"], want["psk"]), ("2", "3", True))
+        self.assertEqual((want["identity"], want["secret"]), ("PSK home", "zabbix-psk"))   # zabbix.agent defaults
+        want = zbx_sync.encryption_want(PSK_CFG, "x", {"accept": "psk", "psk_identity": "own", "psk_secret": "snmp"})
+        self.assertEqual((want["connect"], want["accept"], want["identity"], want["secret"]), ("1", "2", "own", "snmp"))
+        want = zbx_sync.encryption_want(CFG, "x", {})
+        self.assertEqual((want["connect"], want["accept"], want["psk"]), ("1", "1", False))
+        self.assertEqual(zbx_sync.encryption_want(CFG, "x", {"connect": "psk"})["accept"], "2")   # accept = connect
+        self.assertEqual(zbx_sync.tls_label("3", True), "unencrypted+psk")
+        self.assertEqual(zbx_sync.tls_label("2"), "psk")
+        for bad in ({"connect": "cert"}, {"accept": []}, {"accept": ["certificate"]}, {"tls_psk": "x"}, "psk"):
+            with self.assertRaises(zbx_sync.PlanError):
+                zbx_sync.encryption_want(PSK_CFG, "x", bad)
+        with self.assertRaises(zbx_sync.PlanError):
+            zbx_sync.encryption_want(PSK_CFG, "autoregistration", {"connect": "psk"}, host=False)
+
+    def test_update_and_new_host_write_identity_and_secret_reference(self):
+        conf = {"defaults": {"encryption": {"accept": ["unencrypted", "psk"]}},
+                "hosts": {"web1": {}, "new1": {"groups": ["Home/KVM"], "encryption": {"connect": "psk",
+                                                                                      "accept": ["psk"]}}}}
+        p = self.plan(conf, self.data())
+        self.assertEqual(p.errors, [])
+        by = {o["target"]: o for o in p.ops}
+        self.assertEqual(by["web1"]["params"], {"hostid": "10001", "tls_connect": "1", "tls_accept": "3",
+                                                "tls_psk_identity": "PSK home",
+                                                "tls_psk": {"$secret": "zabbix-psk"}})
+        self.assertIn("encryption accept unencrypted → unencrypted+psk", by["web1"]["changes"])
+        self.assertIn("writes PSK identity 'PSK home' and PSK (from secret zabbix-psk)", by["web1"]["changes"])
+        create = by["new1"]["params"]
+        self.assertEqual((create["tls_connect"], create["tls_accept"], create["tls_psk"]),
+                         ("2", "2", {"$secret": "zabbix-psk"}))
+        self.assertIn("encryption connect psk, accept psk", by["new1"]["changes"])
+        self.assertEqual(zbx_sync.plan_secrets(p.ops), ["zabbix-psk"])
+        text = zbx_sync.plan_text(p)
+        self.assertIn("PSK (from secret zabbix-psk)", text)
+        for blob in (text, json.dumps(p.ops), zbx_sync.fingerprint(p.ops)):
+            self.assertNotIn(PSK, blob)
+        # the server already accepts both: nothing to do (the PSK isn't readable, so it isn't compared) …
+        p = self.plan({"hosts": {"web1": {"encryption": {"accept": ["unencrypted", "psk"]}}}}, self.data("1", "3"))
+        self.assertEqual(p.ops, [])
+        # … unless --rotate-psk: identity and PSK only
+        p = self.plan({"hosts": {"web1": {"encryption": {"accept": ["unencrypted", "psk"]}}}}, self.data("1", "3"),
+                      rotate=True)
+        self.assertEqual(p.ops[0]["params"], {"hostid": "10001", "tls_psk_identity": "PSK home",
+                                              "tls_psk": {"$secret": "zabbix-psk"}})
+        self.assertIn("(--rotate-psk)", p.ops[0]["changes"][-1])
+        # the last step of a rollout: connect with PSK, accept only PSK
+        p = self.plan({"hosts": {"web1": {"encryption": {"connect": "psk", "accept": "psk"}}}}, self.data("1", "3"))
+        self.assertIn("encryption connect unencrypted → psk, accept unencrypted+psk → psk", p.ops[0]["changes"])
+        # back to unencrypted: no PSK needed
+        p = self.plan({"hosts": {"web1": {"encryption": {}}}}, self.data("2", "2"), cfg=CFG)
+        self.assertEqual(p.ops[0]["params"], {"hostid": "10001", "tls_connect": "1", "tls_accept": "1"})
+
+    def test_missing_psk_settings_are_plan_errors(self):
+        conf = {"hosts": {"web1": {"encryption": {"connect": "psk"}}}}
+        p = self.plan(conf, self.data(), cfg=CFG)
+        self.assertEqual(p.ops, [])
+        self.assertTrue(any("psk_identity and psk_secret" in e for e in p.errors), p.errors)
+        p = self.plan({"hosts": {"web1": {"encryption": {"connect": "psk", "psk_secret": "nope"}}}}, self.data())
+        self.assertTrue(any("'nope' is not defined" in e for e in p.errors), p.errors)
+        p = self.plan({"hosts": {"new1": {"groups": ["Home/KVM"], "encryption": {"accept": "psk"}}}}, cfg=CFG)
+        self.assertEqual(p.ops, [])                                         # no host without its PSK
+        self.assertTrue(any("hosts.new1.encryption" in e for e in p.errors))
+        p = self.plan({"hosts": {"web1": {"encryption": {"connect": "certificate"}}}}, self.data())
+        self.assertTrue(any("connect is unencrypted or psk" in e for e in p.errors))
+        # unchanged PSK hosts plan nothing even without the PSK settings (what init-config writes)
+        p = self.plan({"hosts": {"web1": {"encryption": {"connect": "psk", "accept": ["psk"]}}}}, self.data("2", "2"),
+                      cfg=CFG)
+        self.assertEqual((p.ops, p.errors), ([], []))
+
+    def test_init_config_records_psk_hosts_only(self):
+        self.assertEqual(zbx_sync.init_encryption({"tls_connect": "2", "tls_accept": "3"}),
+                         {"connect": "psk", "accept": ["unencrypted", "psk"]})
+        self.assertEqual(zbx_sync.init_encryption({"tls_connect": "1", "tls_accept": "2"}),
+                         {"connect": "unencrypted", "accept": ["psk"]})
+        for h in ({"tls_connect": "1", "tls_accept": "1"}, {}, {"tls_connect": "4", "tls_accept": "4"},
+                  {"tls_connect": "2", "tls_accept": "6"}):
+            self.assertIsNone(zbx_sync.init_encryption(h), h)
+
+    def test_autoregistration(self):
+        data = base_data()
+        data["autoregistration"] = {"tls_accept": "1"}
+        conf = {"autoregistration": {"accept": ["unencrypted", "psk"]}}
+        p = self.plan(conf, data)
+        self.assertEqual(p.ops, [])
+        self.assertTrue(any("autoregistration" in n and "--admin" in n for n in p.notes))
+        p = self.plan(conf, data, admin=True)
+        self.assertEqual(p.errors, [])
+        op = p.ops[0]
+        self.assertEqual((op["method"], op["admin"]), ("autoregistration.update", True))
+        self.assertEqual(op["params"], {"tls_accept": "3", "tls_psk_identity": "PSK home",
+                                        "tls_psk": {"$secret": "zabbix-psk"}})
+        zbx_sync.check_ids(op, p)
+        self.assertNotIn(PSK, zbx_sync.plan_text(p))
+        data["autoregistration"] = {"tls_accept": "3"}
+        self.assertEqual(self.plan(conf, data, admin=True).ops, [])
+        p = self.plan(conf, data, admin=True, rotate=True)
+        self.assertEqual(set(p.ops[0]["params"]), {"tls_psk_identity", "tls_psk"})
+        p = self.plan(conf, data, cfg=CFG, admin=True, rotate=True)
+        self.assertTrue(any("psk_identity and psk_secret" in e for e in p.errors))
+
+        class NoRights(FakeZabbix):
+            def call(self, method, params=None):
+                if method == "autoregistration.get":
+                    raise zbxlib.ZabbixError("No permissions to call \"autoregistration.get\".")
+                return super().call(method, params)
+        c = NoRights(data)
+        p = zbx_sync.build_plan(PSK_CFG, conf, zbx_sync.read_state(c, c), INV, admin=True)
+        self.assertTrue(any("Super admin" in e for e in p.errors), p.errors)
+        p = zbx_sync.build_plan(PSK_CFG, {}, zbx_sync.read_state(c, c), INV, admin=True)
+        self.assertEqual(p.errors, [])                                      # only when config.yaml asks for it
+
+
 class ApplyTests(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -453,6 +583,57 @@ class ApplyTests(unittest.TestCase):
         macro = c.writes[2][1]
         self.assertEqual(macro["hostid"], "90002")
         self.assertEqual(macro["value"], "s3cret")
+
+    def test_psk_resolves_at_apply_and_must_be_hex(self):  # GitHub issue #230
+        cfg = {**PSK_CFG, "_root": str(self.d)}
+        self.write_conf({"hosts": {"web1": {"encryption": {"connect": "psk", "accept": ["unencrypted", "psk"]}}}})
+        c = FakeZabbix(role="rw")
+        plan, st = zbx_sync.compute(cfg, c, None, INV, False)
+        self.assertEqual(plan.errors, [])
+        res = zbx_sync.Resolver(c, st, cfg, env={"ZABBIX_PSK": PSK})
+        op = plan.ops[0]
+        zbx_sync.check_psk(op, res)
+        zbx_sync.check_ids(op, plan)
+        c.call(op["method"], res(op["params"]))
+        self.assertEqual(c.writes, [("host.update", {"hostid": "10001", "tls_connect": "2", "tls_accept": "3",
+                                                     "tls_psk_identity": "PSK home", "tls_psk": PSK})])
+        for bad in ("not-hex-" * 5, "abc123"):
+            with self.assertRaises(zbx_sync.PlanError) as cm:
+                zbx_sync.check_psk(op, zbx_sync.Resolver(c, st, cfg, env={"ZABBIX_PSK": bad}))
+            self.assertNotIn(bad, str(cm.exception))
+        with self.assertRaises(zbx_sync.PlanError):
+            zbx_sync.check_psk(op, zbx_sync.Resolver(c, st, cfg, env={}))
+
+    def test_rotate_psk_is_saved_with_the_plan_and_rebuilt_by_apply(self):  # GitHub issue #230
+        import argparse
+        from unittest import mock
+        cfg = {**PSK_CFG, "_root": str(self.d)}
+        self.write_conf({"hosts": {"web1": {"encryption": {"accept": ["unencrypted", "psk"]}}}})
+        data = base_data()
+        data["host"][0].update(tls_connect="1", tls_accept="3")
+        clients = []
+
+        def connect(cfg, role="ro", env=None):
+            clients.append(FakeZabbix(data, role=role))
+            return clients[-1]
+
+        plan_args = dict(out=None, admin=False, rotate_psk=False)
+        with mock.patch.object(zbxlib, "connect", connect), \
+                mock.patch.object(zabbix_api, "inventory", lambda root, cfg: INV), \
+                mock.patch.dict("os.environ", {"ZABBIX_PSK": PSK}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(zbx_sync.cmd_plan(argparse.Namespace(**plan_args), cfg), 0)
+            self.assertIn("No changes", out.getvalue())
+            self.assertEqual(zbx_sync.cmd_plan(argparse.Namespace(**{**plan_args, "rotate_psk": True}), cfg), 0)
+            saved = json.loads((self.d / "zabbix" / "plan.json").read_text())
+            self.assertTrue(saved["rotate_psk"])
+            self.assertNotIn(PSK, json.dumps(saved))
+            self.assertIn("with_secrets.py zabbix-rw zabbix-psk --", out.getvalue())
+            self.assertEqual(zbx_sync.cmd_apply(argparse.Namespace(plan_file=str(self.d / "zabbix" / "plan.json")),
+                                                cfg), 0)
+        self.assertEqual(clients[-1].writes, [("host.update", {"hostid": "10001", "tls_psk_identity": "PSK home",
+                                                               "tls_psk": PSK})])
+        self.assertNotIn(PSK, out.getvalue())
 
     def test_missing_secret_fails_before_writes(self):
         res = zbx_sync.Resolver(FakeZabbix(role="rw"), zbx_sync.read_state(FakeZabbix()), self.cfg, env={})

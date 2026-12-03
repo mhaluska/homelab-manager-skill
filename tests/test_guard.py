@@ -985,6 +985,7 @@ class GuardConfigTests(unittest.TestCase):
             self.assertEqual(self.d(cmd), "ask", cmd)
         r = "python3 /p/with_secrets.py zabbix-ro -- python3 /p/zabbix_api.py"
         for cmd in (f"{r} discover", f"{r} plan", f"{r} problems --min high", f"{r} maintenance list",
+                    f"{r} plan --admin --rotate-psk",   # only a plan: apply is what asks (GitHub issue #230)
                     f"{r} templates", f"{w} template-import zabbix/templates/a.yaml --compare", f"{r} export",
                     f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example"):
             self.assertIsNone(self.d(cmd), cmd)

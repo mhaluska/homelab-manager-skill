@@ -1,6 +1,6 @@
 """Monitoring config as data: zabbix/config.yaml → plan → apply (GitHub issues #168, #170, #171, #174).
 
-    zabbix_api.py plan [--out zabbix/plan.json] [--admin]
+    zabbix_api.py plan [--out zabbix/plan.json] [--admin] [--rotate-psk]
     zabbix_api.py apply zabbix/plan.json
     zabbix_api.py init-config [--dry-run]
 
@@ -12,6 +12,9 @@ Rules:
 - `plan` only reads (read-only token). `apply` (read-write token; admin token for global objects) re-reads the
   server, rebuilds the plan and refuses unless it is exactly the saved one; writes then go only to the ids that plan
   resolved. Secret values (`{secret: <name>}`) come from the environment with_secrets.py fills, never from a file.
+- Agent encryption (`encryption:`, `autoregistration:`; GitHub issue #230): the API never returns a PSK or its
+  identity (write-only), so a plan compares only connect/accept. Identity and PSK are written with a new host, when
+  connect or accept change, and with `plan --rotate-psk`.
 """
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ CONFIG = Path("zabbix") / "config.yaml"
 PLAN = Path("zabbix") / "plan.json"
 PLAN_VERSION = 1
 HOST_KEYS = {"name", "groups", "templates", "tags", "macros", "inventory", "interfaces", "proxy", "status",
-             "description", "unlink"}
+             "description", "unlink", "encryption"}
 ADMIN_KINDS = ("global_macros", "action", "mediatype", "drule", "regexp")
 OBJECT_API = {"action": ("action", "actionid", {"selectFilter": "extend", "selectOperations": "extend",
                                                   "selectRecoveryOperations": "extend",
@@ -102,6 +105,68 @@ def is_secret(v) -> bool:
     return isinstance(v, dict) and "secret" in v
 
 
+# --------------------------------------------------------------------------- agent encryption (#230)
+
+TLS_CONNECT = {"unencrypted": "1", "psk": "2"}       # host tls_connect; 4 (certificate) is not managed here
+TLS_ACCEPT = {"unencrypted": 1, "psk": 2}            # host and autoregistration tls_accept: a bitmask
+TLS_NAMES = {1: "unencrypted", 2: "psk", 4: "certificate"}
+ENCRYPTION_KEYS = ("connect", "accept", "psk_identity", "psk_secret")
+
+
+def tls_label(value, bitmask: bool = False) -> str:
+    """unencrypted, psk, unencrypted+psk … for a tls_connect value or a tls_accept bitmask."""
+    try:
+        v = int(value or 1)
+    except (TypeError, ValueError):
+        return str(value)
+    if not bitmask:
+        return TLS_NAMES.get(v, str(v))
+    return "+".join(TLS_NAMES[b] for b in (1, 2, 4) if v & b) or str(v)
+
+
+def encryption_want(cfg: dict, where: str, e, host: bool = True) -> dict:
+    """An `encryption:` entry (or `autoregistration:` with host=False, which has no connect) as API values:
+    {"connect": "2", "accept": "3", "psk": True, "identity": …, "secret": …}. psk_identity and psk_secret default
+    to zabbix.agent.psk_identity / psk_secret in homelab.yaml, the pair the zabbix_agent2 role writes."""
+    keys = ENCRYPTION_KEYS if host else ENCRYPTION_KEYS[1:]
+    if not isinstance(e, dict):
+        raise PlanError(f"{where}: a mapping ({', '.join(keys)})")
+    bad = sorted(set(e) - set(keys))
+    if bad:
+        raise PlanError(f"{where}: unknown key(s) {', '.join(bad)} (allowed: {', '.join(keys)})")
+    connect = str(e.get("connect", "unencrypted")).lower()
+    if connect not in TLS_CONNECT:
+        raise PlanError(f"{where}: connect is unencrypted or psk (certificates stay in the Zabbix UI)")
+    acc = e.get("accept", [connect] if host else ["unencrypted"])
+    acc = [str(a).lower() for a in ([acc] if isinstance(acc, str) else acc or [])]
+    if not acc or any(a not in TLS_ACCEPT for a in acc):
+        raise PlanError(f"{where}: accept is a list of unencrypted and/or psk")
+    mask = 0
+    for a in acc:
+        mask |= TLS_ACCEPT[a]
+    agent = hmlib.get(cfg, "zabbix.agent") or {}
+    return {"connect": TLS_CONNECT[connect], "accept": str(mask), "psk": connect == "psk" or bool(mask & 2),
+            "identity": str(e.get("psk_identity") or agent.get("psk_identity") or ""),
+            "secret": str(e.get("psk_secret") or agent.get("psk_secret") or "")}
+
+
+def psk_params(cfg: dict, where: str, enc: dict) -> tuple[dict, str]:
+    """tls_psk_identity and tls_psk for a write (the PSK as a secret reference, never its value), and the plan
+    text for them."""
+    if not enc["identity"] or not enc["secret"]:
+        raise PlanError(f"{where}: PSK needs psk_identity and psk_secret (in the entry, or zabbix.agent.psk_identity "
+                        "and zabbix.agent.psk_secret in homelab.yaml)")
+    secret_env(cfg, enc["secret"])
+    return ({"tls_psk_identity": enc["identity"], "tls_psk": {"$secret": enc["secret"]}},
+            f"PSK identity {enc['identity']!r} and PSK (from secret {enc['secret']})")
+
+
+def psk_ok(value) -> bool:
+    """What Zabbix takes as a PSK: at least 32 hex digits."""
+    v = str(value or "").strip()
+    return len(v) >= 32 and all(ch in "0123456789abcdefABCDEF" for ch in v)
+
+
 # --------------------------------------------------------------------------- server state
 
 def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
@@ -144,6 +209,12 @@ def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
                                                                          if mfa_api(st["version"]) else [])}) or []}
         st["mfa_methods"] = ({m["name"]: m["mfaid"] for m in admin.call("mfa.get", {"output": ["mfaid", "name"]}) or []}
                              if mfa_api(st["version"]) else None)
+        # autoregistration TLS (GitHub issue #230): Super admin only; its PSK identity and PSK are write-only
+        try:
+            ar = admin.call("autoregistration.get", {"output": "extend"})
+            st["autoregistration"] = ar if isinstance(ar, dict) else {}
+        except zbxlib.ZabbixError as e:
+            st["autoregistration"] = {"_error": str(e)}
     return st
 
 
@@ -218,7 +289,8 @@ def macro_ops(plan: Plan, kind: str, target: str, owner_ref: dict, actual: list[
 
 # --------------------------------------------------------------------------- the plan
 
-def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: bool = False) -> Plan:
+def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: bool = False,
+               rotate_psk: bool = False) -> Plan:
     z = zbxlib.settings(cfg)
     scope = zbxlib.Scope(z)
     plan = Plan()
@@ -348,14 +420,15 @@ def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: boo
                 continue
             plan_new_host(plan, z, name, inv.get(name, {}), want, domain, cfg)
         else:
-            plan_host_update(plan, scope, name, zh, want, status, st, cfg)
-    if not admin and any(conf.get(k) for k in ("global_macros", "objects")):
-        plan.notes.append("global_macros / objects: skipped — plan with --admin (zabbix-admin token) to include them")
+            plan_host_update(plan, scope, name, zh, want, status, st, cfg, rotate_psk)
+    if not admin and any(conf.get(k) for k in ("global_macros", "objects", "autoregistration")):
+        plan.notes.append("global_macros / objects / autoregistration: skipped — plan with --admin (zabbix-admin "
+                          "token) to include them")
 
     plan_web(plan, conf, st, m, scope)
     plan_services(plan, conf, st)
     if admin:
-        plan_admin(plan, conf, st, cfg)
+        plan_admin(plan, conf, st, cfg, rotate_psk)
     return plan
 
 
@@ -412,16 +485,31 @@ def plan_new_host(plan: Plan, z: dict, name: str, inv: dict, want: dict, domain:
         params["inventory"] = {k: str(v) for k, v in want["inventory"].items()}
     if want.get("proxy"):
         params.update({"monitored_by": "1", "proxyid": {"$proxy": want["proxy"]}})
+    enc_text = []
+    if "encryption" in want:
+        where = f"hosts.{name}.encryption"
+        try:
+            enc = encryption_want(cfg, where, want["encryption"])
+            params.update({"tls_connect": enc["connect"], "tls_accept": enc["accept"]})
+            enc_text.append(f"encryption connect {tls_label(enc['connect'])}, accept {tls_label(enc['accept'], True)}")
+            if enc["psk"]:
+                p, text = psk_params(cfg, where, enc)
+                params.update(p)
+                enc_text.append(f"writes {text}")
+        except PlanError as e:
+            plan.errors.append(str(e))
+            return
     plan.add("host", "create", name, "host.create", params,
              [f"+ host {tech} in {', '.join(want['groups'])}"]
              + ([f"templates {', '.join(want.get('templates'))}"] if want.get("templates") else [])
-             + [f"interfaces {', '.join(i.get('type', 'agent') for i in ifaces) or 'none (active agent only)'}"])
+             + [f"interfaces {', '.join(i.get('type', 'agent') for i in ifaces) or 'none (active agent only)'}"]
+             + enc_text)
     for macro, val in sorted((want.get("macros") or {}).items()):
         macro_ops(plan, "host", name, {"$host": tech}, [], {macro: val})
 
 
 def plan_host_update(plan: Plan, scope: zbxlib.Scope, name: str, zh: dict, want: dict, status: str, st: dict,
-                     cfg: dict):
+                     cfg: dict, rotate_psk: bool = False):
     hostid = zh["hostid"]
     plan.allow("host", hostid)
     if status == "absent":
@@ -484,12 +572,38 @@ def plan_host_update(plan: Plan, scope: zbxlib.Scope, name: str, zh: dict, want:
             else:
                 params.update({"monitored_by": "0", "proxyid": "0"})
             changes.append(f"proxy → {want['proxy'] or 'server'}")
+    if "encryption" in want:
+        try:
+            plan_encryption(cfg, f"hosts.{name}.encryption", want["encryption"], zh, params, changes, rotate_psk)
+        except PlanError as e:
+            plan.errors.append(str(e))
+            return
     if len(params) > 1:
         plan.add("host", "update", name, "host.update", params, changes, destructive=destructive)
     if "macros" in want:
         macro_ops(plan, "host", name, {"$hostid": hostid}, zh.get("macros"), want["macros"])
     if "interfaces" in want:
         plan_interfaces(plan, name, zh, want["interfaces"])
+
+
+def plan_encryption(cfg: dict, where: str, entry, zh: dict, params: dict, changes: list[str], rotate_psk: bool):
+    """tls_connect / tls_accept against the host. Identity and PSK are write-only, so never compared: they go with
+    a change of connect or accept, or with --rotate-psk."""
+    enc = encryption_want(cfg, where, entry)
+    cur_c, cur_a = str(zh.get("tls_connect") or "1"), str(zh.get("tls_accept") or "1")
+    moved = cur_c != enc["connect"] or cur_a != enc["accept"]
+    if moved:
+        params.update({"tls_connect": enc["connect"], "tls_accept": enc["accept"]})
+        parts = []
+        if cur_c != enc["connect"]:
+            parts.append(f"connect {tls_label(cur_c)} → {tls_label(enc['connect'])}")
+        if cur_a != enc["accept"]:
+            parts.append(f"accept {tls_label(cur_a, True)} → {tls_label(enc['accept'], True)}")
+        changes.append("encryption " + ", ".join(parts))
+    if enc["psk"] and (moved or rotate_psk):
+        p, text = psk_params(cfg, where, enc)
+        params.update(p)
+        changes.append(f"writes {text}" + ("" if moved else " (--rotate-psk)"))
 
 
 def plan_interfaces(plan: Plan, name: str, zh: dict, desired: list[dict]):
@@ -813,7 +927,39 @@ def drule_ranges_ok(params: dict, cfg: dict) -> str | None:
     return None
 
 
-def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict):
+def plan_autoregistration(plan: Plan, entry, st: dict, cfg: dict, rotate_psk: bool = False):
+    """`autoregistration: {accept: [unencrypted, psk], psk_identity, psk_secret}` (GitHub issue #230): what
+    Administration → General → Autoregistration accepts from agents that register themselves (Super admin only).
+    Identity and PSK are write-only: written when accept changes, or with --rotate-psk."""
+    cur = st.get("autoregistration")
+    if cur is None:
+        return
+    if cur.get("_error"):
+        plan.errors.append(f"autoregistration: the admin token can't read it ({cur['_error']}): it needs a Super "
+                           "admin (docs/zabbix-api-users.md)")
+        return
+    try:
+        enc = encryption_want(cfg, "autoregistration", entry, host=False)
+        cur_a = str(cur.get("tls_accept") or "1")
+        params, changes = {}, []
+        if cur_a != enc["accept"]:
+            params["tls_accept"] = enc["accept"]
+            changes.append(f"accept {tls_label(cur_a, True)} → {tls_label(enc['accept'], True)}")
+        if enc["psk"] and (params or rotate_psk):
+            p, text = psk_params(cfg, "autoregistration", enc)
+            params.update(p)
+            changes.append(f"writes {text}" + ("" if "tls_accept" in params else " (--rotate-psk)"))
+    except PlanError as e:
+        plan.errors.append(str(e))
+        return
+    if params:
+        plan.add("autoregistration", "update", "autoregistration", "autoregistration.update", params,
+                 ["~ " + "; ".join(changes)], admin=True)
+
+
+def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict, rotate_psk: bool = False):
+    if "autoregistration" in conf:
+        plan_autoregistration(plan, conf.get("autoregistration") or {}, st, cfg, rotate_psk)
     have = st.get("global_macros") or {}
     for macro, want in sorted((conf.get("global_macros") or {}).items()):
         secret = is_secret(want)
@@ -904,11 +1050,12 @@ def fingerprint(ops: list[dict]) -> str:
     return hashlib.sha256(json.dumps(ops, sort_keys=True).encode()).hexdigest()
 
 
-def compute(cfg: dict, c: zbxlib.Client, admin_c, inv: dict, admin: bool) -> tuple[Plan, dict]:
+def compute(cfg: dict, c: zbxlib.Client, admin_c, inv: dict, admin: bool,
+            rotate_psk: bool = False) -> tuple[Plan, dict]:
     root = Path(cfg["_root"])
     conf = load_conf(root)
     st = read_state(c, admin_c if admin else None)
-    return build_plan(cfg, conf, st, inv, admin=admin), st
+    return build_plan(cfg, conf, st, inv, admin=admin, rotate_psk=rotate_psk), st
 
 
 def cmd_plan(a, cfg) -> int:
@@ -919,7 +1066,8 @@ def cmd_plan(a, cfg) -> int:
     if a.admin:
         admin_c = zbxlib.connect(cfg, "admin")
         admin_c.role = "ro"          # planning only reads, whatever the token could do
-    plan, _ = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), a.admin)
+    rotate = bool(getattr(a, "rotate_psk", False))
+    plan, _ = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), a.admin, rotate)
     print(plan_text(plan))
     if plan.errors:
         print(f"{len(plan.errors)} error(s): fix zabbix/config.yaml (nothing saved)", file=sys.stderr)
@@ -930,7 +1078,7 @@ def cmd_plan(a, cfg) -> int:
     out = root / (a.out or PLAN)
     out.parent.mkdir(exist_ok=True)
     data = {"version": PLAN_VERSION, "created_at": zbxlib_now(), "server": c.version(), "admin": bool(a.admin),
-            "ops": plan.ops, "fingerprint": fingerprint(plan.ops)}
+            "rotate_psk": rotate, "ops": plan.ops, "fingerprint": fingerprint(plan.ops)}
     hmlib.atomic_write(out, json.dumps(data, indent=2) + "\n")
     print(f"Saved {out.relative_to(root)}. With the user's yes: with_secrets.py "
           f"{zbxlib.secret_name(cfg, 'rw')}{' ' + zbxlib.secret_name(cfg, 'admin') if a.admin else ''}"
@@ -940,6 +1088,14 @@ def cmd_plan(a, cfg) -> int:
 
 def zbxlib_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def check_psk(op: dict, res: "Resolver"):
+    """A PSK the op writes must be one Zabbix takes (32+ hex digits); checked before the first write, never shown."""
+    ref = op["params"].get("tls_psk") if isinstance(op["params"], dict) else None
+    if isinstance(ref, dict) and "$secret" in ref and not psk_ok(res.secret(ref["$secret"])):
+        raise PlanError(f"secret {ref['$secret']!r} is not a PSK (Zabbix needs at least 32 hex digits): nothing "
+                        "applied")
 
 
 def plan_secrets(ops) -> list[str]:
@@ -1059,7 +1215,8 @@ def cmd_apply(a, cfg) -> int:
         raise hmlib.ConfigError("the plan file was edited or comes from another version: run plan again")
     c = zbxlib.connect(cfg, "rw")
     admin_c = zbxlib.connect(cfg, "admin") if saved.get("admin") else None
-    plan, st = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), bool(saved.get("admin")))
+    plan, st = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), bool(saved.get("admin")),
+                       bool(saved.get("rotate_psk")))
     if plan.errors or fingerprint(plan.ops) != saved["fingerprint"]:
         print(plan_text(plan))
         print("The server or zabbix/config.yaml changed since the plan: nothing applied. Run plan again and show "
@@ -1068,9 +1225,13 @@ def cmd_apply(a, cfg) -> int:
     st["services_by_name"] = {s["name"]: s["serviceid"] for s in st.get("services") or []}
     st["items_by_key"] = {(i["hostid"], i["key_"]): i["itemid"] for i in st.get("cert_items") or []}
     res = Resolver(c, st, cfg)
-    for o in plan.ops:                     # every secret resolvable before the first write
-        for s in plan_secrets([o]):
-            res.secret(s)
+    try:
+        for o in plan.ops:                 # every secret resolvable (and every PSK valid) before the first write
+            for s in plan_secrets([o]):
+                res.secret(s)
+            check_psk(o, res)
+    except PlanError as e:
+        raise hmlib.ConfigError(str(e)) from None
     done = 0
     for o in plan.ops:
         check_ids(o, plan)
@@ -1096,7 +1257,7 @@ def cmd_apply(a, cfg) -> int:
 def cmd_init_config(a, cfg) -> int:
     """zabbix/config.yaml from what the server has now for the managed, matched hosts, so the first plan shows no
     changes. Groups and templates as they are; tags and macros only when --with-tags/--with-macros (secret macros
-    are left out: their values never leave Zabbix)."""
+    are left out: their values never leave Zabbix). Hosts that use PSK get `encryption:` (connect and accept only)."""
     import zabbix_api
     root = Path(cfg["_root"])
     target = root / CONFIG
@@ -1119,6 +1280,9 @@ def cmd_init_config(a, cfg) -> int:
             e["tags"] = {t["tag"]: t["value"] for t in zh.get("tags") or [] if t["tag"] != zbxlib.MANAGED_TAG}
         if a.with_macros:
             e["macros"] = {mm["macro"]: mm.get("value", "") for mm in zh.get("macros") or [] if str(mm.get("type")) != "1"}
+        enc = init_encryption(zh)
+        if enc:
+            e["encryption"] = enc
         out_hosts[name] = e
     data = {"host_groups": sorted(groups), "template_groups": [], "profiles": {}, "wrappers": {}, "hosts": out_hosts,
             "web": [], "services": [], "slas": []}
@@ -1131,6 +1295,18 @@ def cmd_init_config(a, cfg) -> int:
     print(f"Wrote {CONFIG}: {len(out_hosts)} managed host(s), {len(groups)} own group(s). Check it with "
           "`zabbix_api.py plan` (expect few or no changes), then commit.")
     return 0
+
+
+def init_encryption(zh: dict) -> dict | None:
+    """connect/accept of a host that uses PSK, for init-config (never an identity or PSK: Zabbix doesn't return
+    them). Hosts without PSK, or with a certificate (not managed here), get no entry."""
+    try:
+        c, a = int(zh.get("tls_connect") or 1), int(zh.get("tls_accept") or 1)
+    except (TypeError, ValueError):
+        return None
+    if c == 4 or a & 4 or (c != 2 and not a & 2):
+        return None
+    return {"connect": TLS_NAMES[c], "accept": [TLS_NAMES[b] for b in (1, 2) if a & b]}
 
 
 HEADER = """# Zabbix monitoring as data (references/monitoring.md). `zabbix_api.py plan` shows the difference to the server,
@@ -1154,6 +1330,8 @@ def add_parsers(sub):
     p = sub.add_parser("plan")
     p.add_argument("--out")
     p.add_argument("--admin", action="store_true")
+    p.add_argument("--rotate-psk", action="store_true",
+                   help="write PSK identity and PSK again wherever encryption uses PSK (Zabbix never returns them)")
     p = sub.add_parser("apply")
     p.add_argument("plan_file")
     p = sub.add_parser("init-config")
