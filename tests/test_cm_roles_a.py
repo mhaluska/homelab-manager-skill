@@ -1,0 +1,160 @@
+"""The configuration management roles of setting classes users … files (GitHub issue #249): every role has the
+layout of the contract (defaults, OS family vars, handlers, meta, README, Molecule scenario), defines the contract's
+variables with empty defaults, and changes nothing on a host when its data is empty."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helpers import SCRIPTS  # noqa: E402
+
+ROLES = SCRIPTS.parent / "assets/repo-template/ansible/roles"
+FAMILIES = ("Debian", "RedHat", "Suse", "Alpine", "Archlinux")
+# setting class → the variables the contract requires (roles may add more)
+CONTRACT = {
+    "users": ["hm_users_users", "hm_users_groups", "hm_users_sudo_rules", "hm_users_root_ssh"],
+    "packages": ["hm_packages_present", "hm_packages_absent", "hm_packages_pinned", "hm_packages_repos"],
+    "services": ["hm_services", "hm_services_units", "hm_services_timers", "hm_services_cron"],
+    "time": ["hm_time_servers", "hm_time_timezone"],
+    "resolver": ["hm_resolver_nameservers", "hm_resolver_search", "hm_resolver_hosts"],
+    "kernel": ["hm_kernel_sysctl", "hm_kernel_modules", "hm_kernel_limits"],
+    "locale": ["hm_locale_lang", "hm_locale_extra"],
+    "logging": ["hm_logging_journald", "hm_logging_forward", "hm_logging_logrotate"],
+    "autoupdates": ["hm_autoupdates_enabled", "hm_autoupdates_policy"],
+    "files": ["hm_files", "hm_files_directories"],
+}
+LAYOUT = ["defaults/main.yml", "tasks/main.yml", "handlers/main.yml", "meta/main.yml", "README.md",
+          "molecule/default/molecule.yml", "molecule/default/converge.yml", "molecule/default/verify.yml",
+          "vars/default.yml", *(f"vars/{f}.yml" for f in FAMILIES)]
+
+
+def yaml(path: Path):
+    out = subprocess.run(["yq", "-o=json", ".", str(path)], capture_output=True, text=True, check=True).stdout
+    return json.loads(out) if out.strip() else None
+
+
+class LayoutTests(unittest.TestCase):
+    def test_every_role_has_the_contract_layout(self):
+        for cls in CONTRACT:
+            for rel in LAYOUT:
+                with self.subTest(role=f"hm_{cls}", file=rel):
+                    self.assertTrue((ROLES / f"hm_{cls}" / rel).is_file())
+
+    def test_os_vars_are_loaded_most_specific_first(self):
+        for cls in CONTRACT:
+            text = (ROLES / f"hm_{cls}/tasks/main.yml").read_text()
+            with self.subTest(role=f"hm_{cls}"):
+                self.assertIn("ansible.builtin.first_found", text)
+                order = [text.index(s) for s in (
+                    "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml",
+                    "{{ ansible_facts.distribution }}.yml", "{{ ansible_facts.os_family }}.yml", "default.yml")]
+                self.assertEqual(order, sorted(order))
+
+    def test_readme_names_every_contract_variable(self):
+        for cls, names in CONTRACT.items():
+            text = (ROLES / f"hm_{cls}/README.md").read_text()
+            for name in names:
+                with self.subTest(var=name):
+                    self.assertIn(f"`{name}`", text)
+
+    def test_no_real_addresses_in_samples(self):
+        """Samples use documentation addresses (192.0.2.0/24) and example.com, never site data."""
+        import re
+        private = re.compile(r"\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)\b")
+        for cls in CONTRACT:
+            for p in (ROLES / f"hm_{cls}").rglob("*"):
+                if p.is_file():
+                    with self.subTest(file=str(p.relative_to(ROLES))):
+                        self.assertIsNone(private.search(p.read_text()))
+
+
+@unittest.skipUnless(shutil.which("yq"), "needs yq")
+class DefaultsTests(unittest.TestCase):
+    def test_contract_variables_are_defined_and_empty(self):
+        for cls, names in CONTRACT.items():
+            defaults = yaml(ROLES / f"hm_{cls}/defaults/main.yml")
+            for name in names:
+                with self.subTest(var=name):
+                    self.assertIn(name, defaults)
+                    self.assertIn(defaults[name], ([], {}, None), "an empty default keeps the role a no-op")
+
+    def test_variables_carry_the_role_prefix(self):
+        for cls, names in CONTRACT.items():
+            role = f"hm_{cls}"
+            for f in ["defaults/main.yml", *(f"vars/{v}.yml" for v in (*FAMILIES, "default"))]:
+                for name in yaml(ROLES / role / f) or {}:
+                    with self.subTest(role=role, file=f, var=name):
+                        self.assertTrue(name in names or name.startswith(role + "_"))
+                        if f.startswith("vars/"):   # vars/ wins over inventory: internal names only
+                            self.assertTrue(name.startswith(role + "_os_"))
+
+    def test_meta_has_no_role_dependencies(self):
+        for cls in CONTRACT:
+            meta = yaml(ROLES / f"hm_{cls}/meta/main.yml")
+            with self.subTest(role=f"hm_{cls}"):
+                self.assertEqual(meta["galaxy_info"]["role_name"], f"hm_{cls}")
+                self.assertEqual(meta["dependencies"], [])
+
+    def test_molecule_runs_systemd_images_from_the_environment(self):
+        for cls in CONTRACT:
+            mol = yaml(ROLES / f"hm_{cls}/molecule/default/molecule.yml")
+            with self.subTest(role=f"hm_{cls}"):
+                self.assertEqual(mol["driver"]["name"], "docker")
+                p = mol["platforms"][0]
+                self.assertEqual(p["image"], "${MOLECULE_IMAGE:-geerlingguy/docker-debian12-ansible:latest}")
+                self.assertTrue(p["privileged"])
+                self.assertEqual(p["cgroupns_mode"], "host")
+                self.assertIn("/sys/fs/cgroup:/sys/fs/cgroup:rw", p["volumes"])
+                self.assertEqual(p["command"], "")
+                seq = mol["scenario"]["test_sequence"]
+                self.assertLess(seq.index("check"), seq.index("converge"), "a check run on the fresh host first")
+                self.assertIn("idempotence", seq)
+
+
+PLAY = """- hosts: all
+  connection: local
+  gather_facts: false
+  roles:
+{roles}
+"""
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class EmptyDataTests(unittest.TestCase):
+    def test_empty_data_changes_nothing(self):
+        """All ten roles in check mode with their defaults: nothing changes, nothing fails, nothing is skipped
+        for a missing OS (vars/default.yml covers unknown families such as this Mac)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pb = Path(tmp, "play.yml")
+            pb.write_text(PLAY.format(roles="".join(f"    - hm_{c}\n" for c in CONTRACT)))
+            env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1",
+                       ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_INVENTORY_UNPARSED_WARNING="false")
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "--check", str(pb)], cwd=tmp, env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+            recap = r.stdout[r.stdout.index("PLAY RECAP"):]
+            self.assertIn("changed=0", recap)
+            self.assertIn("failed=0", recap)
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class SyntaxTests(unittest.TestCase):
+    def test_molecule_playbooks_parse(self):
+        env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1")
+        for cls in CONTRACT:
+            for pb in sorted((ROLES / f"hm_{cls}/molecule/default").glob("*.yml")):
+                if pb.name == "molecule.yml":
+                    continue
+                with self.subTest(playbook=str(pb.relative_to(ROLES))):
+                    r = subprocess.run(["ansible-playbook", "--syntax-check", "-i", "localhost,", str(pb)],
+                                       env=env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
+
+if __name__ == "__main__":
+    unittest.main()
