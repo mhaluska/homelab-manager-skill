@@ -94,6 +94,11 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
   (Administration → General → Autoregistration; admin token, `plan --admin`). Rollout: "Encrypt agents with PSK".
 - Secret values: `{secret: <name>}` (a kind env secret); compared never, `rotate: true` forces an update. Plans
   hold the name, never the value.
+- `objects` params compare key by key (keys left out are left alone); lists compare whole and in order, except
+  those Zabbix returns in its own order (GitHub issue #246): an action's `filter.conditions`, `operations`,
+  `recovery_operations`, `update_operations` and their `opmessage_grp`/`opmessage_usr`/`opcommand_hst`/… lists
+  match in any order. With a custom expression (`evaltype: 3`) a condition's `formulaid` is part of it; with
+  and/or Zabbix assigns it.
 - Network discovery ranges must lie inside `network.authorized_ranges`. Users are read and reported, not managed.
 - `objects.usergroup` (GitHub issue #224): existing groups by name, only `gui_access` (default | internal | ldap |
   disabled), `mfa_status` and `mfa` (an MFA method's name, or `default`). Members, rights and `users_status` stay in

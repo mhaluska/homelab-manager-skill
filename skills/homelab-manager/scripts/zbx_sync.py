@@ -1030,15 +1030,49 @@ def _norm(v):
     return "" if v is None else str(v)
 
 
-def _subset(want, have) -> bool:
-    """Every key the config sets has the same value on the server (lists compare whole, after normalising)."""
+_OPS = ("operations", "recovery_operations", "update_operations")
+# Lists Zabbix returns in its own order (GitHub issue #246): compared as multisets, by path ("*" = any list
+# index). Only these: in other lists order matters (a media type's script parameters, webhook parameters).
+UNORDERED = {"action": frozenset([("filter", "conditions"), *((o,) for o in _OPS),
+                                  *((o, "*", sub) for o in _OPS for sub in ("opmessage_grp", "opmessage_usr",
+                                                                           "opcommand_hst", "opcommand_grp",
+                                                                           "opgroup", "optemplate", "opconditions",
+                                                                           "optag", "opinventory"))])}
+
+
+def _subset(want, have, unordered=frozenset(), path: tuple = ()) -> bool:
+    """Every key the config sets has the same value on the server, after normalising. Lists compare whole, in
+    order, except at the paths in `unordered`: there each wanted element must match a distinct server element and
+    the lengths must agree (with a custom expression an action condition's formulaid is part of the element; with
+    and/or Zabbix assigns it, and it is ignored unless the config sets it)."""
     if isinstance(want, dict):
-        return isinstance(have, dict) and all(_subset(v, have.get(k)) for k, v in want.items())
+        return isinstance(have, dict) and all(_subset(v, have.get(k), unordered, path + (k,))
+                                              for k, v in want.items())
     if isinstance(want, list):
         if not isinstance(have, list) or len(want) != len(have):
             return False
-        return all(_subset(w, h) for w, h in zip(want, have))
+        sub = path + ("*",)
+        if path not in unordered:
+            return all(_subset(w, h, unordered, sub) for w, h in zip(want, have))
+        return _multiset(want, have, unordered, sub)
     return _norm(want) == _norm(have)
+
+
+def _multiset(want: list, have: list, unordered, path: tuple) -> bool:
+    """A distinct server element for every wanted one (bipartite matching: a greedy pick could take an element a
+    later, more specific one needs)."""
+    cand = [[j for j, h in enumerate(have) if _subset(w, h, unordered, path)] for w in want]
+    owner: dict[int, int] = {}
+
+    def place(i: int, seen: set) -> bool:
+        for j in cand[i]:
+            if j not in seen:
+                seen.add(j)
+                if j not in owner or place(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+    return all(place(i, set()) for i in range(len(want)))
 
 
 def drule_ranges_ok(params: dict, cfg: dict) -> str | None:
@@ -1141,9 +1175,10 @@ def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict, rotate_psk: bool = F
                 continue
             if cur is None:
                 plan.add(kind, "create", name, f"{api}.create", {"name": name, **params}, [f"+ {kind}"], admin=True)
-            elif not _subset(params, cur):
+            elif not _subset(params, cur, UNORDERED.get(kind, frozenset())):
                 plan.allow(kind, cur[idf])
-                diff = [k for k, v in params.items() if not _subset(v, cur.get(k))]
+                diff = [k for k, v in params.items()
+                        if not _subset(v, cur.get(k), UNORDERED.get(kind, frozenset()), (k,))]
                 plan.add(kind, "update", name, f"{api}.update", {idf: cur[idf], **params},
                          [f"~ {kind}: {', '.join(diff)}"], admin=True)
     # users, membership and roles stay read-only (GitHub #174 triage): differences are reported, never changed;
