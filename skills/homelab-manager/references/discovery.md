@@ -104,6 +104,11 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   found by nmap before 0.43.0) is not marked. drift.md and OVERVIEW.md list
   them apart from current devices — usually an old DHCP lease. `nmap_scan.py --forget-missing DAYS --dry-run
   [--site N]` lists hosts missing longer than that; without `--dry-run` it drops them (with the user's yes).
+  `services` and `os` scans record `discovered_by` too (from nmap's own ping; nothing under `-Pn`).
+- A guest you destroyed: once the inventory is regenerated, `forget_host.py <name> [<ip>] --dry-run` lists what
+  goes from network.json, security.json and updates.json and which files still name it (host_vars, tfvars,
+  zabbix/config.yaml, docs); without `--dry-run` it drops the records (with the user's yes; it refuses a host still
+  in the inventory). `security_audit.py` already leaves out hosts gone from the inventory and says so.
 - "My management subnet": resolve the name from `homelab.yaml` comments/ranges or ask which
   CIDR; never infer it from the Mac's own IP and scan.
 - Start with `ping`, then `services` on the live hosts. `-T3`, and no NSE scripts except `ssl-cert` (`services`

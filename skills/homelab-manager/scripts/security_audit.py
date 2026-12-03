@@ -1720,6 +1720,13 @@ def main(argv=None):
         return 4
     hosts = db.get("hosts") or {}
     inventory = load_inventory(root)
+    # a host gone from the inventory (a destroyed guest) has no accepts any more: its old data would come back as
+    # new findings (GitHub issue #240)
+    left = sorted(h for h in hosts if inventory and h not in inventory and h not in a.host)
+    if left:
+        hosts = {h: e for h, e in hosts.items() if h not in left}
+        print(f"security_audit: not in the Ansible inventory any more, left out: {', '.join(left)} (destroyed? "
+              f"`forget_host.py {' '.join(left)}` drops their data)", file=sys.stderr)
     default_site = hmlib.sites(cfg)[0]["name"]   # its hosts have no site_<name> group
     if a.site:
         hosts = {h: e for h, e in hosts.items() if (e.get("site") or default_site) == a.site}

@@ -1023,6 +1023,50 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
                          ["10.0.0.1", "10.0.0.5", "10.0.0.9", "10.0.1.7"])
         self.assertEqual(self.log.read_text(), before)             # --forget-missing ran no nmap
 
+    def test_forget_host_drops_a_destroyed_guest(self):  # GitHub issue #240
+        net = self.h.network_file(self.d)
+        home = self.h.site(self.h.load_config(self.d), "home")
+        self.h.write_site_part(net, home, {"hosts": {
+            "10.0.0.20": {"ip": "10.0.0.20", "hostnames": ["gone1.lab"], "note": "caf\u00e9"},
+            "10.0.0.21": {"ip": "10.0.0.21", "ssh_probe": {"hostname": "gone1"}},
+            "10.0.0.22": {"ip": "10.0.0.22", "hostnames": ["web1.lab"]}}}, sort_keys=True)
+        disc = self.d / "discovery"
+        sec = {"hosts": {"gone1": {"output": "x"}, "web1": {"output": "y"}}, "mac": {"z": "\u00b7"}}
+        (disc / "security.json").write_text(json.dumps(sec, indent=2, sort_keys=True) + "\n")
+        (disc / "updates.json").write_text(json.dumps({"hosts": {"gone1.lab": {}, "web1": {}}}, indent=4, sort_keys=True))
+        inv = self.d / "ansible/inventory/managed"
+        inv.mkdir(parents=True, exist_ok=True)
+        (inv / "hosts.yml").write_text("all:\n  children:\n    linux:\n      hosts:\n        web1:\n")
+        (inv / "host_vars").mkdir(exist_ok=True)
+        (inv / "host_vars/gone1.yml").write_text("zabbix_host_name: g\n")
+        before = {f: (disc / f).read_text() for f in ("network.json", "security.json", "updates.json")}
+        r = run("forget_host.py", "gone1", "--dry-run", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("would drop home: 10.0.0.20, home: 10.0.0.21", r.stdout)
+        self.assertIn("ansible/inventory/managed/host_vars/gone1.yml", r.stdout)
+        self.assertEqual({f: (disc / f).read_text() for f in before}, before)          # dry run: unchanged
+        self.assertEqual(run("forget_host.py", "web1", cwd=self.d).returncode, 3)      # still in the inventory
+        r = run("forget_host.py", "gone1", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(self.h.site_part(net, home, "t")["hosts"]), ["10.0.0.22"])
+        sec.pop("hosts")["web1"]
+        self.assertEqual((disc / "security.json").read_text(),
+                         json.dumps({**sec, "hosts": {"web1": {"output": "y"}}}, indent=2, sort_keys=True) + "\n")
+        self.assertEqual((disc / "updates.json").read_text(), json.dumps({"hosts": {"web1": {}}}, indent=4))  # its layout
+        self.assertIn("\\u00b7", (disc / "security.json").read_text())
+        r = run("forget_host.py", "10.0.0.22", "--dry-run", cwd=self.d)                 # by address
+        self.assertIn("would drop home: 10.0.0.22", r.stdout)
+
+    def test_deeper_scans_record_how_nmap_found_a_host(self):  # GitHub issue #240
+        sys.path.insert(0, str(SCRIPTS))
+        import nmap_scan
+        p = self.d / "s.xml"
+        p.write_text('<nmaprun><host><status state="up" reason="syn-ack"/><address addr="10.0.0.30" addrtype="ipv4"/>'
+                     '</host><host><status state="up" reason="user-set"/><address addr="10.0.0.31" addrtype="ipv4"/>'
+                     '</host></nmaprun>')
+        a, b = nmap_scan.parse_xml(p)
+        self.assertEqual((a["discovered_by"], b["discovered_by"]), (["tcp"], []))     # -Pn: nmap didn't ping
+
     def test_ping_is_icmp_first_then_tcp_and_arp_on_request(self):  # GitHub issue #128
         net = self.h.network_file(self.d)
         home = self.h.site(self.h.load_config(self.d), "home")

@@ -1582,6 +1582,18 @@ def _with_values(*opts: str):
     return test
 
 
+def _forget_dry_run(args: list[str]) -> bool:
+    """forget_host.py --dry-run only lists (GitHub issue #240): names or addresses, --site NAME, nothing else."""
+    rest, i = [], 0
+    while i < len(args):
+        if args[i] == "--site" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            i += 2
+            continue
+        rest.append(args[i])
+        i += 1
+    return "--dry-run" in rest and all(a == "--dry-run" or not a.startswith("-") for a in rest) and len(rest) > 1
+
+
 READONLY_SCRIPTS = {
     (_SCRIPTS_DIR, "check_env.py"): _only("--json"),
     (_SCRIPTS_DIR, "upgrade_notes.py"): _only("--all", "--json"),
@@ -1590,6 +1602,7 @@ READONLY_SCRIPTS = {
     (_SCRIPTS_DIR, "overview.py"): _only("--check", "--no-ansible", need=("--check",)),
     (_SCRIPTS_DIR, "drift_report.py"): _only("--stale", need=("--stale",)),
     (_SCRIPTS_DIR, "tofu_import_plan.py"): _with_values("--site", "--guest"),
+    (_SCRIPTS_DIR, "forget_host.py"): _forget_dry_run,
     (PLUGIN_ROOT / "hooks", "update_check.py"): _only("--force"),
 }
 # anything a shell would interpret: a command list, pipe, redirection, substitution, variable, glob or comment

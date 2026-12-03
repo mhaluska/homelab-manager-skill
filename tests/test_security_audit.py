@@ -844,6 +844,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(rep.read_text().count("note-7f3"), 1)                       # a report before 0.70.0
         self.assertNotIn(old_marker, rep.read_text())
 
+    def test_hosts_gone_from_the_inventory_are_left_out(self):  # GitHub issue #240
+        db = json.loads(self.db.read_text())
+        db["hosts"]["gone1"] = {"output": WEAK, "collected_at": "2026-11-21T07:00:00+00:00", "site": None}
+        self.db.write_text(json.dumps(db))
+        r = self.audit("--no-proxmox", "--no-write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("gone1", r.stdout)
+        self.assertIn("left out: gone1", r.stderr)
+        self.assertIn("forget_host.py gone1", r.stderr)
+
     def test_pbs_acl_and_encryption(self):
         subprocess.run(["yq", "-i", '.sites[0].ranges = ["192.0.2.0/24"] | .sites[1].ranges = ["198.51.100.0/24"]',
                         "homelab.yaml"], cwd=self.d, check=True)
@@ -851,6 +861,9 @@ class CommandTests(unittest.TestCase):
         db["hosts"]["pbs1"] = {"output": PBS, "collected_at": "2026-11-21T07:00:00+00:00", "site": None}
         db["hosts"]["pve1"] = {"output": PVE_NODE, "collected_at": "2026-11-21T07:00:00+00:00", "site": None}
         self.db.write_text(json.dumps(db))
+        inv = self.d / "ansible/inventory/managed"                       # audited hosts are inventory hosts (#240)
+        (inv / "hosts.yml").write_text((inv / "hosts.yml").read_text().replace(
+            "    site_lab:", "        pbs1:\n          ansible_host: 192.0.2.20\n        pve1:\n    site_lab:"))
         pbs = lambda sid, server, node: {"storage": sid, "node": node, "type": "pbs", "server": server,
                                          "datastore": "store1", "shared": True}
         (self.d / "discovery/proxmox.json").write_text(json.dumps({"sites": {
@@ -872,9 +885,6 @@ class CommandTests(unittest.TestCase):
                          {"pbs-no-encryption-pbs-offsite": "medium"})
         subprocess.run(["yq", "-i", '.security_audit.accept.home = ["pbs-no-encryption-pbs-offsite"]', "homelab.yaml"],
                        cwd=self.d, check=True)
-        inv = self.d / "ansible/inventory/managed"
-        (inv / "hosts.yml").write_text((inv / "hosts.yml").read_text().replace(
-            "    site_lab:", "        pbs1:\n          ansible_host: 192.0.2.20\n    site_lab:"))
         (inv / "host_vars/pbs1.yml").write_text("security_audit_accept: [pbs-datastore-admin-wide-pbs-all]\n")
         out = self.audit("--no-proxmox", "--no-write").stdout
         self.assertIn("- site home: `pbs-no-encryption-pbs-offsite` (medium)", out)

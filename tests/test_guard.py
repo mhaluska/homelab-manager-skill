@@ -398,8 +398,12 @@ class HookProcessTests(unittest.TestCase):
                    f"python3 {s}/overview.py --check", f"python3 {s}/drift_report.py --stale",
                    f"python3 {h}/update_check.py --force", f"python3 '{s}/issues.py' list",
                    f"python3 {s}/tofu_import_plan.py",   # GitHub issue #149: without --write it only prints
-                   f"python3 {s}/tofu_import_plan.py --site home --guest app01 --guest 101"]
-        prompted = [f"python3 {s}/issues.py fixed --apply", f"python3 {s}/issues.py fixed --app",  # abbreviation
+                   f"python3 {s}/tofu_import_plan.py --site home --guest app01 --guest 101",
+                   f"python3 {s}/forget_host.py vm-old 10.0.0.5 --dry-run",   # GitHub issue #240
+                   f"python3 {s}/forget_host.py --dry-run --site home vm-old"]
+        prompted = [f"python3 {s}/forget_host.py vm-old", f"python3 {s}/forget_host.py --dry-run",
+                    f"python3 {s}/forget_host.py vm-old --dry-run --force",
+                    f"python3 {s}/issues.py fixed --apply", f"python3 {s}/issues.py fixed --app",  # abbreviation
                     f"python3 {s}/issues.py resolve SKILL-001", f"python3 {s}/issues.py add --title x --kind idea",
                     f"python3 {s}/issues.py compact", f"python3 {s}/check_env.py --keychain",
                     f"python3 {s}/check_env.py --key", f"python3 {s}/upgrade_notes.py --decline x",

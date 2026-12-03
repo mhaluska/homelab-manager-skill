@@ -552,17 +552,18 @@ REASON_PROBE = {"echo-reply": "icmp", "arp-response": "arp", "localhost-response
 
 
 def parse_xml(path: Path, ping: bool = False) -> list[dict]:
-    """Up hosts in nmap's XML; ping: each with `discovered_by`, the probe that found it (GitHub issue #128)."""
+    """Up hosts in nmap's XML, each with `discovered_by`, the probe that found it (GitHub issue #128): [] when
+    nmap didn't ping (-Pn: "user-set"). Deeper profiles record it too, so a later sweep can judge hosts they found
+    first (GitHub issue #240)."""
     hosts = []
     root = ET.parse(path).getroot()
     for h in root.findall("host"):
         if (h.find("status") is not None) and h.find("status").get("state") != "up":
             continue
         rec = {"ip": None, "mac": None, "vendor": None, "hostnames": [], "os": [], "ports": []}
-        if ping:
-            reason = h.find("status").get("reason") if h.find("status") is not None else None
-            probe = REASON_PROBE.get(reason, "tcp") if reason else None
-            rec["discovered_by"] = [probe] if probe else []
+        reason = h.find("status").get("reason") if h.find("status") is not None else None
+        probe = REASON_PROBE.get(reason, "tcp") if reason else None
+        rec["discovered_by"] = [probe] if probe else []
         for a in h.findall("address"):
             if a.get("addrtype") in ("ipv4", "ipv6"):
                 rec["ip"] = a.get("addr")
@@ -821,6 +822,10 @@ def main():
         merged = merge_host(prev, h, a.profile, now)
         if a.profile == "ping":   # what answered now, plus what answered before to probes this sweep didn't send
             merged["discovered_by"] = sorted(set(prev.get("discovered_by") or []) - probes | set(h["discovered_by"]))
+        elif h["discovered_by"] or prev.get("discovered_by"):   # services/os: what nmap's own ping saw, added
+            merged["discovered_by"] = sorted(set(prev.get("discovered_by") or []) | set(h["discovered_by"]))
+        else:
+            merged.pop("discovered_by", None)
         db["hosts"][h["ip"]] = merged
         h["device_type_guess"] = merged["device_type_guess"]
     gone = mark_missing(db, targets, excluded, {h["ip"] for h in hosts}, now, probes) if a.profile == "ping" else []

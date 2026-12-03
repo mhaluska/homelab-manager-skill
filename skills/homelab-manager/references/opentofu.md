@@ -128,6 +128,8 @@ Classify each change. Common causes of unexpected **replace** with bpg:
 | `clone` block | (ignored in our module) | check a hand-written resource didn't miss `ignore_changes` |
 | LXC `operating_system`, `unprivileged` | container rebuild | revert, or approved rebuild |
 | LXC `dns_servers`/`dns_domain` on an existing container | may rebuild with some provider versions | read the plan; revert unless a rebuild is approved |
+After a guest is destroyed on purpose: regenerate the inventory, then `forget_host.py <name> --dry-run` and, with
+the user's yes, without `--dry-run` (references/discovery.md), so drift and the audit stop listing it.
 A destroy or replace of a guest with `protection = true` fails at apply: turn protection off in a separate,
 approved change first. A destroy of `…proxmox_virtual_environment_file.cloud_init` while its VM stays means a
 snippet attribute was removed: put it back (the VM still uses the file).
