@@ -1067,6 +1067,11 @@ class GhLanguageTests(unittest.TestCase):
     def test_english_issue_on_plugin_repo_only_asks(self):
         self.assertEqual(self.d(f"gh issue create -R {self.REPO} -t 'Guard blocks gh issue list' -b 'It should not.'"), "ask")
 
+    def test_terse_english_title_passes(self):   # GitHub issue #236
+        title = "OPNsense management via REST API: inventory, audit, backup, firmware, Zabbix agent PSK"
+        self.assertEqual(self.d(f"gh issue create -R {self.REPO} -t '{title}' -b 'It adds an API client.'"), "ask")
+        self.assertEqual(self.d(f"gh issue edit 5 -R {self.REPO} --title 'Oprava pre zálohy a obnovu VM'"), "deny")  # lang: allow
+
     def test_other_repositories_may_use_any_language(self):
         self.assertEqual(self.d("gh issue create -R someone/homelab-infrastructure -t 'Skript padá'"), "ask")  # lang: allow
         self.assertIsNone(self.d("gh pr create -R someone/other -t 'Oprava skriptu, ktorý padá'"))  # lang: allow

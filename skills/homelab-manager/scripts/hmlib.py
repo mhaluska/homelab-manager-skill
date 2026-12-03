@@ -1575,6 +1575,13 @@ def english_problems(text: str, min_words: int = 12) -> list[str]:
     return problems
 
 
+
+def title_problems(title: str) -> list[str]:
+    """english_problems for a title: a terse English title is often only product names and technical terms
+    ("OPNsense REST API: inventory, audit, backup"), so only signs of another language count, not missing English
+    function words (GitHub issue #236)."""
+    return english_problems(title, min_words=10**9)
+
 # --------------------------------------------------------------------------- VLAN names
 
 def vlans(cfg: dict, site_name: str | None = None) -> list[dict]:

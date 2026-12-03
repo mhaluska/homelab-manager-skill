@@ -843,7 +843,7 @@ def check_gh_language(tok: list[str], cwd: str) -> list[tuple[str, str]]:
     """gh issue/pr create, comment, edit, review aimed at the plugin's repository must be in English."""
     if len(tok) < 3 or tok[1] not in ("issue", "pr") or tok[2] not in ("create", "comment", "edit", "review"):
         return []
-    repo, texts, i = None, [], 3
+    repo, texts, titles, i = None, [], [], 3
     while i < len(tok):
         t, val = tok[i], None
         if "=" in t and t.startswith("--"):
@@ -861,6 +861,8 @@ def check_gh_language(tok: list[str], cwd: str) -> list[tuple[str, str]]:
             f = f if f.is_absolute() else Path(cwd) / f
             if val != "-" and f.is_file():
                 texts.append(read_regular(f, 200_000))
+        elif GH_TEXT_OPTS.get(t) == "title":
+            titles.append(val)
         elif t in GH_TEXT_OPTS:
             texts.append(val)
     if repo is None:
@@ -874,7 +876,8 @@ def check_gh_language(tok: list[str], cwd: str) -> list[tuple[str, str]]:
     target = plugin_repo()
     if not repo or not target or repo.removeprefix("https://github.com/").lower() != target:
         return []
-    problems = [p for text in texts for p in hmlib.english_problems(text)]
+    problems = ([p for t in titles for p in hmlib.title_problems(t)]
+                + [p for text in texts for p in hmlib.english_problems(text)])
     if not problems:
         return []
     return [(DENY, f"{target} is English-only: write the {tok[1]} text in English, translating the user's words "

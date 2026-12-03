@@ -45,6 +45,13 @@ class IssuesTests(unittest.TestCase):
                         "--body", "### Evidence\n```\nChyba: súbor neexistuje\n```")  # lang: allow (log in a code block)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_terse_english_title_is_accepted(self):   # GitHub issue #236
+        r = self.issues("add", "--title", "OPNsense management via REST API: inventory, audit, backup, firmware, "
+                        "Zabbix agent PSK", "--kind", "idea", "--body", "### Summary\nManage the firewalls through the API.")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.issues("add", "--title", "Riadenie firewallu cez API pre zálohy", "--kind", "idea")  # lang: allow
+        self.assertEqual(r.returncode, 2)
+
     def test_add_keeps_long_lines_and_refuses_long_titles(self):  # GitHub issue #167
         para = "A Summary paragraph that runs on. " * 20                       # ~680 characters on one line
         r = self.issues("add", "--title", "drift_report.py crashes", "--kind", "script",

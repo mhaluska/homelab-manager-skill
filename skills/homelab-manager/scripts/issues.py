@@ -689,10 +689,11 @@ def sanitize(text: str, cfg) -> str:
 
 def not_english(title: str, body: str) -> list[str]:
     """Problems that keep an entry from going to the public, English-only plugin repository. Only the
-    written sections count: Environment is generated and _unknown_ / _none_ are placeholders."""
+    written sections count: Environment is generated and _unknown_ / _none_ are placeholders. A title only needs no
+    sign of another language (hmlib.title_problems)."""
     body = "\n\n".join(v for k, v in sections(body).items()
                        if k != "Environment" and v not in ("_unknown_", "_none_", "_No response_"))
-    return [f"{what}: {p}" for what, text in (("title", title), ("body", body)) for p in hmlib.english_problems(text)]
+    return [f"title: {p}" for p in hmlib.title_problems(title)] + [f"body: {p}" for p in hmlib.english_problems(body)]
 
 
 ENGLISH_HINT = ("Entries are sent to the plugin's public GitHub repository, which is English-only: write the "
