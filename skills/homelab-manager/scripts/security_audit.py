@@ -1132,8 +1132,9 @@ def zabbix_findings(d: dict, now: float | None = None) -> list[tuple[str, str, s
             continue
         if _tls_plain(h.get("tls_connect", "1")) or _tls_plain(h.get("tls_accept", "1"), bitmask=True):
             out.append(("zabbix-agent-unencrypted", "low", "Zabbix talks to its agent unencrypted: give the agent a "
-                        "PSK (zabbix.agent.psk_secret, playbooks/zabbix-agent2.yml) and set it on the Zabbix host",
-                        h["name"]))
+                        "PSK (zabbix.agent.psk_secret, playbooks/zabbix-agent2.yml) and the Zabbix host the same "
+                        "(zabbix/config.yaml `encryption`, plan/apply) in the order of references/monitoring.md "
+                        "\"Encrypt agents with PSK\"", h["name"]))
         av = _vt(h.get("agent_version"))
         if av and server and av > server:
             out.append(("zabbix-agent-newer-than-server", "low", f"its agent is newer than the Zabbix server "
