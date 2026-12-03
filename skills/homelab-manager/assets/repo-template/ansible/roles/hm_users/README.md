@@ -41,8 +41,9 @@ Behaviour:
   and left alone). The handler runs `sshd -t`, then restarts a socket-triggered sshd or reloads it.
 - In check mode, keys of users that don't exist yet are left out (the user task already shows the change).
 
-Fixes security_audit findings: `ssh-root-login` (with `hm_users_root_ssh`), NOPASSWD sudo findings by moving the
-rules into data you review. Other sshd settings belong to `hm_hardening`.
+Fixes security_audit findings: `ssh-root-login` (with `hm_users_root_ssh`), and `sudo-nopasswd-<who>` once the
+rule is rewritten in data without NOPASSWD (or accepted in the audit's accept list where it is intended).
+Other sshd settings belong to `hm_hardening`.
 
 Risky (marked in the plan, applied only after a yes): new or changed sudo rules, key removal through
 `exclusive_keys`, users or groups with `state: absent`, `hm_users_root_ssh`.
