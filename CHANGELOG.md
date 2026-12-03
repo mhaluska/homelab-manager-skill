@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+Encrypted Zabbix agents as code, OPNsense firewalls over their API, a safer move to Agent 2, and a clean way to
+forget destroyed guests.
+
+### New
+- **Set agent PSK encryption on the Zabbix server from `zabbix/config.yaml`.** A new `encryption: {connect, accept,
+  psk_identity, psk_secret}` key on hosts, profiles or `defaults` sets how Zabbix talks to each agent, and a
+  top-level `autoregistration:` does the same for agents that register themselves (`plan --admin`). The PSK comes
+  from a keychain secret and never shows in a plan; `plan --rotate-psk` writes it again after a change. ([#230](https://github.com/mhaluska/homelab-manager-skill/issues/230))
+- **A step-by-step PSK rollout that doesn't break checks.** `references/monitoring.md` "Encrypt agents with PSK"
+  lets the server accept both while agents move over, then switches to PSK only; the audit finding
+  `zabbix-agent-unencrypted` points there. ([#230](https://github.com/mhaluska/homelab-manager-skill/issues/230))
+- **Forget a destroyed guest.** `forget_host.py NAME|IP` drops it from `discovery/network.json`, `security.json` and
+  `updates.json` and lists the files that still name it; `--dry-run` only lists. The security audit leaves out
+  hosts that are gone from the Ansible inventory and says so. ([#240](https://github.com/mhaluska/homelab-manager-skill/issues/240))
+- **Store secrets of any length.** `check_env.py --store NAME` asks for the value twice without echo, checks its
+  format and writes it to the keychain without the keychain prompt's 128-character limit, which silently cut longer
+  tokens. Setup and docs now use it. ([#237](https://github.com/mhaluska/homelab-manager-skill/issues/237))
+- **Per-VM DNS in OpenTofu.** `vms` entries take `dns_servers` and `dns_domain`; before, they were silently
+  ignored and every VM got the defaults. ([#239](https://github.com/mhaluska/homelab-manager-skill/issues/239))
+
+### Improved
+- **Agent 2 migration stops before it breaks.** The role checks, also in `--check`, the UserParameters Agent 2
+  would refuse: keys its plugins already have (`docker.*`, `mysql.*`, …, and loadable plugins when installed) and
+  lines over 2048 bytes. It stops before any change and names the line. ([#233](https://github.com/mhaluska/homelab-manager-skill/issues/233))
+- **Short technical issue titles pass.** The English check judges a title only by signs of another language, so a
+  terse title such as `with_secrets.py BrokenPipeError with head` is accepted. ([#236](https://github.com/mhaluska/homelab-manager-skill/issues/236))
+- **"Seen again" comments say only what's new.** `issues.py report` compares with the issue and its comments and
+  sends only the details they lack. ([#241](https://github.com/mhaluska/homelab-manager-skill/issues/241))
+
+### Fixed
+- **Every carried UserParameter works.** The Agent 2 role wrote the classic agent's UserParameters into one line
+  joined by a literal `\n`, so only the first key existed. They are one per line now, and the run checks the
+  count. ([#234](https://github.com/mhaluska/homelab-manager-skill/issues/234))
+- **No "not carried over" for lines you decided.** AllowKey/DenyKey and other risky lines you set in
+  `zabbix_agent_extra` count as decided, and keys Agent 2 already has are not carried again. ([#231](https://github.com/mhaluska/homelab-manager-skill/issues/231))
+- **No TLS findings for a switched-off classic agent.** After a move to Agent 2, the audit skips an agent that
+  neither runs nor starts at boot. ([#232](https://github.com/mhaluska/homelab-manager-skill/issues/232))
+- **`with_secrets.py … | head` exits quietly.** A reader that goes away no longer gives a `BrokenPipeError`
+  traceback. ([#238](https://github.com/mhaluska/homelab-manager-skill/issues/238))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces the unedited `zabbix_agent2` role and `security-audit.yml`.
+- Hosts moved to Agent 2 with 0.72.0 got only their first UserParameter: run
+  `ansible-playbook playbooks/zabbix-agent2.yml -l <hosts> --check --diff`, then without `--check`.
+- OpenTofu repos from before 0.73.0 need the per-VM DNS lines in `tofu/environments/*/main.tf` and
+  `variables.tf`; the upgrade notes show them.
+
 ## 0.72.0 — 2026-12-03
 
 Safer sshd fixes beyond keys-only logins, shorter accept lists, Zabbix MFA that understands single sign-on, and
