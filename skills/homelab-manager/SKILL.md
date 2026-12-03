@@ -209,7 +209,7 @@ Read the reference that matches the task (only that one):
 | OpenTofu state, backend, modules, imports, plan review details | `references/opentofu.md` |
 | Ansible inventory, onboarding existing hosts, roles, playbooks, installing software (e.g. Zabbix Agent 2) | `references/ansible.md` |
 | Patching, missing updates, reboots, rolling cluster procedures, Debian and Ubuntu release upgrades | `references/patching.md` |
-| Windows hosts and appliances (NAS, firewalls, switches, BMCs, MikroTik RouterOS) | `references/windows-appliances.md` |
+| Windows hosts and appliances (NAS, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
 | Zabbix: hosts, templates, problems, maintenance windows around patching, Agent 2, reports | `references/monitoring.md` |
 
@@ -234,6 +234,7 @@ Scripts (all in `$HM/scripts/`):
 | `guest_map.py [--site N]` | per-NIC guest map: VLAN, IPs, subnet/ansible_host/VMID checks | `discovery/guest-map.md` |
 | `ssh_probe.py [targets] [--user U] [--draft] [--site N]` | read-only SSH probe of discovered hosts (or inventory names): hostname, OS, usable Python, OS group | `discovery/network.json` |
 | `routeros_audit.py <hosts> [--group G] [--user U]` | read-only MikroTik RouterOS inspection + audit findings (Markdown report) | `discovery/routeros.json` |
+| `opnsense_api.py info\|audit\|backup [FW…]` (ro key) | OPNsense over its REST API: version, role, findings, config.xml backup; writes (`zabbix-agent set`, `haproxy-state`, `firmware`, `package install`) only with `--apply` | `discovery/opnsense.json` |
 | `security_audit.py [--site N] [--report]` | findings from `security-audit.yml`'s data, Proxmox (ro token), port forwards, scan, updates and this Mac; report draft (references/security.md) | `discovery/security.json`, `docs/` |
 | `upgrade_notes.py [--all] [--json]` / `--decline ID…` / `--done ID…` | opt-in changes newer releases suggest for this repo (shown by `--sync-managed`); record the user's no / a manual step done | — |
 | `config_set.py 'path=value' 'list+=item' [--delete path] [--dry-run]` | edit homelab.yaml keeping comments and layout; `sites[name].…`, `network.vlans[id].…` pick a list entry | `homelab.yaml` |

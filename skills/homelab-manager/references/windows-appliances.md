@@ -199,3 +199,100 @@ Ansible on RouterOS:
   `group_vars/all.yml` sets `ansible_user` and a group_vars file wins over inventory-file group vars.
 - `/system routerboard` doesn't exist on CHR: guard such commands with the board name from
   `/system resource print`.
+
+## OPNsense firewalls (REST API)
+
+`opnsense_api.py` talks to OPNsense through its REST API (HTTPS, an API key per user); nothing goes through SSH.
+Configure the firewalls under `appliances.opnsense` in homelab.yaml:
+```yaml
+appliances:
+  opnsense:
+    ca_cert: ca/home-root.pem          # CA of the web UI certificates; empty = the system CAs
+    backup_dir: ""                     # config.xml backups outside Git (default ~/.local/share/homelab/opnsense-backups)
+    backup_keep: 10
+    firewalls:
+      - {name: fw1, address: fw1.home.arpa, port: 8443, zabbix_host: fw1.home.arpa, pve_vm: fw1}
+```
+`name` is lowercase and names the secrets; `address` must be a name or address the web UI certificate lists (TLS is
+always verified; there is no switch to turn that off); `site` defaults to the site of the address; `ro`/`rw` rename
+the secrets; `pve_vm` marks a virtual firewall (snapshot before a firmware update). `check_env.py` validates the
+block, checks both secrets are defined and does a TLS handshake with each firewall.
+
+Two API users per firewall (System › Access › Users, each with an API key; its file holds `key=` and `secret=`):
+- **read-only** (`opnsense-<fw>-ro`) with only these privileges. OPNsense grants a page's reads and writes together,
+  so this user is read-only by use: the script sends it nothing but GETs and searches, refuses any other request
+  before it is sent, and never calls the endpoints that reload HAProxy or return private keys.
+
+  | Privilege (UI name) | id | for |
+  |---|---|---|
+  | Lobby: Dashboard | page-system-login-logout | version, uptime, boot time |
+  | System: Status | page-system-status | system status messages |
+  | System: Firmware | page-system-firmware-manualupdate | update status, plugins |
+  | Status: Interfaces | page-status-interfaces | interfaces |
+  | System: Gateways | page-system-gateways | gateways |
+  | Interfaces: Virtual IPs: Status | page-status-carp | CARP state |
+  | Diagnostics: Firewall statistics | page-diagnostics-pf-info | packet filter on/off (the role), loaded rules |
+  | Diagnostics: Configuration History | page-diagnostics-configurationhistory | config.xml backup |
+  | System: Trust: Certificates | page-system-certmanager | certificate expiry |
+  | Services: HAProxy / ACME Client / Zabbix Agent | page-services-haproxy / -acmeclient / -zabbixagent | the plugins, when installed |
+  | Firewall: Rules (26.x may show "Firewall: Rules [new]") | page-filter-api | optional: rule count |
+
+  A missing privilege is reported by name (HTTP 403) and that part is listed as unread, never as healthy. The audit
+  probes two harmless pages outside the list (Status: Services, Diagnostics: ARP Table): when they answer, the key
+  can do more than documented (`opnsense-api-key-broad`, medium): remove the extra privileges.
+- **write** (`opnsense-<fw>-rw`): the read privileges above plus the pages of the writes the user wants (Services:
+  Zabbix Agent, Services: HAProxy, System: Firmware). Never an admin.
+
+Both secrets are `kind: env` with the value `KEY:SECRET` (homelab.yaml `secrets:`). The pair is about 160
+characters and the keychain prompt of `security add-generic-password -w` keeps only the first 128 (the API then
+answers 401): store it with `check_env.py --store opnsense-<fw>-ro` (and `-rw`), which keeps the whole value.
+Run everything under `with_secrets.py`:
+```bash
+with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py info fw1     # -> discovery/opnsense.json
+with_secrets.py opnsense-fw1-ro opnsense-fw2-ro -- python3 $HM/scripts/opnsense_api.py audit
+with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw1
+```
+- `info`: version, update status as last checked, plugins, interfaces, gateways, CARP, whether the packet filter is
+  on, and the role: `firewall`, `firewall+haproxy`, `haproxy` (filter off with the HAProxy plugin: a reverse-proxy
+  box, so no rule findings) or `router` (filter off without HAProxy: `opnsense-filter-disabled`, low).
+- `audit`: the same plus findings; `security_audit.py` lists them in the site's report and OVERVIEW.md counts them
+  on the firewall's row. Firmware: `opnsense-firmware-update` (medium), `-major-<v>` (low), `-check-failed`,
+  `-check-stale` (info; the audit never triggers an update check itself). ACME: `opnsense-acme-expired-<cert>`,
+  `-renewal-stale-<cert>` (an enabled entry not renewed within its interval plus 30 days), `-no-auto-renewal` (the
+  plugin, automatic renewal or its cron job off), `-expiring-<cert>` (under `--warn-days`, default 21).
+  Certificates: `opnsense-cert-expired-haproxy-<cert>` (still in an enabled frontend), `-in-use-`, `-unused-`.
+  HAProxy: `opnsense-haproxy-backend-dead-<b>` (it links servers that no longer exist and answers 503 for them),
+  `-backend-empty-<b>`, `-down-<b>` (medium when every server is DOWN). The Zabbix agent plugin:
+  `opnsense-zabbix-agent-unencrypted`, `-remote-commands`, `-stopped`. Backups: `opnsense-backup-missing`,
+  `-outdated` (config.xml changed after the newest local copy). Accept one like any other finding
+  (references/security.md): `security_audit.accept` for the site, or `security_audit_accept` on an inventory host
+  named like the firewall. Firewall rules are only counted: rule search shows every rule only to an admin key, and
+  OPNsense 26.x has no rollback for rule changes, so the skill never writes rules.
+- `backup`: config.xml (it holds password hashes and keys) into `backup_dir`, never inside the Git repo, mode 0600,
+  the newest `backup_keep` per firewall; an unchanged config is not saved twice. Offer it before any change.
+
+Writes use the write key and only show what they would do; `--apply` does it (the guard asks; the user's yes first):
+- `zabbix-agent set <fw>`: the os-zabbix*-agent plugin's Server, ServerActive, Hostname (`zabbix_host`, else the
+  `zabbix.host_match` naming) and PSK (`zabbix.agent.psk_secret`/`psk_identity`, so run it under
+  `with_secrets.py opnsense-<fw>-rw zabbix-psk -- …`; `--no-psk` leaves encryption alone). It saves, restarts the
+  agent and reads the settings back; the PSK is never printed. The plugin has no HostMetadata field, so
+  autoregistration by metadata doesn't match it: create the host in Zabbix instead.
+- `haproxy-state <fw> --server <name|address> [--backend B] --state drain|ready|maint`: one server's runtime state,
+  e.g. while the host behind it is patched; matched exactly, and the new state is read back. It is not saved: a
+  HAProxy reload sets every server back to its configured state.
+- `firmware check <fw>`: asks the mirror for updates (a POST, so the write key) and shows the fresh status.
+- `firmware update <fw>`: minor updates only (a major release is done in the web UI). First a Proxmox snapshot when
+  `pve_vm` is set (`pve_snapshot.py`, references/proxmox.md) and, in a CARP pair, the backup node; it refuses the
+  CARP MASTER unless `--master-ok` (fail it over first). It checks again, saves config.xml, starts the update, polls
+  the job (HTTP 404/5xx while the web server restarts is normal), waits for the reboot (the boot time changes),
+  checks again and verifies the plugins' services. Afterwards compare `uname -r` with `freebsd-version -k` over SSH,
+  check Zabbix and fail a CARP pair back. Say first that the firewall reboots: routing stops for a few minutes.
+- `package install <fw> <os-plugin>`: a plugin on an up-to-date base (it refuses while updates are pending: update
+  first), installed in place and never removed first; one that replaces another (os-zabbix7-agent →
+  os-zabbix8-agent) installs over it. It waits for the job, starts the plugin's service and verifies; check the
+  plugin's settings afterwards.
+
+SSH fallback, read-only: when the API can't be used, SSH as an admin user can read (`opnsense-version`, `pkg info`,
+`pfctl -s info`, `uname -r`). Root's shell is csh (`2>&1` and `$(…)` don't work): wrap commands in `sh -c '…'`;
+root may land in the console menu first (8 = Shell). Never change anything over SSH: edits to config.xml outside
+the API or web UI get overwritten.

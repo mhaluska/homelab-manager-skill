@@ -176,6 +176,18 @@ zabbix:                      # monitoring component (references/monitoring.md); 
                              # node's reboot window covers every host there (maintenance start --guests-of)
   decommission_days: 30      # a decommissioned host is offered for deletion after this many days
 
+# appliances:                # optional, appliances managed through their own API (references/windows-appliances.md)
+#   opnsense:                # OPNsense firewalls (opnsense_api.py); secrets opnsense-<name>-ro / -rw below
+#     ca_cert: ""            # CA that signed the web UI certificates; empty = the system CAs
+#     backup_dir: ""         # config.xml backups, outside Git; empty = ~/.local/share/homelab/opnsense-backups
+#     backup_keep: 10        # backups kept per firewall
+#     firewalls:             # [{name, address, port, site, ro, rw, ca_cert, zabbix_host, pve_vm}]
+#       - name: fw1          # lowercase; names the secrets opnsense-fw1-ro / opnsense-fw1-rw
+#         address: fw1.home.arpa   # a name the web UI certificate lists
+#         port: 443          # the web UI port
+#         zabbix_host: ""    # optional, its host name in Zabbix (zabbix-agent set)
+#         pve_vm: ""         # optional, its Proxmox VM when virtual (snapshot before a firmware update)
+
 # Keychain items (login keychain, account = $USER). Values are never stored in Git.
 # Store one:  python3 <plugin>/skills/homelab-manager/scripts/check_env.py --store <name>
 # (asks for the value twice, hidden; it never lands in shell history or the process list. The prompt of
@@ -191,6 +203,8 @@ secrets:
   # bmc:        {service: homelab/bmc,          kind: user_password, env: BMC}   # user:password → BMC_USER/BMC_PASSWORD
   # unifi-api:  {service: homelab/unifi-api,    kind: env, env: UNIFI_API_KEY}   # UniFi Network Integration API key
   # unifi:      {service: homelab/unifi,        kind: user_password, env: UNIFI} # UniFi read-only admin (unifi_auth: login)
+  # opnsense-fw1-ro: {service: homelab/opnsense-fw1-ro, kind: env, env: OPNSENSE_FW1_RO}  # API KEY:SECRET, read-only user
+  # opnsense-fw1-rw: {service: homelab/opnsense-fw1-rw, kind: env, env: OPNSENSE_FW1_RW}  # API KEY:SECRET, write user
 
 discovery:
   ignore_unmanaged: []       # IPs you know about and don't want flagged (phones, TVs, …); {ip, name, mac, site}
