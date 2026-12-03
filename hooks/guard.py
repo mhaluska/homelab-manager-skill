@@ -1621,6 +1621,8 @@ _LXD_SNAP = {"--name": V, "--older-than": V, "--prefix": V, "--dry-run": F, "--j
 _DRY = {"need": ("--dry-run",)}
 _MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V}
 _APPLY = {"--apply": F}
+_ZBX_QUERY = {"--since": V, "--limit": V, "--admin": F, "--json": F}
+_ZBX_SERIES = {"--from": V, "--to": V, "--limit": V, "--admin": F, "--json": F}
 
 
 def _pve_api_path(p: list[str]) -> bool:
@@ -1666,11 +1668,14 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
             "get": Cmd(pos=True),
             "set": Cmd(opts={"--server": V, "--server-active": V, "--hostname": V, "--metadata": V, "--no-psk": F},
                        writes=_APPLY, pos=True)}),
-        "haproxy-state": Cmd(opts={"--server": V, "--backend": V, "--state": V}, writes=_APPLY, pos=True),
+        "haproxy-state": Cmd(opts={"--server": V, "--match": V, "--backend": V, "--state": V}, writes=_APPLY,
+                             pos=True),
         "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
                              "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
-        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True), "remove": WRITE}),
-        "get": Cmd(pos=True), "rules": Cmd(pos=True)}),   # GitHub issues #243, #244
+        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True),
+                            "remove": Cmd(opts={"--critical-ok": F}, writes=_APPLY, pos=True)}),   # else a dry run
+        "get": Cmd(opts={"--max-chars": V}, pos=True),   # the read-only key, masked output
+        "rules": Cmd(opts={"--no-write": F}, pos=True)}),   # GitHub issues #243, #244
     "overview.py": Cmd(opts={"--out": O, "--check": F, "--no-ansible": F}),
     "packer_vars.py": Cmd(opts={"--site": V, "--all": F, "--check": F, "--stdout": F},
                           when=lambda s, p: bool(s & {"--check", "--stdout"})),   # else writes the Packer var files
@@ -1685,6 +1690,16 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
     "pve_snapshot.py": _choices(_PVE_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "rollback": _DRY,
                                             "restore": _DRY, "prune": _DRY}, pos=True),
+    "routeros_api.py": Cmd(opts={"--site": V}, sub={   # bare or under with_secrets.py routeros-ro|routeros-rw
+        "info": Cmd(opts={"--no-write": F}, pos=True), "drift": Cmd(opts={"--no-write": F}, pos=True),
+        "get": Cmd(opts={"--where": V}, pos=lambda p: len(p) == 2 and not ROUTEROS_DENY_RE.search(p[1])),
+        "plan": Cmd(opts={"--json": F}, pos=True),
+        "export": Cmd(opts={"--paths": V, "--managed": V, "--no-write": F}, pos=_n(1)),   # into routeros/<dev>.yaml
+        "backup": Cmd(writes={"--system": F, "--dest": V}, pos=True),   # /export terse into routeros/export/
+        # without --apply a dry run: the plan, nothing changed on the device
+        "apply": Cmd(opts={"--plan-id": V, "--allow-destructive": F, "--hold": F, "--no-export": F}, writes=_APPLY,
+                     pos=_n(1)),
+        "confirm": Cmd(writes=_APPLY, pos=_n(1)), "rollback": Cmd(writes=_APPLY, pos=_n(1))}),
     "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
                                    "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
                                    "--recompute": F}, pos=True),
@@ -1704,8 +1719,9 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "problems": Cmd(opts={"--host": V, "--min": V}),
         "plan": Cmd(opts={"--out": O, "--admin": F, "--rotate-psk": F}),   # the admin token too (#244 decision)
         "apply": WRITE,
-        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F}, **_DRY),
-        "export": Cmd(opts={"--no-write": F}),
+        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F, "--with": V,
+                                 "--admin": F}, **_DRY),   # else writes zabbix/config.yaml (desired state)
+        "export": Cmd(opts={"--no-write": F, "--objects": V, "--all": F, "--admin": F}),   # into zabbix/export/
         "report": Cmd(opts={"--no-write": F}),
         "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
         "maintenance": _choices(_MAINTENANCE, {"list": {}}, write=("start", "stop")),
@@ -1717,10 +1733,13 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "template-import": Cmd(opts={"--compare": F, "--admin": F, "--keep-missing": F}, pos=_n(1),
                                need=("--compare",)),
         # GitHub issues #244, #247 (generic reads: zabbix_api.py get only takes <object>.get methods)
-        "get": Cmd(opts={"--params": V, "--admin": F},
+        "get": Cmd(opts={"--params": V, "--admin": F, "--limit": V},
                    pos=lambda p: len(p) == 1 and re.fullmatch(r"[a-z]+\.get", p[0]) is not None),
-        "groups": Cmd(opts={"--admin": F}),
-        "history": Cmd(), "trends": Cmd(), "events": Cmd(), "alerts": Cmd(), "auditlog": Cmd()}),
+        "groups": Cmd(opts={"--group": V, "--json": F}),
+        "history": Cmd(opts=_ZBX_SERIES, pos=_n(2)), "trends": Cmd(opts=_ZBX_SERIES, pos=_n(2)),
+        "events": Cmd(opts={**_ZBX_QUERY, "--host": V, "--severity": V}),
+        "alerts": Cmd(opts={**_ZBX_QUERY, "--host": V}),
+        "auditlog": Cmd(opts={"--since": V, "--user": V, "--action": V, "--resource": V, "--limit": V, "--json": F})}),
 }
 HOOK_SCRIPTS: dict[str, Cmd | str] = {"update_check.py": Cmd(opts={"--force": F})}   # no argparse
 # files that are no command line of their own: the wrapper (with_secrets_readonly) and hooks Claude Code runs;
