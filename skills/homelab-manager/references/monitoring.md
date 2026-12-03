@@ -197,8 +197,9 @@ Closes the audit's `zabbix-agent-unencrypted`. The role sets `TLSConnect=psk` an
 so the Zabbix host must already accept PSK (active checks) and must connect with PSK as soon as the agent is
 switched (passive checks). Each step is its own `plan`/`apply` or playbook run, with the user's yes; the PSK
 secret goes into every `with_secrets.py` call that writes it (`apply` prints the line).
-1. **PSK**: the user stores a random PSK (64 hex digits, e.g. `openssl rand -hex 32`) as a keychain item, never
-   in chat; a `secrets:` entry (kind env), then `zabbix.agent.psk_secret` and `psk_identity`. The identity is
+1. **PSK**: a `secrets:` entry (kind env) first; the user stores a random PSK (64 hex digits, e.g. `openssl rand
+   -hex 32`) in their terminal with `check_env.py --store <name>`, never in chat; then `zabbix.agent.psk_secret`
+   and `psk_identity`. The identity is
    sent in clear (no host or site detail in it), and Zabbix pairs each identity with exactly one PSK across hosts,
    proxies and autoregistration.
 2. **Server accepts both**: `encryption: {accept: [unencrypted, psk]}` in the profile (or `defaults:`) of the
