@@ -149,7 +149,8 @@ run "environment_entries" {
     vms = {
       app01 = { vm_id = 101, template_vm_id = 9050, ipv4_address = "192.0.2.21/24" }
       app02 = { vm_id = 102, template_vm_id = 9050, ipv4_address = "198.51.100.22/24", ipv4_gateway = "198.51.100.1",
-      vlan_id = 20, cpu_type = "host", on_boot = false, protection = true, description = "app", extra_disks = [{ interface = "scsi1", size_gib = 10 }] }
+        vlan_id = 20, cpu_type = "host", on_boot = false, protection = true, description = "app", extra_disks = [{ interface = "scsi1", size_gib = 10 }],
+      dns_servers = ["198.51.100.53"], dns_domain = "lab.example" } # per-VM DNS (#239)
     }
     containers = {
       ct01 = { vm_id = 201, template_file_id = "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst" }

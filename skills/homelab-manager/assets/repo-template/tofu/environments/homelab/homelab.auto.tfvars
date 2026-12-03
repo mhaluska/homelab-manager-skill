@@ -40,7 +40,8 @@ vms = {
   #   ipv4_address   = "10.0.10.21/24"
   #   tags           = ["rocky"]
   #   ansible_groups = ["rocky"]
-  #   # optional: ipv4_gateway (else defaults), vlan_id, cpu_type ("x86-64-v2-AES"), on_boot (true),
+  #   # optional: ipv4_gateway (else defaults), vlan_id, dns_servers / dns_domain (else defaults),
+  #   # cpu_type ("x86-64-v2-AES"), on_boot (true),
   #   # protection (false; true: Proxmox refuses to delete it), description, started (true), extra_disks,
   #   # ipv6_address ("dhcp", "auto" for SLAAC, or CIDR) and ipv6_gateway (static only; else defaults),
   #   # cloud_init_snippet (vendor data file in tofu/snippets/, first boot only; cloud_init_user_snippet

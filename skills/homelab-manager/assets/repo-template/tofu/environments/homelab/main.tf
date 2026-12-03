@@ -72,8 +72,8 @@ module "vm" {
   ipv4_gateway    = each.value.ipv4_gateway != null ? each.value.ipv4_gateway : var.defaults.ipv4_gateway
   ipv6_address    = each.value.ipv6_address
   ipv6_gateway    = each.value.ipv6_gateway != null ? each.value.ipv6_gateway : var.defaults.ipv6_gateway
-  dns_servers     = var.defaults.dns_servers
-  dns_domain      = var.defaults.dns_domain
+  dns_servers     = length(each.value.dns_servers) > 0 ? each.value.dns_servers : var.defaults.dns_servers
+  dns_domain      = each.value.dns_domain != null ? each.value.dns_domain : var.defaults.dns_domain
   admin_user      = var.defaults.admin_user
   ssh_public_keys = var.defaults.ssh_public_keys
   cpu_type        = each.value.cpu_type
