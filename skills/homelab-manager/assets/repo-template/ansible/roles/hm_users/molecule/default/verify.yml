@@ -1,0 +1,45 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Accounts
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Groups
+      ansible.builtin.getent:
+        database: group
+
+    - name: Keys of hmalice
+      ansible.builtin.slurp:
+        src: /home/hmalice/.ssh/authorized_keys
+      register: hm_users_verify_keys
+
+    - name: Sudo rule of hmalice
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/hm-user-hmalice
+      register: hm_users_verify_sudo
+
+    - name: Root drop-in
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/20-hm-users.conf
+      register: hm_users_verify_dropin
+
+    - name: The sudoers files parse
+      ansible.builtin.command: visudo -c
+      changed_when: false
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - "'hmalice' in ansible_facts.getent_passwd"
+          - ansible_facts.getent_passwd.hmalice[1] == '2991'
+          - ansible_facts.getent_passwd.hmalice[5] == '/bin/sh'
+          - "'hmbob' not in ansible_facts.getent_passwd"
+          - "'hmold' not in ansible_facts.getent_group"
+          - ansible_facts.getent_group.hmadmins[1] == '2990'
+          - "'hmalice' in ansible_facts.getent_group.hmadmins[2].split(',')"
+          - (hm_users_verify_keys.content | b64decode).strip().split('\n') | length == 1
+          - "'alice@example.com' in (hm_users_verify_keys.content | b64decode)"
+          - "(hm_users_verify_sudo.content | b64decode) == 'hmalice ALL=(ALL) NOPASSWD: ALL\\n'"
+          - "'PermitRootLogin prohibit-password' in (hm_users_verify_dropin.content | b64decode)"

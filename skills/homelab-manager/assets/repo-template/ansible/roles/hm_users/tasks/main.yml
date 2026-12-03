@@ -1,0 +1,166 @@
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_users_vars_files) }}"
+  vars:
+    hm_users_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: What to do
+  ansible.builtin.set_fact:
+    hm_users_sudo_wanted: >-
+      {%- set n = namespace(on=false) -%}
+      {%- for u in hm_users_users + hm_users_sudo_rules
+            if u.state | default('present') == 'present' and (u.sudo | default('', true) or u.content | default('', true)) -%}
+        {%- set n.on = true -%}
+      {%- endfor -%}
+      {{ n.on }}
+    # `no` unquoted in YAML is false
+    hm_users_root_ssh_value: "{{ 'no' if hm_users_root_ssh is sameas false else hm_users_root_ssh }}"
+
+- name: Existing accounts (check mode leaves out the keys of users it would create)
+  ansible.builtin.getent:
+    database: passwd
+  when: hm_users_users | length > 0
+
+- name: Groups
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    gid: "{{ item.gid | default(omit) }}"
+    state: present
+  loop: "{{ hm_users_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+
+- name: Users
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.uid | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    groups: "{{ item.groups | default(omit) }}"
+    append: "{{ not (item.groups_exclusive | default(false) | bool) }}"
+    shell: "{{ item.shell | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+    home: "{{ item.home | default(omit) }}"
+    password_lock: "{{ item.password_lock | default(omit) }}"
+    state: present
+  loop: "{{ hm_users_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+
+- name: SSH keys (exclusive_keys removes every other key)
+  ansible.posix.authorized_key:
+    user: "{{ item.name }}"
+    key: "{{ item.authorized_keys | default([]) | join('\n') }}"
+    exclusive: "{{ item.exclusive_keys | default(false) | bool }}"
+    state: present
+  loop: "{{ hm_users_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - item.state | default('present') == 'present'
+    - item.authorized_keys | default([]) | length > 0 or item.exclusive_keys | default(false) | bool
+    - not ansible_check_mode or item.name in ansible_facts.getent_passwd | default({})
+
+- name: Sudo
+  when: hm_users_sudo_wanted | bool
+  block:
+    - name: The sudo package
+      ansible.builtin.package:
+        name: "{{ hm_users_os_sudo_package }}"
+        state: present
+      when: hm_users_install_sudo | bool
+
+    - name: Does sudoers read /etc/sudoers.d?
+      ansible.builtin.command: grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers
+      register: hm_users_includedir
+      changed_when: false
+      failed_when: false   # 1: no includedir line, 2: no sudoers yet (check mode before the package)
+      check_mode: false
+
+    - name: Sudoers reads /etc/sudoers.d
+      ansible.builtin.lineinfile:
+        path: /etc/sudoers
+        line: "@includedir /etc/sudoers.d"
+        validate: "{{ hm_users_os_visudo }} -cf %s"
+      when: hm_users_includedir.rc == 1
+
+- name: Sudo rules of users (/etc/sudoers.d/hm-user-<name>)
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/hm-user-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+    content: "{{ item.name }} {{ item.sudo }}\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "{{ hm_users_os_visudo }} -cf %s"
+  loop: "{{ hm_users_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - item.state | default('present') == 'present'
+    - item.sudo | default('', true) | length > 0
+
+- name: No sudo rule for listed users without one
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/hm-user-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+    state: absent
+  loop: "{{ hm_users_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'absent' or not item.sudo | default('', true)
+
+- name: Sudoers files (/etc/sudoers.d/hm-<name>)
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/hm-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+    content: "{{ item.content | trim }}\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "{{ hm_users_os_visudo }} -cf %s"
+  loop: "{{ hm_users_sudo_rules }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+
+- name: Sudoers files removed
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/hm-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+    state: absent
+  loop: "{{ hm_users_sudo_rules }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'absent'
+
+- name: Users removed (home kept unless remove_home)
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    state: absent
+    remove: "{{ item.remove_home | default(false) | bool }}"
+  loop: "{{ hm_users_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'absent'
+
+- name: Groups removed
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    state: absent
+  loop: "{{ hm_users_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'absent'
+
+- name: Root SSH logins
+  ansible.builtin.include_tasks: root-ssh.yml
+  when: hm_users_root_ssh is not none

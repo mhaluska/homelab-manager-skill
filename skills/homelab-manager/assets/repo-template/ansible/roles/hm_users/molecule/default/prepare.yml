@@ -1,0 +1,23 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Package cache (fresh containers have none)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Group to remove
+      ansible.builtin.group:
+        name: hmold
+        state: present
+
+    - name: User to remove
+      ansible.builtin.user:
+        name: hmbob
+        state: present
+
+    - name: OpenSSH server (its config directory)
+      ansible.builtin.package:
+        name: "{{ 'openssh' if ansible_facts.os_family in ['Archlinux', 'Suse'] else 'openssh-server' }}"
+        state: present
