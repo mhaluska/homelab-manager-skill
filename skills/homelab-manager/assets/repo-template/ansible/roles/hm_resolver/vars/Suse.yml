@@ -1,0 +1,2 @@
+# hm_resolver on the Suse family (internal values, not meant to be set from inventory)
+hm_resolver_os_systemd: true

@@ -1,0 +1,22 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Resolv.conf
+      ansible.builtin.slurp:
+        src: /etc/resolv.conf
+      register: hm_resolver_verify_conf
+
+    - name: Hosts
+      ansible.builtin.slurp:
+        src: /etc/hosts
+      register: hm_resolver_verify_hosts
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - "'nameserver 192.0.2.53' in (hm_resolver_verify_conf.content | b64decode)"
+          - "'search example.com lab.example.com' in (hm_resolver_verify_conf.content | b64decode)"
+          - "'options timeout:2' in (hm_resolver_verify_conf.content | b64decode)"
+          - "'192.0.2.10 nas.example.com nas' in (hm_resolver_verify_hosts.content | b64decode)"
+          - "'192.0.2.11 pve1.example.com' in (hm_resolver_verify_hosts.content | b64decode)"
