@@ -1,0 +1,95 @@
+name: Molecule
+
+# The configuration roles of the repo template (assets/repo-template/ansible/roles/hm_*, GitHub issue #249): ansible-lint,
+# then each role that has a molecule/ scenario on each distribution, in Docker: converge, idempotence (a second run
+# changes nothing) and verify. Molecule and the Docker plugin are installed here only; the user's Mac needs neither.
+# Alpine, openSUSE and Arch are experimental: their failures don't fail the workflow.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - skills/homelab-manager/assets/repo-template/ansible/roles/**
+      - skills/homelab-manager/assets/repo-template/ansible/playbooks/config.yml
+      - skills/homelab-manager/assets/repo-template/ansible/requirements.yml
+      - .github/workflows/molecule.yml
+  pull_request:
+    paths:
+      - skills/homelab-manager/assets/repo-template/ansible/roles/**
+      - skills/homelab-manager/assets/repo-template/ansible/playbooks/config.yml
+      - skills/homelab-manager/assets/repo-template/ansible/requirements.yml
+      - .github/workflows/molecule.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TEMPLATE: skills/homelab-manager/assets/repo-template/ansible
+  PIP_TOOLS: >-
+    ansible-core>=2.18,<2.23 ansible-lint>=25.0.0,<27.0.0 molecule>=25.0.0,<27.0.0
+    molecule-plugins[docker]>=23.0.0,<27.0.0 docker>=7.0.0,<8.0.0
+
+jobs:
+  roles:
+    runs-on: ubuntu-latest
+    outputs:
+      roles: ${{ steps.list.outputs.roles }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1 (Node 24)
+      - id: list
+        name: Roles with a Molecule scenario
+        run: |
+          roles=$(cd "$TEMPLATE/roles" && for d in hm_*/molecule/default/molecule.yml; do
+                    [ -e "$d" ] && echo "${d%%/*}"; done | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          echo "roles=$roles" >> "$GITHUB_OUTPUT"
+          echo "Roles: $roles"
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1 (Node 24)
+      - name: Tools
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q $PIP_TOOLS
+          echo /tmp/venv/bin >> "$GITHUB_PATH"
+      - name: Collections
+        run: ansible-galaxy collection install -r "$TEMPLATE/requirements.yml"
+      - name: ansible-lint
+        working-directory: ${{ env.TEMPLATE }}
+        run: ansible-lint --offline playbooks/config.yml playbooks/tasks/config-state.yml roles/hm_*
+
+  molecule:
+    needs: roles
+    if: needs.roles.outputs.roles != '[]'
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.distro.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        role: ${{ fromJSON(needs.roles.outputs.roles) }}
+        distro:
+          - {name: debian12, image: "geerlingguy/docker-debian12-ansible:latest", experimental: false}
+          - {name: debian13, image: "geerlingguy/docker-debian13-ansible:latest", experimental: false}
+          - {name: ubuntu2404, image: "geerlingguy/docker-ubuntu2404-ansible:latest", experimental: false}
+          - {name: rockylinux9, image: "geerlingguy/docker-rockylinux9-ansible:latest", experimental: false}
+          - {name: rockylinux10, image: "geerlingguy/docker-rockylinux10-ansible:latest", experimental: true}
+          - {name: alpine, image: "alpine:3.21", experimental: true}
+          - {name: opensuse, image: "opensuse/leap:15.6", experimental: true}
+          - {name: archlinux, image: "archlinux:latest", experimental: true}
+    name: ${{ matrix.role }} on ${{ matrix.distro.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1 (Node 24)
+      - name: Tools
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q $PIP_TOOLS
+          echo /tmp/venv/bin >> "$GITHUB_PATH"
+      - name: Collections
+        run: ansible-galaxy collection install -r "$TEMPLATE/requirements.yml"
+      - name: molecule test (converge, idempotence, verify)
+        working-directory: ${{ env.TEMPLATE }}/roles/${{ matrix.role }}
+        env:
+          MOLECULE_IMAGE: ${{ matrix.distro.image }}
+          PY_COLORS: "1"
+          ANSIBLE_FORCE_COLOR: "1"
+        run: molecule test

@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cmlib  # noqa: E402
 import hmlib  # noqa: E402
 import pve_node_plan as plan  # noqa: E402
 
@@ -55,6 +56,7 @@ SOURCES = [  # (discovery file, what writes it)
     ("containers.json", "docker-containers.yml"), ("qnap-containers.json", "qnap-containers.yml"),
     ("updates.json", "check-updates.yml"), ("security.json", "security-audit.yml, then security_audit.py"),
     ("zabbix.json", "zabbix_api.py discover"), ("opnsense.json", "opnsense_api.py audit"),
+    ("compliance.json", "config_plan.py"),
 ]
 # inventory groups whose hosts are network devices / appliances, first match names the kind
 DEVICE_KINDS = [("routeros", "RouterOS"), ("unifi", "UniFi"), ("bmc", "BMC"), ("qnap", "QNAP NAS"),
@@ -948,6 +950,8 @@ def sources(root: Path, docs: dict, cfg: dict | None = None) -> list[str]:
         comp = SOURCE_COMPONENT.get(name)
         if name == "opnsense.json" and not f.is_file() and not hmlib.get(cfg or {}, "appliances.opnsense.firewalls"):
             continue   # only for repos with OPNsense firewalls (GitHub issue #235)
+        if name == "compliance.json" and not f.is_file():
+            continue   # only once config_plan.py has run (GitHub issue #249)
         if comp and not f.is_file() and not hmlib.get(cfg or {}, f"components.{comp}", comp != "monitoring"):
             rows.append([f"discovery/{name}", f"not used (components.{comp}: false)", ""])
             continue
@@ -1821,6 +1825,9 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
             f"{cell(known_name(devs, h))} {cell(u.get('installed-version'))} → {cell(u.get('latest-version'))}"
             for h, u in newer) + ".", ""]
     out += monitoring_lines(cfg, root, docs, managed)
+    comp = cmlib.report_lines(docs.get("compliance.json") or {})
+    if comp:   # GitHub issue #249: configuration compliance (config_plan.py)
+        out += ["Configuration " + comp[0][0].lower() + comp[0][1:], ""] + [cell_line(x) for x in comp[2:]]
     if warnings:
         out += ["Capacity and coverage:", ""] + [f"- {cell(w, 300)}" for w in sorted(warnings)] + [""]
     drift = drift_summary(root)
@@ -1994,7 +2001,16 @@ def glance_warnings(docs: dict, managed: dict, counts: dict) -> list[str]:
     pressure = memory_pressure(docs)
     if pressure:
         out.append(f"{plural(len(pressure), 'container')} at {'its' if len(pressure) == 1 else 'their'} memory limit")
+    conf = cmlib.glance(docs.get("compliance.json") or {})
+    if conf:   # GitHub issue #249
+        out.append(cell(conf, 300))
     return out
+
+
+def cell_line(line: str) -> str:
+    """A list line of cmlib.report_lines with its host names (from compliance.json: untrusted) escaped."""
+    m = re.match(r"^- `([^`]*)`(.*)$", line)
+    return f"- {cell(m.group(1))}{cell(m.group(2), 400) if m.group(2).strip() else ''}" if m else line
 
 
 def known_name(devs: dict, host: str) -> str:

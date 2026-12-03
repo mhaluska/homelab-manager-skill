@@ -1,0 +1,97 @@
+# Configuration management: the desired state in group_vars/host_vars, applied by the hm_* roles
+# (references/config-management.md). Each setting class runs only where ansible/ownership.yml gives it to the skill.
+#   python3 $HM/scripts/config_plan.py [-l <host>] [--tags <class>,...]   # plan: --check --diff, hosts x classes
+#   ansible-playbook playbooks/config.yml -l <host> [--tags <class>]      # one host first (approval)
+#   ansible-playbook playbooks/config.yml -e config_serial=2              # then the rest, two at a time
+# Data merge order: group_vars/all -> site_<name> -> os_<family> -> host_vars/<host>. The hosts are grouped into
+# os_<family> (debian, redhat, suse, alpine, archlinux) here, from their facts.
+# A run with --tags naming a class another tool owns on a host fails on that host. -e hm_collect_state=true also
+# reads the package, service and backup state for the compliance report (config_plan.py does that).
+- name: Configuration management
+  hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux' }}:!windows:!appliances"
+  become: true
+  serial: "{{ config_serial | default('100%') }}"
+  pre_tasks:
+    - name: Group the host by OS family (group_vars/os_<family>.yml)
+      ansible.builtin.group_by:
+        key: "os_{{ ansible_facts.os_family | lower }}"
+      changed_when: false
+      tags: [always]
+
+    - name: Ownership of the setting classes (ansible/ownership.yml)
+      ansible.builtin.import_role:
+        name: hm_ownership
+      tags: [always]
+
+    # A finding the user accepted on a host (security_audit_accept, security_audit_accept_<name>) is an exception
+    # for the hardening class there too: the setting with that id stays as it is (references/config-management.md).
+    - name: Accepted audit findings are hardening exceptions
+      ansible.builtin.set_fact:
+        hm_hardening_exceptions: >-
+          {{ ((hm_hardening_exceptions | default([]))
+              + ([security_audit_accept] if security_audit_accept is defined and security_audit_accept is string
+                 else security_audit_accept | default([]))
+              + (query('ansible.builtin.vars', *query('ansible.builtin.varnames', '^security_audit_accept_.+'))
+                 | flatten))
+             | map('string') | map('lower') | unique }}
+      when: "'hardening' in hm_owned_classes"
+      tags: [always]
+
+  roles:
+    - role: hm_users
+      when: "'users' in hm_owned_classes"
+      tags: [users]
+    - role: hm_packages
+      when: "'packages' in hm_owned_classes"
+      tags: [packages]
+    - role: hm_services
+      when: "'services' in hm_owned_classes"
+      tags: [services]
+    - role: hm_time
+      when: "'time' in hm_owned_classes"
+      tags: [time]
+    - role: hm_resolver
+      when: "'resolver' in hm_owned_classes"
+      tags: [resolver]
+    - role: hm_kernel
+      when: "'kernel' in hm_owned_classes"
+      tags: [kernel]
+    - role: hm_locale
+      when: "'locale' in hm_owned_classes"
+      tags: [locale]
+    - role: hm_logging
+      when: "'logging' in hm_owned_classes"
+      tags: [logging]
+    - role: hm_autoupdates
+      when: "'autoupdates' in hm_owned_classes"
+      tags: [autoupdates]
+    - role: hm_files
+      when: "'files' in hm_owned_classes"
+      tags: [files]
+    - role: hm_firewall
+      when: "'firewall' in hm_owned_classes"
+      tags: [firewall]
+    - role: hm_fail2ban
+      when: "'fail2ban' in hm_owned_classes"
+      tags: [fail2ban]
+    - role: hm_hardening
+      when: "'hardening' in hm_owned_classes"
+      tags: [hardening]
+    - role: hm_certificates
+      when: "'certificates' in hm_owned_classes"
+      tags: [certificates]
+    - role: hm_mac
+      when: "'mac' in hm_owned_classes"
+      tags: [mac]
+    - role: hm_storage
+      when: "'storage' in hm_owned_classes"
+      tags: [storage]
+    - role: hm_backup
+      when: "'backup' in hm_owned_classes"
+      tags: [backup]
+
+  post_tasks:
+    - name: State for the compliance report
+      ansible.builtin.import_tasks: tasks/config-state.yml
+      when: hm_collect_state | default(false) | bool
+      tags: [always]

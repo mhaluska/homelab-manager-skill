@@ -2,15 +2,22 @@
 """A scheduled read-only check of the homelab, run by launchd on this Mac (GitHub issue #150).
 
   scheduled_check.py status                    is it installed, when, which plugin version, the last run
-  scheduled_check.py install --time 07:40      a LaunchAgent that runs `run` every day at that time (user's yes)
+  scheduled_check.py install --time 07:40 [--config-check [--enforce]]
+                                               a LaunchAgent that runs `run` every day at that time (user's yes)
   scheduled_check.py uninstall                 remove it (user's yes)
-  scheduled_check.py run                       what launchd runs; also by hand
+  scheduled_check.py run [--config-check [--enforce]]   what launchd runs; also by hand
 
 `run` does a fixed list of read-only steps, none of them configurable, so the job can't be turned into anything
 else: refresh the Proxmox snapshot with the read-only token (`proxmox_inventory.py --all-sites`, writes only
 discovery/proxmox*.json, commits nothing), render OVERVIEW.md in memory (nothing is written) and show a macOS
 notification when there are warnings that weren't in the last notification, or when a step could not run.
-No SSH, no Ansible (a LaunchAgent has no SSH agent or sudo to answer), no e-mail or webhook.
+No SSH, no Ansible (a LaunchAgent has no SSH agent or sudo to answer), no e-mail or webhook, unless the user chose:
+--config-check (GitHub issue #249) adds a check-mode run of playbooks/config.yml (`config_plan.py`: changes nothing
+on the hosts, writes discovery/compliance.json) before the overview, so drifted, failing and unreachable hosts
+show among the warnings. It needs the admin key loaded in this Mac's SSH agent from the keychain and sudo without a
+password on the hosts; otherwise the hosts show as unreachable or failing. --enforce (only with --config-check) then
+applies the classes ansible/ownership.yml lists under `enforce:` (never a risky one) on the hosts where they
+drifted, and notifies what it changed. Both are recorded in the LaunchAgent at install time.
 
 Exit codes (references/discovery.md "Exit codes"): 0 nothing to report, 1 warnings, 3 configuration, 4 a step
 could not run. The guard asks for install and uninstall; status and run need no yes.
@@ -40,6 +47,8 @@ SCRIPT = Path(__file__).resolve()
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 STEP_TIMEOUT = 900
 NOTIFY_MAX = 230   # macOS cuts a notification's text; keep the end readable
+RUN_OPTIONS = ("--config-check", "--enforce")   # the only arguments a job may carry (chosen at install)
+CONFIG_TIMEOUT = 3 * 3600
 
 
 def repo_id(root: Path) -> str:
@@ -61,10 +70,10 @@ def parse_time(text: str) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
-def plist(root: Path, hour: int, minute: int, script: Path = SCRIPT) -> dict:
+def plist(root: Path, hour: int, minute: int, script: Path = SCRIPT, opts=()) -> dict:
     log = LOGS / f"scheduled-check-{repo_id(root)}.log"
     return {"Label": label(root),
-            "ProgramArguments": ["/usr/bin/python3", str(script), "run"],
+            "ProgramArguments": ["/usr/bin/python3", str(script), "run", *[o for o in RUN_OPTIONS if o in opts]],
             "WorkingDirectory": str(root.resolve()),
             "StartCalendarInterval": {"Hour": hour, "Minute": minute},
             "EnvironmentVariables": {"PATH": PATH},
@@ -118,7 +127,13 @@ def repoint(root: Path, script: Path = SCRIPT) -> str | None:
     if not pl:
         return None
     when = pl.get("StartCalendarInterval") or {}
-    return load(write_plist(root, plist(root, int(when.get("Hour", 7)), int(when.get("Minute", 40)), script)))
+    return load(write_plist(root, plist(root, int(when.get("Hour", 7)), int(when.get("Minute", 40)), script,
+                                        options(pl))))
+
+
+def options(pl: dict | None) -> list[str]:
+    """The run options an installed job carries (--config-check, --enforce)."""
+    return [o for o in ((pl or {}).get("ProgramArguments") or [])[3:] if o in RUN_OPTIONS]
 
 
 # --------------------------------------------------------------------------- run
@@ -144,7 +159,53 @@ def keychain_unlocked() -> bool:
     return r.returncode == 0
 
 
-def run_steps(cfg: dict, root: Path) -> tuple[list[str], list[str]]:
+def config_steps(root: Path, enforce: bool = False) -> tuple[list[str], list[str]]:
+    """(problems, applied): the check-mode run of playbooks/config.yml (config_plan.py writes compliance.json) and,
+    with enforce, a real run of the enforce classes on the hosts where they drifted (GitHub issue #249)."""
+    import cmlib
+    plan = [sys.executable, str(SCRIPT.parent / "config_plan.py")]
+    try:
+        r = subprocess.run(plan, cwd=root, capture_output=True, text=True, timeout=CONFIG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [f"configuration check: no result within {CONFIG_TIMEOUT // 3600} h"], []
+    why = [ln for ln in (r.stderr or "").splitlines() if ln.startswith("config_plan:")]
+    if r.returncode == 3 or why:
+        return [f"configuration check: {hmlib.clean((why or ['exit ' + str(r.returncode)])[-1], 160)}"], []
+    if not enforce:
+        return [], []
+    try:
+        classes = cmlib.rules.enforce_classes(cmlib.load_ownership(root))
+    except hmlib.ConfigError as e:
+        return [f"configuration enforce: {e}"], []
+    by_classes: dict = {}
+    for h, cs in cmlib.summary(cmlib.load_compliance(root))["drifted"].items():
+        mine = tuple(c for c in classes if c in cs)
+        if mine:
+            by_classes.setdefault(mine, []).append(h)
+    problems, applied = [], []
+    for mine, hosts in sorted(by_classes.items()):
+        cmd = ["ansible-playbook", "playbooks/config.yml", "--tags", ",".join(mine), "--limit", ",".join(hosts)]
+        env = dict(os.environ, ANSIBLE_STDOUT_CALLBACK="ansible.posix.json", ANSIBLE_NOCOLOR="1")
+        try:
+            out = subprocess.run(cmd, cwd=root / "ansible", env=env, capture_output=True, text=True,
+                                 timeout=CONFIG_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            problems.append(f"configuration enforce ({', '.join(mine)}): no result within {CONFIG_TIMEOUT // 3600} h")
+            continue
+        saved = STATE / f"config-enforce-{repo_id(root)}.json"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        hmlib.atomic_write(saved, out.stdout)
+        rec = subprocess.run(plan + ["--from-json", str(saved), "--apply-run", "--tags", ",".join(mine)], cwd=root,
+                             capture_output=True, text=True, timeout=300)
+        if rec.returncode == 3 or any(ln.startswith("config_plan:") for ln in rec.stderr.splitlines()):
+            problems.append(f"configuration enforce ({', '.join(mine)}): the run's result could not be read")
+            continue
+        applied.append(f"{', '.join(mine)} on {', '.join(hosts)}")
+    return problems, applied
+
+
+def run_steps(cfg: dict, root: Path, config_check: bool = False, enforce: bool = False
+              ) -> tuple[list[str], list[str]]:
     """(warnings, problems): what OVERVIEW.md warns about, and the steps that could not run."""
     problems = []
     if hmlib.get(cfg, "components.proxmox", True) and hmlib.proxmox_sites(cfg):
@@ -159,6 +220,11 @@ def run_steps(cfg: dict, root: Path) -> tuple[list[str], list[str]]:
                     problems.append(f"Proxmox snapshot: {hmlib.clean(last[0], 160)}")
             except subprocess.TimeoutExpired:
                 problems.append(f"Proxmox snapshot: no answer within {STEP_TIMEOUT // 60} minutes")
+    if config_check:
+        cproblems, applied = config_steps(root, enforce)
+        problems += cproblems
+        if applied:
+            notify("applied " + "; ".join(applied) + " (discovery/compliance.json)", "homelab: configuration enforced")
     import overview
     managed, note = hmlib.load_ansible(root)
     return glance_warnings(overview.render(cfg, managed, note)), problems
@@ -168,7 +234,7 @@ def state_file(root: Path) -> Path:
     return STATE / f"scheduled-check-{repo_id(root)}.json"
 
 
-def cmd_run(root: Path | None = None) -> int:
+def cmd_run(root: Path | None = None, config_check: bool = False, enforce: bool = False) -> int:
     try:
         cfg = hmlib.load_config(root)
     except hmlib.ConfigError as e:
@@ -178,7 +244,7 @@ def cmd_run(root: Path | None = None) -> int:
     root = Path(cfg["_root"])
     name = hmlib.get(cfg, "site.name", "") or root.name
     title = name if "homelab" in name.lower() else f"homelab {name}"
-    warnings, problems = run_steps(cfg, root)
+    warnings, problems = run_steps(cfg, root, config_check, config_check and enforce)
     stamp = dt.datetime.now().isoformat(timespec="seconds")
     print(f"{stamp} warnings: {len(warnings)}; could not run: {len(problems)}")
     for line in problems + warnings:
@@ -207,10 +273,17 @@ def main(argv=None) -> int:
     i = sub.add_parser("install")
     i.add_argument("--time", required=True, help="HH:MM, every day")
     sub.add_parser("uninstall")
-    sub.add_parser("run")
+    r = sub.add_parser("run")
+    for p in (i, r):
+        p.add_argument("--config-check", action="store_true",
+                       help="also a check-mode run of playbooks/config.yml (SSH; writes discovery/compliance.json)")
+        p.add_argument("--enforce", action="store_true",
+                       help="with --config-check: apply ownership.yml's enforce classes where they drifted")
     a = ap.parse_args(argv)
+    if getattr(a, "enforce", False) and not a.config_check:
+        ap.error("--enforce needs --config-check")
     if a.cmd == "run":
-        return cmd_run()
+        return cmd_run(None, a.config_check, a.enforce)
     root = hmlib.find_repo_root()
     if not root:
         print("scheduled_check: run it in the homelab repository (no homelab.yaml here).", file=sys.stderr)
@@ -221,12 +294,17 @@ def main(argv=None) -> int:
             hour, minute = parse_time(a.time)
         except ValueError as e:
             ap.error(str(e))
-        err = load(write_plist(root, plist(root, hour, minute)))
+        opts = [o for o, on in (("--config-check", a.config_check), ("--enforce", a.enforce)) if on]
+        err = load(write_plist(root, plist(root, hour, minute, SCRIPT, opts)))
         if err:
             print(f"scheduled_check: wrote {plist_path(root)}, but launchctl refused it: {err}", file=sys.stderr)
             return 4
-        print(f"Installed: every day at {hour:02d}:{minute:02d}, read-only (Proxmox snapshot, OVERVIEW.md warnings "
-              f"as a notification). Log: {LOGS}. Remove with `scheduled_check.py uninstall`.")
+        what = ("read-only (Proxmox snapshot, OVERVIEW.md warnings as a notification)" if not opts else
+                "Proxmox snapshot, a check-mode configuration run (discovery/compliance.json)"
+                + (", then the enforce classes of ansible/ownership.yml where they drifted" if a.enforce else "")
+                + ", OVERVIEW.md warnings as a notification")
+        print(f"Installed: every day at {hour:02d}:{minute:02d}, {what}. Log: {LOGS}. Remove with "
+              "`scheduled_check.py uninstall`.")
         return 0
     if a.cmd == "uninstall":
         p = plist_path(root)
@@ -244,7 +322,7 @@ def main(argv=None) -> int:
     when = pl.get("StartCalendarInterval") or {}
     args = pl.get("ProgramArguments") or []
     print(f"Installed: every day at {int(when.get('Hour', 0)):02d}:{int(when.get('Minute', 0)):02d} "
-          f"({plist_path(root)}).")
+          f"({plist_path(root)})" + (f", with {' '.join(options(pl))}" if options(pl) else "") + ".")
     if outdated(root):
         print(f"It runs {args[1] if len(args) > 1 else '?'}, not this plugin version: "
               "init_repo.py --sync-managed points it here.")

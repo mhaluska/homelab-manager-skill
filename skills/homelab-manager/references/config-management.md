@@ -1,0 +1,134 @@
+# Configuration management (Linux)
+
+The desired state of the Linux hosts lives in the repo as data; the `hm_*` roles apply it through
+`playbooks/config.yml`, a check-mode run reports compliance, and `ansible/ownership.yml` says which setting classes
+the skill manages and which another tool (Rudder, Puppet, …) still does. GitHub issue #249.
+
+## Classes and roles
+
+17 setting classes, applied in this order, each by its role `ansible/roles/hm_<class>/` (its README lists the
+variables, examples, the audit findings it fixes and its risky operations):
+
+| Class | Role | What | Risky |
+|---|---|---|---|
+| users | [hm_users](../assets/repo-template/ansible/roles/hm_users/README.md) | users, groups, sudo rules, `authorized_keys`, root SSH policy | sudo, key removal |
+| packages | [hm_packages](../assets/repo-template/ansible/roles/hm_packages/README.md) | packages present/absent/pinned, repositories and keys | removal |
+| services | [hm_services](../assets/repo-template/ansible/roles/hm_services/README.md) | services, systemd units and timers, cron | |
+| time | [hm_time](../assets/repo-template/ansible/roles/hm_time/README.md) | NTP servers (chrony), timezone | |
+| resolver | [hm_resolver](../assets/repo-template/ansible/roles/hm_resolver/README.md) | DNS resolver, search domains, hosts file | |
+| kernel | [hm_kernel](../assets/repo-template/ansible/roles/hm_kernel/README.md) | sysctl, kernel modules, limits | |
+| locale | [hm_locale](../assets/repo-template/ansible/roles/hm_locale/README.md) | locale | |
+| logging | [hm_logging](../assets/repo-template/ansible/roles/hm_logging/README.md) | journald, forwarding, logrotate | |
+| autoupdates | [hm_autoupdates](../assets/repo-template/ansible/roles/hm_autoupdates/README.md) | unattended-upgrades / dnf-automatic policy | |
+| files | [hm_files](../assets/repo-template/ansible/roles/hm_files/README.md) | managed files (with validation), directories | |
+| firewall | [hm_firewall](../assets/repo-template/ansible/roles/hm_firewall/README.md) | nftables, firewalld or ufw | yes |
+| fail2ban | [hm_fail2ban](../assets/repo-template/ansible/roles/hm_fail2ban/README.md) | fail2ban jails | |
+| hardening | [hm_hardening](../assets/repo-template/ansible/roles/hm_hardening/README.md) | `devsec.hardening` os and ssh (sshd, PAM) | yes |
+| certificates | [hm_certificates](../assets/repo-template/ansible/roles/hm_certificates/README.md) | internal CA trust, ACME | |
+| mac | [hm_mac](../assets/repo-template/ansible/roles/hm_mac/README.md) | SELinux state and booleans, AppArmor profiles | yes |
+| storage | [hm_storage](../assets/repo-template/ansible/roles/hm_storage/README.md) | mounts (NFS/SMB), swap, LVM, filesystems | yes |
+| backup | [hm_backup](../assets/repo-template/ansible/roles/hm_backup/README.md) | restic, borg or PBS client: repositories, schedule, retention | |
+
+In the homelab repo the READMEs are `ansible/roles/hm_<class>/README.md`. Every variable is `hm_<class>_*`, every
+default is empty, and an empty value changes nothing. Roles are idempotent (a second run changes nothing) and
+check-mode safe; OS family branches: Debian/Ubuntu, EL, SUSE, Alpine, Arch.
+Collections: `community.crypto` and `devsec.hardening` are in `requirements.yml`
+(`ansible-galaxy collection install -r requirements.yml -p collections` after an update).
+
+## Data
+
+Variables go in the managed inventory, merged in this order (later wins):
+`group_vars/all.yml` → `group_vars/site_<name>.yml` → `group_vars/os_<family>.yml` → `host_vars/<host>.yml`.
+`config.yml` puts each host in `os_debian`, `os_redhat`, `os_suse`, `os_alpine` or `os_archlinux` from its facts;
+`hosts.yml` declares those groups with `ansible_group_priority: 10`, so they win over `site_<name>` and other
+top-level groups. A child group (`debian`, `el8` under `linux`) is deeper and wins over both: Ansible's own rule.
+Ansible replaces lists and mappings, it doesn't merge them: a host that needs one more package repeats the
+group's list in its host_vars (some roles add an `_extra` variable for that, see their README).
+Secrets (backup repository passwords) never go in the data: the role reads the environment variable
+`with_secrets.py` fills (`hm_backup_password_env`), and the run goes under `with_secrets.py <names> --`.
+
+## Ownership
+
+`ansible/ownership.yml` (template comments explain it): per `default`, `sites` (by site name; hosts in no site
+group: `default`), `groups` and `hosts`, each class (or `all`) is `skill`, `none` or the name of another tool.
+Later sections win; two groups of one host that disagree are an error (settle it under `hosts`). A class nobody
+mentions is `none`, so a new repo changes nothing until the user hands classes to the skill.
+- `config.yml` runs a role only where its class resolves to `skill` (`hm_owned_classes`, from the `hm_ownership`
+  role). `--tags firewall` on a host where Rudder owns `firewall` fails there; `-e hm_owned_classes=…` fails too.
+- Handing a class to the skill is a commit to ownership.yml; for a class another tool manages, follow Migration.
+- `enforce: [classes]`: what a scheduled run may apply without asking (Enforcement); risky classes never.
+
+## Plan and apply
+
+```bash
+python3 $HM/scripts/config_plan.py [--target GROUP] [-l HOST] [--tags users,time]   # check mode: plan + compliance
+ansible-playbook playbooks/config.yml -l <host> [--tags <class>]                     # one host first (approval)
+ansible-playbook playbooks/config.yml [--tags <class>] -e config_serial=2           # then the rest in batches
+```
+`config_plan.py` prints hosts × classes with what each would change (task, loop items, files from the diff), risky
+classes marked, the classes another tool owns, errors and unreachable hosts, and the rollout command. Show it to
+the user; risky classes need an explicit yes. Handlers validate before a reload (`sshd -t`, `visudo -cf`, `nft -c`)
+and the firewall always allows SSH from `hm_firewall_management_sources`; still apply sshd and firewall changes to
+one host first and test a new SSH connection before the rest. Exit 0 compliant, 1 changes
+or errors, 4 unreachable or Ansible did not run. After the apply, `config_plan.py -l <host>` again: compliant.
+"Fix finding X" from the security audit: the report names the class and variable (`(config class users:
+hm_users_root_ssh: prohibit-password)`); change the data, then plan as above. A finding the user accepted on a
+host (`security_audit_accept`, `security_audit_accept_*`) is passed to `hm_hardening_exceptions`, so the hardening
+role leaves that setting as it is.
+
+## Compliance
+
+Every `config_plan.py` run updates `discovery/compliance.json` (`--no-write`: not): per host its site, status
+(`compliant`, `drifted`, `error`, `unreachable`), `last_success` (the last run that reached it without an error),
+and per class owner, status, the pending changes or errors and the class's `last_success`. A run limited by `-l`
+or `--tags` updates only those hosts and classes. Also per host:
+- `state_changes`: packages added, removed or changed and services whose state changed since the run before,
+  i.e. outside Ansible (the full snapshots stay on this Mac, `~/.local/state/homelab-manager/config-state-*.json`).
+  A managed file changed by hand shows as a drifted class (check mode diffs it): file integrity of managed files.
+- `backup`: the `hm_backup` marker `/var/lib/hm-backup/last-success`; stale after
+  `config_management.backup_max_age_hours` (48) or when missing.
+`config_plan.py --status` prints it; `drift_report.py` has a "Configuration (compliance)" section and OVERVIEW.md
+counts drifted, failing, unreachable and backup-stale hosts among its warnings.
+
+## Enforcement
+
+Scheduled runs use the launchd job of `scheduled_check.py` (references/discovery.md):
+`scheduled_check.py install --time 07:40 --config-check` adds a daily check-mode run (`config_plan.py`) before the
+overview, so drift shows in the notification. It needs the admin key in the Mac's SSH agent from the keychain
+(`ssh-add --apple-use-keychain`) and passwordless sudo on the hosts; otherwise hosts show as unreachable or
+failing. `--enforce` (with `--config-check`) then applies the classes under `enforce:` in ownership.yml on the hosts
+where they drifted and notifies what it changed; off by default, never a risky class. Both are approval items and
+recorded in the job (`scheduled_check.py status` shows them).
+
+## Migration
+
+From Rudder (API with a read-only account: Administration → API accounts, read-only; secret
+`rudder-ro: {service: homelab/rudder-ro, kind: env, env: RUDDER_RO_TOKEN}`, `config_management.rudder.url`):
+1. `with_secrets.py rudder-ro -- python3 $HM/scripts/cm_migrate.py rudder read` → `discovery/rudder.json`.
+2. `cm_migrate.py rudder map` → drafts in `ansible/migration/rudder/`: `group_vars/linux.yml` (values every mapped
+   host shares), `host_vars/<host>.yml`, `ownership-excerpt.yml` (those classes stay `rudder`), `unmapped.md`.
+   Known techniques (packages, users, SSH keys, sudo, NTP, DNS, services) become variables; variable names differ
+   between Rudder releases, so anything not recognised is listed for a manual mapping, never guessed. Review with
+   the user, move the data into the inventory and the excerpt into ownership.yml, commit.
+3. `config_plan.py --parity -l <hosts>`: check mode over the skill's and Rudder's classes; then
+   `cm_migrate.py rudder parity`: per host and class Rudder's compliance and the skill's check. Every line must say
+   ready (Rudder at 100 % and the skill compliant); a mismatch means the data differs from what Rudder enforces.
+4. `cm_migrate.py rudder handover --host <h> [--class <c>]` prints the batch's steps, each with approval: stop the
+   directive in Rudder (audit, then disable, or take the hosts out of the rule's groups), set the classes to
+   `skill` in ownership.yml, plan (no changes), apply, and when Rudder manages nothing more on a host, remove
+   `rudder-agent` and its leftovers and delete the node in Rudder. A few hosts per batch.
+
+Other tools (Puppet, Salt, Chef, CFEngine): no reader; the same steps by hand. List what the tool manages per host
+(`puppet resource`, the catalog, `salt-call state.show_top` / `pillar.items`, `knife node show -r`, CFEngine
+promises), map each resource to a class and its variables using the table above, write the data with the current
+values, set the classes to the tool's name in ownership.yml, run `config_plan.py --parity` until those classes are
+compliant, then stop the tool's management of them (approval), hand them to `skill`, and finally uninstall its
+agent per batch (`puppet-agent`, `salt-minion`, `chef-client`, `cfengine-community`) and remove its cron and
+repository files.
+
+## Testing
+
+`.github/validate_template.sh` syntax-checks `config.yml` and runs ansible-lint (production profile) on it and the
+`hm_*` roles. Each role ships `molecule/default/` (converge with sample data, idempotence, verify); the plugin's CI
+(`.github/workflows/molecule.yml`, Linux runners with Docker) runs it on Debian 12/13, Ubuntu 24.04 and Rocky 9,
+with Rocky 10, Alpine, openSUSE and Arch as experimental. Nothing of this is needed on the user's Mac.

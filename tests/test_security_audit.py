@@ -676,6 +676,8 @@ class CommandTests(unittest.TestCase):
         repo_bullet = next(l for l in text.splitlines() if l.startswith("- Repo: "))
         text = text.replace(repo_bullet, repo_bullet + "\n  - Checked by hand: `pre-commit --history` found nothing.")
         root_bullet = next(l for l in text.splitlines() if l.endswith("· `ssh-root-login`"))
+        # the configuration class that fixes it (ansible/ownership.yml exists; GitHub issue #249)
+        self.assertIn("(config class `users`: `hm_users_root_ssh: prohibit-password`) — ", root_bullet)
         text = text.replace(root_bullet, root_bullet + "\n  - db1: root logs in with keys only; web1 next week.")
         rep.write_text(text + "\n## Follow-up " + today.isoformat() + "\n\n- ssh-root-login fixed on web1.\n")
         plain = self.audit("--site", "home", "--no-write")
