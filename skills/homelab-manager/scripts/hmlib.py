@@ -481,6 +481,79 @@ def pbs_server(cfg: dict, server) -> dict | None:
     return next((e for e in pbs_servers(cfg) if name in e["names"]), None)
 
 
+# OPNsense firewalls managed through the REST API (opnsense_api.py, GitHub issue #235): `appliances.opnsense` in
+# homelab.yaml. Each firewall has a read-only and a read-write API key (secrets opnsense-<name>-ro / -rw, kind env,
+# value KEY:SECRET).
+OPNSENSE_KEYS = {"ca_cert", "backup_dir", "backup_keep", "firewalls"}
+OPNSENSE_FW_KEYS = {"name", "address", "port", "site", "ro", "rw", "ca_cert", "zabbix_host", "pve_vm"}
+OPNSENSE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+OPNSENSE_BACKUP_DIR = "~/.local/share/homelab/opnsense-backups"
+
+
+def opnsense_settings(cfg: dict) -> dict:
+    """appliances.opnsense with defaults, validated: {ca_cert, backup_dir, backup_keep, firewalls: [{name, address,
+    port, site (key), ro, rw, ca_cert, zabbix_host, pve_vm, _where}]}. ConfigError on a bad entry."""
+    raw = get(cfg, "appliances.opnsense", {}) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("appliances.opnsense must be a mapping (ca_cert, backup_dir, backup_keep, firewalls).")
+    extra = set(raw) - OPNSENSE_KEYS
+    if extra:
+        raise ConfigError(f"appliances.opnsense: unknown key(s) {', '.join(sorted(extra))} "
+                          f"({', '.join(sorted(OPNSENSE_KEYS))}).")
+    fws = raw.get("firewalls") or []
+    if not isinstance(fws, list):
+        raise ConfigError("appliances.opnsense.firewalls must be a list of {name, address, port}.")
+    try:
+        keep = int(raw.get("backup_keep") or 10)
+    except (TypeError, ValueError):
+        raise ConfigError("appliances.opnsense.backup_keep must be a number (backups kept per firewall).") from None
+    if keep < 1:
+        raise ConfigError("appliances.opnsense.backup_keep must be at least 1.")
+    names = {s["name"]: s for s in sites(cfg)}
+    out, seen = [], set()
+    for i, e in enumerate(fws):
+        where = f"appliances.opnsense.firewalls[{i}]"
+        if not isinstance(e, dict) or not e.get("name") or not e.get("address"):
+            raise ConfigError(f"{where} needs name and address (a name or address its web UI certificate lists).")
+        bad = set(e) - OPNSENSE_FW_KEYS
+        if bad:
+            raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(bad))} ({', '.join(sorted(OPNSENSE_FW_KEYS))}).")
+        name, addr = str(e["name"]), str(e["address"]).strip()
+        if not OPNSENSE_NAME_RE.match(name):
+            raise ConfigError(f"{where}.name {name!r}: lowercase letters, digits, - and _ (it names its secrets).")
+        if name in seen:
+            raise ConfigError(f"{where}: firewall {name!r} is listed twice.")
+        seen.add(name)
+        if not addr or (any(c in addr for c in "/ :@") and not _is_ipv6(addr)):
+            raise ConfigError(f"{where}.address {addr!r} is not a host name or address (the port goes in port:).")
+        try:
+            port = int(e["port"]) if e.get("port") not in (None, "") else 443
+        except (TypeError, ValueError):
+            port = 0
+        if not 0 < port < 65536:
+            raise ConfigError(f"{where}.port must be the web UI port (1-65535; often not 443).")
+        if e.get("site") not in (None, ""):
+            if str(e["site"]) not in names:
+                raise ConfigError(f"{where}.site {e['site']!r} is not a site in homelab.yaml.")
+            st = names[str(e["site"])]
+        else:
+            st = site_of_address(cfg, addr) or sites(cfg)[0]
+        out.append({"name": name, "address": addr, "port": port, "site": site_key(st), "_site": st,
+                    "ro": str(e.get("ro") or f"opnsense-{name}-ro"), "rw": str(e.get("rw") or f"opnsense-{name}-rw"),
+                    "ca_cert": str(e.get("ca_cert") or raw.get("ca_cert") or ""),
+                    "zabbix_host": str(e.get("zabbix_host") or ""), "pve_vm": str(e.get("pve_vm") or ""),
+                    "_where": where})
+    return {"ca_cert": str(raw.get("ca_cert") or ""), "backup_dir": str(raw.get("backup_dir") or OPNSENSE_BACKUP_DIR),
+            "backup_keep": keep, "firewalls": out}
+
+
+def _is_ipv6(addr: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr.strip("[]")).version == 6
+    except ValueError:
+        return False
+
+
 # discovery/ (GitHub issue #75): one file per kind, never a site in its name. A file whose source is one site
 # (proxmox, network, pve-patch, unifi) holds {"sites": {<site>: <that site's data>}}; files keyed by inventory host
 # tag each host with its site. A repo without sites: keeps its data under "default".
