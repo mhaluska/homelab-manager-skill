@@ -990,6 +990,20 @@ class GuardConfigTests(unittest.TestCase):
                     f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example"):
             self.assertIsNone(self.d(cmd), cmd)
 
+    def test_opnsense_writes_ask(self):  # GitHub issue #235
+        w = "python3 /p/with_secrets.py opnsense-fw1-rw -- python3 /p/opnsense_api.py"
+        for cmd in (f"{w} zabbix-agent set fw1 --apply", f"{w} haproxy-state fw1 --server web1 --state drain --apply",
+                    f"{w} firmware check fw1 --apply", f"{w} firmware update fw1 --apply",
+                    f"{w} firmware update fw1 --master-ok --apply", f"{w} package install fw1 os-zabbix8-agent --apply",
+                    f"{w} --site b firmware update fw1 --app", "python3 /p/opnsense_api.py firmware update fw1 --apply"):
+            self.assertEqual(self.d(cmd), "ask", cmd)
+        r = "python3 /p/with_secrets.py opnsense-fw1-ro -- python3 /p/opnsense_api.py"
+        for cmd in (f"{r} info", f"{r} audit fw1 --warn-days 30", f"{r} backup fw1 --dest /tmp/x",
+                    f"{r} zabbix-agent get", f"{r} firmware status fw1", f"{w} zabbix-agent set fw1",
+                    f"{w} haproxy-state fw1 --server web1 --state drain", f"{w} firmware update fw1",
+                    f"{w} package install fw1 os-haproxy", f"{w} firmware check fw1"):
+            self.assertIsNone(self.d(cmd), cmd)
+
     def test_lxc_baseline_and_group_windows_ask(self):  # GitHub issues #191, #196
         for cmd in ("ansible-playbook playbooks/lxc-baseline.yml -e proxmox_node=pve1 -e vmids=3001",
                     "python3 /p/with_secrets.py root-hash -- ansible-playbook playbooks/lxc-baseline.yml -e vmids=1",

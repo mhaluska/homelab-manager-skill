@@ -113,6 +113,11 @@ RULES: list[tuple[re.Pattern, str, str]] = [
      "Imports a template into Zabbix (updates it on every host that links it)."),
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\s(template-fetch\b|templates\b[^\n;&|]*--upstream\b)"), ASK,
      "Downloads official Zabbix template files from the Zabbix repository on GitHub."),
+    # --- OPNsense (opnsense_api.py, GitHub issue #235): every write needs --apply; `--ap…` (an abbreviation the
+    # script refuses anyway) asks too
+    (re.compile(r"opnsense_api\.py\b[^\n;&|]*\s--ap\w*"), ASK,
+     "Changes an OPNsense firewall through its API (Zabbix agent settings, HAProxy server state, a firmware update "
+     "with a reboot, or a plugin install)."),
     # --- launchd (the scheduled read-only check, GitHub issue #150) ----------------------
     (re.compile(r"scheduled_check\.py\b[^\n;&|]*\s(install|uninstall)\b"), ASK,
      "Installs or removes a LaunchAgent that runs the homelab check on a schedule (persistent; user's yes)."),
