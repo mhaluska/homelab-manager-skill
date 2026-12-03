@@ -14,6 +14,7 @@ Read-only (token zabbix-ro):
     zabbix_api.py maintenance list
     zabbix_api.py gate --phase pre|post --hosts H…   # patch health gate: open problems, agent back (zbx_ops.py)
     zabbix_api.py audit [--no-write]             # security and health of the Zabbix setup → discovery/zabbix-audit.json
+    zabbix_api.py get|groups|history|trends|events|alerts|auditlog …   # read queries, JSON or text (zbx_query.py)
 Writes (token zabbix-rw, the guard asks; zabbix-admin for objects only a Super admin may change):
     zabbix_api.py plan [--out zabbix/plan.json] [--admin]   # diff of zabbix/config.yaml against the server (rw token reads)
                        [--rotate-psk]                       # write agent PSKs again (Zabbix never returns them)
@@ -303,7 +304,8 @@ def main(argv=None) -> int:
     import zbx_ops  # noqa: E402
     import zbx_audit  # noqa: E402
     import zbx_templates  # noqa: E402
-    modules = (zbx_sync, zbx_reports, zbx_ops, zbx_audit, zbx_templates)
+    import zbx_query  # noqa: E402
+    modules = (zbx_sync, zbx_reports, zbx_ops, zbx_audit, zbx_templates, zbx_query)
     for mod in modules:
         mod.add_parsers(sub)
     a = ap.parse_args(argv)
