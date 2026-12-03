@@ -1,0 +1,630 @@
+"""Tests for opnsense_api.py (GitHub issue #235): parsing, findings, dry run vs --apply, firmware jobs, backups, and the
+joins in security_audit.py, overview.py and check_env.py. All data is synthetic."""
+import contextlib
+import io
+import json
+import os
+import ssl
+import stat
+import sys
+import tempfile
+import time
+import types
+import unittest
+import unittest.mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helpers import ROOT, SCRIPTS  # noqa: E402,F401
+
+sys.path.insert(0, str(SCRIPTS))
+import hmlib  # noqa: E402
+import opnsense_api as o  # noqa: E402
+
+NOW = 1_800_000_000.0
+DAY = 86400
+
+
+def ts(days_from_now):
+    return str(int(NOW + days_from_now * DAY))
+
+
+class FakeFW:
+    """A firewall API: routes {(method, path): answer}; an answer is a dict/list (200 JSON), bytes (200 raw), an int
+    (that HTTP status), an exception (raised), a callable(body) returning one of those, or a Seq of answers used one
+    after another (the last one stays)."""
+
+    def __init__(self, routes):
+        self.routes = dict(routes)
+        self.calls = []
+
+    def __call__(self, method, path, body):
+        self.calls.append((method, path, body))
+        ans = self.routes.get((method, path), 404)
+        if isinstance(ans, Seq):
+            ans = ans.next()
+        if callable(ans) and not isinstance(ans, (dict, list)):
+            ans = ans(body)
+        if isinstance(ans, Exception):
+            raise ans
+        if isinstance(ans, int):
+            return ans, b""
+        if isinstance(ans, bytes):
+            return 200, ans
+        return 200, json.dumps(ans).encode()
+
+
+class Seq:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def next(self):
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+def fw_status(status="none", updates=0, last=0, msg=None, reboot="0"):
+    doc = {"status": status, "status_msg": msg or ("There are no updates available on the selected mirror."
+                                                   if status == "none" else f"There are {updates} updates available."),
+           "product": {"product_version": "26.7.1", "product_latest": "26.7.10" if status == "update" else "26.7.1"},
+           "last_check": time.strftime("%a %b %d %H:%M:%S UTC %Y", time.gmtime(NOW + last * DAY)),
+           "status_reboot": reboot}
+    if status == "update":
+        doc["all_packages"] = {f"pkg{i}": {"reason": "upgrade"} for i in range(updates)}
+    if status == "upgrade":
+        doc["upgrade_major_version"] = "27.1"
+        doc["all_sets"] = {"base": {}, "kernel": {}}
+    return doc
+
+
+def base_routes(pf="Disabled for 3 days", plugins=("os-haproxy",)):
+    return {
+        ("GET", "diagnostics/system/system_information"): {"name": "fw1.example.test", "versions": ["OPNsense 26.7.1"]},
+        ("GET", "core/system/status"): {"subsystems": {"System": {"status": "OK"}, "Crash": {"status": "Warning",
+                                                                                           "message": "a crash report"}}},
+        ("GET", "diagnostics/system/system_time"): {"boottime": "Mon Jan 1 0:00:00 UTC 2027", "uptime": "3 days"},
+        ("GET", "core/firmware/status"): fw_status(),
+        ("GET", "core/firmware/info"): {"plugin": [{"name": p, "installed": "1"} for p in plugins]
+                                        + [{"name": "os-zabbix8-agent", "installed": "0"}]},
+        ("GET", "interfaces/overview/interfaces_info"): 403,
+        ("GET", "routes/gateway/status"): {"items": [{"name": "WAN_GW", "address": "192.0.2.1", "status_translated": "Online"}]},
+        ("GET", "diagnostics/interface/get_vip_status"): {"rows": [{"interface": "LAN", "vhid": "1", "subnet": "198.51.100.1",
+                                                                    "status": "BACKUP", "mode": "carp"}]},
+        ("GET", "diagnostics/firewall/pf_statistics/info"): {"info": {"uptime": pf}},
+    }
+
+
+def audit_routes(plugins=("os-haproxy", "os-acme-client", "os-zabbix7-agent"), **kw):
+    r = base_routes(plugins=plugins, **kw)
+    r.update({
+        ("GET", "core/backup/backups/this"): {"items": [{"time": f"{NOW - 2 * DAY:.2f}"}, {"time": f"{NOW - 9 * DAY:.2f}"}]},
+        ("GET", "core/service/search"): 403,
+        ("GET", "diagnostics/interface/get_arp"): 403,
+        ("POST", "trust/cert/search"): {"rows": [
+            {"descr": "app.example.test (ACME Client)", "refid": "r-app", "valid_to": ts(-3), "in_use": "1"},
+            {"descr": "soon.example.test (ACME Client)", "refid": "r-soon", "valid_to": ts(5), "in_use": "1"},
+            {"descr": "old-web", "refid": "r-old", "valid_to": ts(-100), "in_use": "1"},
+            {"descr": "leftover", "refid": "r-left", "valid_to": ts(-30), "in_use": "0"},
+            {"descr": "gui", "refid": "r-gui", "valid_to": ts(-1), "in_use": "1"},
+            {"descr": "fine", "refid": "r-fine", "valid_to": ts(300), "in_use": "1"}]},
+        ("POST", "haproxy/settings/search_frontends"): {"rows": [
+            {"uuid": "f1", "name": "https", "enabled": "1", "ssl_certificates": "r-old,r-fine", "ssl_default_certificate": ""},
+            {"uuid": "f2", "name": "off", "enabled": "0", "ssl_certificates": "r-left"}]},
+        ("POST", "haproxy/settings/search_backends"): {"rows": [
+            {"name": "bk_web", "enabled": "1", "linkedServers": "s1,s2"},
+            {"name": "bk_gone", "enabled": "1", "linkedServers": "00000000-dead-beef-0000-000000000000"},
+            {"name": "bk_empty", "enabled": "1", "linkedServers": ""},
+            {"name": "bk_fcgi", "enabled": "1", "linkedServers": "", "linkedFcgi": "c1"},
+            {"name": "bk_disabled", "enabled": "0", "linkedServers": ""}]},
+        ("POST", "haproxy/settings/search_servers"): {"rows": [
+            {"uuid": "s1", "name": "web1", "address": "192.0.2.11", "port": "443", "enabled": "1"},
+            {"uuid": "s2", "name": "web2", "address": "192.0.2.12", "port": "443", "enabled": "1"}]},
+        ("GET", "haproxy/statistics/counters"): [
+            {"pxname": "bk_web", "svname": "web1", "addr": "192.0.2.11:443", "status": "UP", "check_status": "L7OK"},
+            {"pxname": "bk_web", "svname": "web2", "addr": "192.0.2.12:443", "status": "DOWN", "check_status": "L4CON"},
+            {"pxname": "bk_web", "svname": "BACKEND", "status": "UP"},
+            {"pxname": "bk_app", "svname": "app1", "addr": "192.0.2.21:8080", "status": "DOWN", "check_status": "L4TOUT"},
+            {"pxname": "stats", "svname": "s", "addr": "", "status": "DOWN"}],
+        ("POST", "acmeclient/certificates/search"): {"rows": [
+            {"name": "app.example.test", "enabled": "1", "lastUpdate": ts(-200), "statusCode": "400", "certRefId": "r-app",
+             "renewInterval": "60", "autoRenewal": "1"},
+            {"name": "soon.example.test", "enabled": "1", "lastUpdate": ts(-55), "statusCode": "200", "certRefId": "r-soon",
+             "renewInterval": "60", "autoRenewal": "1"},
+            {"name": "off.example.test", "enabled": "0", "lastUpdate": ts(-900), "certRefId": "r-left"}]},
+        ("GET", "acmeclient/settings/get"): {"acmeclient": {"settings": {"enabled": "1", "autoRenewal": "1",
+                                                                         "UpdateCron": {"": {"value": "none", "selected": 1}}}}},
+        ("GET", "zabbixagent/settings/get"): zbx_doc(),
+        ("GET", "zabbixagent/service/status"): {"status": "running"},
+    })
+    return r
+
+
+def zbx_doc(encryption="0", psk="", identity="", server="192.0.2.50", hostname="Zabbix agent", local=True):
+    feat = {"enableActiveChecks": "1", "activeCheckServers": {server: {"value": server, "selected": 1}} if server else {},
+            "enableRemoteCommands": "0", "encryption": encryption, "encryptionidentity": identity, "encryptionpsk": psk}
+    main = {"enabled": "1", "serverList": {server: {"value": server, "selected": 1}} if server else {}}
+    doc = {"zabbixagent": {"settings": {"main": main, "features": feat}}}
+    if local:
+        doc["zabbixagent"]["local"] = {"hostname": hostname}
+    else:
+        main["hostname"] = hostname
+    return doc
+
+
+def client(routes, role="ro"):
+    fake = FakeFW(routes)
+    return o.Client("https://fw1.example.test:8443", "k:s", role, transport=fake), fake
+
+
+def keys(fs):
+    return {f["key"]: f["severity"] for f in fs}
+
+
+class ParsingTests(unittest.TestCase):
+    def test_firmware_state(self):
+        self.assertEqual(o.firmware_state(fw_status(), NOW)["state"], "current")
+        up = o.firmware_state(fw_status("update", 3, -1, reboot="1"), NOW)
+        self.assertEqual((up["state"], up["updates"], up["reboot"], up["check_age_days"]), ("update", 3, True, 1))
+        self.assertEqual(o.firmware_state(fw_status("upgrade"), NOW)["state"], "major")
+        self.assertEqual(o.firmware_state({"status": "error", "status_msg": "Could not verify the repository fingerprint."},
+                                          NOW)["state"], "error")
+        un = o.firmware_state({"status": "none", "status_msg": "Firmware status requires to check for update first to "
+                               "provide more information.", "product": {"product_version": "26.7.1"}}, NOW)
+        self.assertEqual((un["state"], un["check_age_days"]), ("unchecked", None))
+
+    def test_parse_time_forms(self):
+        self.assertEqual(o.parse_time("1796328436.04"), 1796328436.04)
+        self.assertEqual(o.parse_time(1700000000), 1700000000.0)
+        self.assertIsNotNone(o.parse_time("Wed Dec  3 10:00:00 CET 2026"))
+        self.assertIsNotNone(o.parse_time("2026-12-03T10:00:00+00:00"))
+        self.assertIsNone(o.parse_time(""))
+        self.assertEqual(o.days(ts(-3), NOW), -3)
+
+    def test_csv_and_selected(self):
+        self.assertEqual(o.csv_list("a, b,"), ["a", "b"])
+        self.assertEqual(o.csv_list({"a": {"value": "a", "selected": 1}, "b": {"selected": 0}}), ["a"])
+        self.assertEqual(o.selected({"x": {"value": "X", "selected": 1}, "y": {"selected": 0}}), ["x"])
+
+    def test_job_state_and_out_of_date(self):
+        self.assertEqual(o.job_state({"status": "done"}), "done")
+        self.assertEqual(o.job_state({"status": "reboot", "log": "***REBOOT***"}), "reboot")
+        self.assertEqual(o.job_state({}), "running")
+        self.assertTrue(o.out_of_date("Installation out of date. The update to opnsense-26.7.10 is required."))
+        self.assertFalse(o.out_of_date("***DONE***"))
+
+    def test_match_servers_is_exact(self):
+        live = o.live_servers(o.counters(audit_routes()[("GET", "haproxy/statistics/counters")]))
+        self.assertEqual([s["server"] for s in o.match_servers(live, "192.0.2.11")], ["web1"])
+        self.assertEqual([s["server"] for s in o.match_servers(live, "web2", "bk_web")], ["web2"])
+        self.assertEqual(o.match_servers(live, "192.0.2.1"), [])     # never a substring
+        self.assertEqual(o.match_servers(live, "web"), [])
+
+
+class ClientTests(unittest.TestCase):
+    def test_read_only_key_never_writes(self):
+        c, fake = client({("POST", "trust/cert/search"): {"rows": []}})
+        c.post("trust/cert/search", o.SEARCH)
+        for path in ("zabbixagent/settings/set", "core/firmware/update", "haproxy/maintenance/server_state"):
+            with self.assertRaisesRegex(o.ApiError, "is a write"):
+                c.post(path, {})
+        self.assertEqual([x[1] for x in fake.calls], ["trust/cert/search"])   # nothing else was sent
+
+    def test_never_called_paths(self):
+        for role in ("ro", "rw"):
+            c, fake = client({}, role)
+            for path in ("haproxy/maintenance/search_server", "trust/cert/get/abc", "trust/cert/raw_dump/abc"):
+                with self.assertRaisesRegex(o.ApiError, "never called"):
+                    c.get(path)
+            self.assertEqual(fake.calls, [])
+
+    def test_http_errors_name_the_cause(self):
+        c, _ = client({("GET", "core/firmware/status"): 403, ("GET", "core/system/status"): 401})
+        with self.assertRaisesRegex(o.ApiError, "System: Firmware .page-system-firmware-manualupdate."):
+            c.get("core/firmware/status")
+        with self.assertRaisesRegex(o.ApiError, "128 characters"):
+            c.get("core/system/status")
+
+
+class AuditTests(unittest.TestCase):
+    def collect(self, routes, **kw):
+        c, fake = client(routes)
+        rec = o.collect(c, True, NOW)
+        return rec, fake
+
+    def test_haproxy_only_box_has_no_rule_findings(self):
+        rec, fake = self.collect(audit_routes())
+        self.assertEqual(rec["role"], "haproxy")
+        self.assertNotIn("opnsense-filter-disabled", keys(o.findings(rec, NOW)))
+        self.assertNotIn(("POST", "firewall/filter/search_rule"), [(m, p) for m, p, _ in fake.calls])
+        self.assertIn("interfaces", rec["unread"])
+        self.assertEqual(rec["carp"][0]["status"], "BACKUP")
+        self.assertEqual(rec["status_issues"], ["Crash: a crash report"])
+        # only reads: GETs and searches
+        self.assertTrue(all(m == "GET" or p.rsplit("/", 1)[-1].startswith("search") for m, p, _ in fake.calls))
+
+    def test_router_and_firewall_roles(self):
+        rec, _ = self.collect(audit_routes(plugins=("os-acme-client",)))
+        self.assertEqual(rec["role"], "router")
+        self.assertEqual(keys(o.findings(rec, NOW))["opnsense-filter-disabled"], "low")
+        routes = audit_routes(pf="Enabled for 3 days")
+        routes[("GET", "diagnostics/firewall/pf_statistics/rules")] = {"rules": {"filter rules": {"r1": {}, "r2": {}}}}
+        routes[("POST", "firewall/filter/search_rule")] = {"total": 0, "rows": []}
+        rec, _ = self.collect(routes)
+        self.assertEqual((rec["role"], rec["pf"]["loaded_rules"], rec["pf"]["visible_rules"]), ("firewall+haproxy", 2, 0))
+        self.assertFalse([k for k in keys(o.findings(rec, NOW)) if "rule" in k or "filter" in k])
+        routes[("GET", "diagnostics/firewall/pf_statistics/info")] = 403
+        rec, _ = self.collect(routes)
+        self.assertEqual(rec["role"], "unknown")
+
+    def test_findings(self):
+        rec, _ = self.collect(audit_routes())
+        rec["local_backup"] = {}
+        f = keys(o.findings(rec, NOW, key_name="opnsense-fw1-ro"))
+        self.assertEqual(f["opnsense-acme-expired-app-example-test"], "medium")
+        self.assertEqual(f["opnsense-acme-renewal-stale-app-example-test"], "medium")
+        self.assertEqual(f["opnsense-acme-expiring-soon-example-test"], "low")
+        self.assertNotIn("opnsense-acme-renewal-stale-soon-example-test", f)
+        self.assertEqual(f["opnsense-cert-expired-haproxy-old-web"], "medium")
+        self.assertEqual(f["opnsense-cert-expired-unused-leftover"], "low")      # only in a disabled frontend
+        self.assertEqual(f["opnsense-cert-expired-in-use-gui"], "medium")
+        self.assertNotIn("opnsense-cert-expired-in-use-app-example-test-acme-client", f)   # its ACME entry covers it
+        self.assertEqual(f["opnsense-haproxy-backend-dead-bk-gone"], "medium")
+        self.assertEqual(f["opnsense-haproxy-backend-empty-bk-empty"], "low")
+        self.assertNotIn("opnsense-haproxy-backend-empty-bk-fcgi", f)
+        self.assertNotIn("opnsense-haproxy-backend-empty-bk-disabled", f)
+        self.assertEqual(f["opnsense-haproxy-down-bk-web"], "low")         # 1 of 2
+        self.assertEqual(f["opnsense-haproxy-down-bk-app"], "medium")      # all of them
+        self.assertNotIn("opnsense-haproxy-down-stats", f)
+        self.assertEqual(f["opnsense-zabbix-agent-unencrypted"], "low")
+        self.assertEqual(f["opnsense-acme-no-auto-renewal"], "medium")     # UpdateCron: nothing selected
+        self.assertEqual(f["opnsense-backup-missing"], "low")
+        self.assertNotIn("opnsense-api-key-broad", f)
+        self.assertNotIn("opnsense-firmware-update", f)
+        self.assertEqual(set(f.values()) - {"medium", "low", "info"}, set())
+
+    def test_broad_key_firmware_and_backup_age(self):
+        routes = audit_routes()
+        routes[("GET", "core/service/search")] = {"rows": []}
+        routes[("GET", "core/firmware/status")] = fw_status("update", 4, -10)
+        routes[("GET", "zabbixagent/settings/get")] = zbx_doc("1", "00" * 32, "psk-id")
+        rec, _ = self.collect(routes)
+        rec["local_backup"] = {"file": "fw1-config-x.xml", "revision": o.iso(NOW - 5 * DAY)}
+        fs = o.findings(rec, NOW, key_name="opnsense-fw1-ro")
+        f = keys(fs)
+        self.assertEqual(f["opnsense-api-key-broad"], "medium")
+        self.assertIn("Status: Services", next(x["text"] for x in fs if x["key"] == "opnsense-api-key-broad"))
+        self.assertEqual(f["opnsense-firmware-update"], "medium")
+        self.assertEqual(f["opnsense-firmware-check-stale"], "info")
+        self.assertEqual(f["opnsense-backup-outdated"], "low")
+        self.assertNotIn("opnsense-zabbix-agent-unencrypted", f)
+        self.assertNotIn("00" * 32, json.dumps(rec))          # the PSK never lands in the record
+        rec["local_backup"]["revision"] = o.iso(NOW - DAY)
+        self.assertNotIn("opnsense-backup-outdated", keys(o.findings(rec, NOW)))
+
+
+class ZabbixPlanTests(unittest.TestCase):
+    want = {"server": ["192.0.2.50"], "server_active": ["192.0.2.50"], "hostname": "fw1.example.test",
+            "psk": ("psk-id", "ab" * 16)}
+
+    def test_plan_and_body(self):
+        changes, body = o.zbx_plan(zbx_doc(), self.want)
+        self.assertEqual([c[0] for c in changes], ["Hostname", "PSK encryption"])
+        self.assertNotIn("ab" * 16, json.dumps(changes))           # the PSK is never shown
+        feat = body["zabbixagent"]["settings"]["features"]
+        self.assertEqual((feat["encryption"], feat["encryptionidentity"], feat["encryptionpsk"]), ("1", "psk-id", "ab" * 16))
+        self.assertEqual(body["zabbixagent"]["local"], {"hostname": "fw1.example.test"})
+        changes, body = o.zbx_plan(zbx_doc(local=False), self.want)
+        self.assertEqual(body["zabbixagent"]["settings"]["main"]["hostname"], "fw1.example.test")
+
+    def test_nothing_to_do(self):
+        doc = zbx_doc("1", "AB" * 16, "psk-id", hostname="fw1.example.test")
+        self.assertEqual(o.zbx_plan(doc, self.want)[0], [])
+        changes, body = o.zbx_plan(doc, {**self.want, "server": ["192.0.2.60"], "server_active": ["192.0.2.60"]})
+        self.assertEqual(body["zabbixagent"]["settings"]["main"]["serverList"], "192.0.2.60")
+        self.assertEqual({c[0] for c in changes}, {"Server", "ServerActive"})
+
+
+class CommandTests(unittest.TestCase):
+    """The write commands against a fake firewall: nothing is sent without --apply."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "repo"
+        self.root.mkdir()
+        self.backups = Path(self.tmp.name) / "backups"
+        self.cfg = {"_root": str(self.root), "secrets": {
+            "opnsense-fw1-ro": {"service": "homelab/opnsense-fw1-ro", "kind": "env", "env": "OPN_FW1_RO"},
+            "opnsense-fw1-rw": {"service": "homelab/opnsense-fw1-rw", "kind": "env", "env": "OPN_FW1_RW"},
+            "zabbix-psk": {"service": "homelab/zabbix-psk", "kind": "env", "env": "ZBX_PSK"}},
+            "zabbix": {"agent": {"server": "192.0.2.50", "psk_secret": "zabbix-psk", "psk_identity": "psk-id"}},
+            "appliances": {"opnsense": {"backup_dir": str(self.backups), "backup_keep": 2, "firewalls": [
+                {"name": "fw1", "address": "192.0.2.1", "port": 8443, "zabbix_host": "fw1.example.test"}]}}}
+        env = {"OPN_FW1_RO": "key:secret", "OPN_FW1_RW": "key:secret", "ZBX_PSK": "cd" * 16}
+        self.env = unittest.mock.patch.dict(os.environ, env)
+        self.env.start()
+        self.sleeps = []
+        self.clock = [0.0]
+        self.pacer = unittest.mock.patch.multiple(o.Pacer, sleep=staticmethod(self.fake_sleep),
+                                                  clock=staticmethod(lambda: self.clock[0]))
+        self.pacer.start()
+
+    def tearDown(self):
+        self.pacer.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def fake_sleep(self, s):
+        self.sleeps.append(s)
+        self.clock[0] += s
+
+    def run_cmd(self, routes, *argv):
+        fake = FakeFW(routes() if callable(routes) else routes)     # a callable gives every run fresh sequences
+        real = o.Client
+
+        def make(cfg, fw, cred, role):
+            return real(o.base_url(fw), cred, role, transport=fake)
+        out = io.StringIO()
+        with unittest.mock.patch.object(o, "client", make), contextlib.redirect_stdout(out):
+            a = o.parser().parse_args(list(argv))
+            rc = o.COMMANDS[(a.cmd, getattr(a, "action", None))](self.cfg, a)
+        return rc, out.getvalue(), fake
+
+    def writes(self, fake):
+        return [p for m, p, _ in fake.calls if m == "POST" and not p.rsplit("/", 1)[-1].startswith("search")]
+
+    def test_zabbix_agent_set_dry_run_and_apply(self):
+        state = {"doc": zbx_doc()}
+
+        def set_(body):
+            feat = body["zabbixagent"]["settings"]["features"]
+            state["doc"]["zabbixagent"]["settings"]["features"].update(feat)
+            state["doc"]["zabbixagent"]["local"].update(body["zabbixagent"].get("local") or {})
+            return {"result": "saved"}
+        routes = {("GET", "zabbixagent/settings/get"): lambda b: state["doc"],
+                  ("POST", "zabbixagent/settings/set"): set_,
+                  ("POST", "zabbixagent/service/reconfigure"): {"status": "ok"},
+                  ("GET", "zabbixagent/service/status"): {"status": "running"}}
+        rc, out, fake = self.run_cmd(routes, "zabbix-agent", "set", "fw1")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        self.assertIn("dry run", out)
+        self.assertIn("Hostname: Zabbix agent -> fw1.example.test", out)
+        self.assertNotIn("cd" * 16, out)
+        rc, out, fake = self.run_cmd(routes, "zabbix-agent", "set", "fw1", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), ["zabbixagent/settings/set", "zabbixagent/service/reconfigure"])
+        self.assertIn("verified", out)
+        self.assertNotIn("cd" * 16, out)
+        rc, out, fake = self.run_cmd(routes, "zabbix-agent", "set", "fw1", "--apply")
+        self.assertIn("nothing to do", out)
+        self.assertEqual(self.writes(fake), [])
+
+    def test_haproxy_state(self):
+        live = audit_routes()[("GET", "haproxy/statistics/counters")]
+        drained = [dict(r, status="DRAIN") if r.get("svname") == "web1" else r for r in live]
+        routes = {("GET", "haproxy/statistics/counters"): Seq(live, drained),
+                  ("POST", "haproxy/maintenance/server_state"): {"status": "ok"}}
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--server", "192.0.2.11", "--state", "drain")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        self.assertIn("bk_web/web1 192.0.2.11:443 UP -> drain (dry run", out)
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--server", "192.0.2.11", "--state", "drain",
+                                     "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([b for m, p, b in fake.calls if p == "haproxy/maintenance/server_state"],
+                         [{"backend": "bk_web", "server": "web1", "state": "drain"}])
+        self.assertIn("now bk_web/web1: DRAIN", out)
+        rc, out, _ = self.run_cmd(routes, "haproxy-state", "fw1", "--server", "192.0.2.1", "--state", "ready")
+        self.assertEqual(rc, 1)
+
+    def test_package_install_needs_an_up_to_date_base(self):
+        info = {"plugin": [{"name": "os-zabbix7-agent", "installed": "1"}, {"name": "os-zabbix8-agent", "installed": "0"}]}
+        routes = {("GET", "core/firmware/info"): info, ("GET", "core/firmware/status"): fw_status("update", 2)}
+        rc, out, fake = self.run_cmd(routes, "package", "install", "fw1", "os-zabbix8-agent", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []))
+        self.assertIn("Update the firmware first", out)
+        self.assertIn("replaces os-zabbix7-agent", out)
+
+    def test_package_install_apply(self):
+        info_before = {"plugin": [{"name": "os-zabbix7-agent", "installed": "1"},
+                                  {"name": "os-zabbix8-agent", "installed": "0"}]}
+        info_after = {"plugin": [{"name": "os-zabbix7-agent", "installed": "0"},
+                                 {"name": "os-zabbix8-agent", "installed": "1"}]}
+        routes = lambda: {  # noqa: E731
+                  ("GET", "core/firmware/info"): Seq(info_before, info_after),
+                  ("GET", "core/firmware/status"): fw_status(),
+                  ("POST", "core/firmware/check"): {"status": "ok"},
+                  ("POST", "core/firmware/install/os-zabbix8-agent"): {"status": "ok"},
+                  ("GET", "core/firmware/upgradestatus"): Seq({"status": "done", "log": "***DONE***"},
+                                                              {"status": "running"},
+                                                              {"status": "done", "log": "installed\n***DONE***"}),
+                  ("GET", "zabbixagent/service/status"): Seq({"status": "stopped"}, {"status": "running"}),
+                  ("POST", "zabbixagent/service/reconfigure"): {"status": "ok"}}
+        rc, out, fake = self.run_cmd(routes, "package", "install", "fw1", "os-zabbix8-agent")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        rc, out, fake = self.run_cmd(routes, "package", "install", "fw1", "os-zabbix8-agent", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), ["core/firmware/check", "core/firmware/install/os-zabbix8-agent",
+                                             "zabbixagent/service/reconfigure"])
+        self.assertNotIn("remove", " ".join(p for _, p, _ in fake.calls))
+        self.assertIn("service zabbixagent: running", out)
+
+    def test_package_install_out_of_date_log(self):
+        routes = {("GET", "core/firmware/info"): {"plugin": [{"name": "os-haproxy", "installed": "0"}]},
+                  ("GET", "core/firmware/status"): fw_status(),
+                  ("POST", "core/firmware/check"): {"status": "ok"},
+                  ("POST", "core/firmware/install/os-haproxy"): {"status": "ok"},
+                  ("GET", "core/firmware/upgradestatus"): Seq({"status": "done"}, {"status": "done", "log":
+                                                              "Installation out of date. The update to opnsense-26.7.10 "
+                                                              "is required.\n***DONE***"})}
+        rc, out, _ = self.run_cmd(routes, "package", "install", "fw1", "os-haproxy", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("base system needs an update first", out)
+
+    def test_firmware_update_waits_through_the_window_and_the_reboot(self):
+        unreachable = o.ApiError("not reachable (connection refused)")
+        routes = lambda: {  # noqa: E731
+                  ("GET", "core/firmware/status"): Seq(fw_status("update", 3), fw_status("update", 3), fw_status()),
+                  ("GET", "diagnostics/interface/get_vip_status"): {"rows": [{"status": "BACKUP", "mode": "carp"}]},
+                  ("POST", "core/firmware/check"): {"status": "ok"},
+                  ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1"
+                                                        b"700000000.5</time></revision></opnsense>\n",
+                  ("GET", "diagnostics/system/system_time"): Seq({"boottime": "boot A"}, unreachable, unreachable,
+                                                                 {"boottime": "boot B"}),
+                  ("POST", "core/firmware/update"): {"status": "ok"},
+                  ("GET", "core/firmware/upgradestatus"): Seq({"status": "done"}, {"status": "running", "log": "a"}, 404,
+                                                              502, {"status": "running", "log": "Installing base"},
+                                                              unreachable, unreachable, unreachable, {"status": "done"}),
+                  ("GET", "core/firmware/info"): {"plugin": []}}
+        rc, out, fake = self.run_cmd(routes, "firmware", "update", "fw1")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        self.assertIn("plan:", out)
+        rc, out, fake = self.run_cmd(routes, "firmware", "update", "fw1", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("HTTP 404", out)
+        self.assertIn("waiting for the reboot", out)
+        self.assertIn("26.7.1 -> 26.7.1 · current", out)
+        self.assertEqual(self.writes(fake), ["core/firmware/check", "core/firmware/update", "core/firmware/check"])
+        files = list(self.backups.glob("fw1-config-*.xml"))
+        self.assertEqual(len(files), 1)
+        self.assertEqual(stat.S_IMODE(files[0].stat().st_mode), 0o600)
+
+    def test_firmware_update_refuses_the_carp_master(self):
+        routes = {("GET", "core/firmware/status"): fw_status("update", 3),
+                  ("GET", "diagnostics/interface/get_vip_status"): {"rows": [{"status": "MASTER", "mode": "carp"}]}}
+        rc, out, fake = self.run_cmd(routes, "firmware", "update", "fw1", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []))
+        self.assertIn("backup node first", out)
+
+    def test_wait_job_counts_lost_answers_only_during_an_update(self):
+        down = o.ApiError("not reachable")
+        c, _ = client({("GET", "core/firmware/upgradestatus"): Seq({"status": "running"}, down, down, down,
+                                                                     {"status": "done"})}, "rw")
+        self.assertEqual(o.wait_job(c, update=True, say=lambda *_: None)["status"], "lost")
+        c, _ = client({("GET", "core/firmware/upgradestatus"): Seq(down, down, down, {"status": "error", "log": "x"})}, "rw")
+        self.assertEqual(o.wait_job(c, say=lambda *_: None)["status"], "error")
+        c, _ = client({("GET", "core/firmware/upgradestatus"): {"status": "running"}}, "rw")
+        self.assertEqual(o.wait_job(c, timeout=60, say=lambda *_: None)["status"], "timeout")
+
+    def test_read_commands_need_the_ro_secret(self):
+        with unittest.mock.patch.dict(os.environ, {"OPN_FW1_RO": ""}):
+            with self.assertRaisesRegex(hmlib.ConfigError, "with_secrets.py opnsense-fw1-ro"):
+                self.run_cmd({}, "info", "fw1")
+
+    def test_info_writes_discovery(self):
+        rc, out, fake = self.run_cmd(base_routes(), "info")
+        self.assertEqual(rc, 0, out)
+        doc = json.loads((self.root / "discovery" / "opnsense.json").read_text())
+        rec = doc["firewalls"]["fw1"]
+        self.assertEqual((rec["role"], rec["site"], rec["address"]), ("haproxy", "default", "192.0.2.1"))
+        self.assertEqual(self.writes(fake), [])
+
+
+class BackupTests(unittest.TestCase):
+    def test_mode_rotation_and_unchanged(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "b"
+            f1, new, _ = o.save_backup(d, "fw1", b"<?xml?><opnsense>1</opnsense>", 2, now=NOW)
+            self.assertTrue(new)
+            self.assertEqual(stat.S_IMODE(f1.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+            f2, new, _ = o.save_backup(d, "fw1", b"<?xml?><opnsense>1</opnsense>", 2, now=NOW + 60)
+            self.assertEqual((f2, new), (f1, False))
+            o.save_backup(d, "fw1", b"<?xml?><opnsense>2</opnsense>", 2, now=NOW + 120)
+            _, _, removed = o.save_backup(d, "fw1", b"<?xml?><opnsense>3</opnsense>", 2, now=NOW + 180)
+            self.assertEqual(removed, [f1])
+            self.assertEqual(len(o.backup_files(d, "fw1")), 2)
+            (d / "fw10-config-20270101-000000.xml").write_text("other firewall")
+            self.assertEqual(len(o.backup_files(d, "fw1")), 2)
+
+    def test_revision_time_and_repo_refusal(self):
+        xml = (b"<?xml version=\"1.0\"?>\n<opnsense>\n  <revision>\n    <username>u</username>\n    <description>d"
+               b"</description>\n    <time>1796328436.04</time>\n  </revision>\n</opnsense>\n")
+        self.assertEqual(o.revision_time(xml), 1796328436.04)
+        with tempfile.TemporaryDirectory() as t:
+            cfg = {"_root": t}
+            with self.assertRaisesRegex(hmlib.ConfigError, "Git repository"):
+                o.backup_dir(cfg, {"backup_dir": str(Path(t) / "backups")}, None)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_settings_defaults_and_errors(self):
+        cfg = {"sites": [{"name": "home", "ranges": ["192.0.2.0/24"]}, {"name": "lab", "ranges": ["198.51.100.0/24"]}],
+               "appliances": {"opnsense": {"firewalls": [{"name": "fw1", "address": "198.51.100.1", "port": 8443},
+                                                         {"name": "fw2", "address": "fw2.example.test"}]}}}
+        s = hmlib.opnsense_settings(cfg)
+        fw1, fw2 = s["firewalls"]
+        self.assertEqual((fw1["site"], fw1["ro"], fw1["rw"], fw1["port"]), ("lab", "opnsense-fw1-ro", "opnsense-fw1-rw", 8443))
+        self.assertEqual((fw2["site"], fw2["port"]), ("home", 443))
+        self.assertEqual((s["backup_keep"], s["backup_dir"]), (10, hmlib.OPNSENSE_BACKUP_DIR))
+        for bad, msg in (({"name": "FW", "address": "a"}, "lowercase"), ({"name": "x"}, "needs name and address"),
+                         ({"name": "x", "address": "a:443"}, "port goes in"), ({"name": "x", "address": "a", "port": 0},
+                                                                                  "web UI port"),
+                         ({"name": "x", "address": "a", "url": "https://a"}, "unknown key"),
+                         ({"name": "x", "address": "a", "site": "nope"}, "not a site")):
+            with self.assertRaisesRegex(hmlib.ConfigError, msg):
+                hmlib.opnsense_settings({"appliances": {"opnsense": {"firewalls": [bad]}}})
+        self.assertEqual(hmlib.opnsense_settings({})["firewalls"], [])
+
+    def test_ipv6_address_url(self):
+        s = hmlib.opnsense_settings({"appliances": {"opnsense": {"firewalls": [{"name": "fw6", "address": "2001:db8::1"}]}}})
+        self.assertEqual(o.base_url(s["firewalls"][0]), "https://[2001:db8::1]:443")
+
+    def test_check_env(self):
+        import check_env
+        cfg = {"_root": "/nonexistent", "secrets": {"opnsense-fw1-ro": {"service": "s", "kind": "env", "env": "A"}},
+               "appliances": {"opnsense": {"firewalls": [{"name": "fw1", "address": "192.0.2.1"}]}}}
+        err = ssl.SSLCertVerificationError("bad")
+        err.verify_message = "IP address mismatch"
+        r = check_env.check_opnsense(cfg, handshake=lambda *a: err)
+        self.assertFalse(r[0]["ok"])
+        self.assertIn("opnsense-fw1-rw missing", r[0]["detail"])
+        self.assertIn("IP address mismatch", r[0]["detail"])
+        cfg["secrets"]["opnsense-fw1-rw"] = {"service": "s", "kind": "env", "env": "B"}
+        self.assertTrue(check_env.check_opnsense(cfg, handshake=lambda *a: None)[0]["ok"])
+        self.assertIsNone(check_env.check_opnsense(cfg, handshake=lambda *a: OSError("timed out"))[0]["ok"])
+        self.assertEqual(check_env.check_opnsense({}), [])
+
+
+class JoinTests(unittest.TestCase):
+    """security_audit.py counts the findings with the site's; overview.py lists the firewalls."""
+
+    def doc(self):
+        return {"firewalls": {"fw1": {"site": "default", "address": "192.0.2.1", "role": "haproxy",
+                                      "audited_at": "2027-01-15T10:00:00+00:00",
+                                      "firmware": {"state": "update", "updates": 3, "version": "26.7.1"},
+                                      "findings": [{"key": "opnsense-firmware-update", "severity": "medium", "text": "t"},
+                                                   {"key": "opnsense-firmware-check-stale", "severity": "info", "text": "i"},
+                                                   {"key": "bad", "severity": "weird", "text": "x"}]},
+                              "fw2": {"site": "lab", "findings": [{"key": "opnsense-backup-missing", "severity": "low",
+                                                                   "text": "b"}]}}}
+
+    def test_security_audit_join_and_accept(self):
+        import security_audit as sa
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "discovery").mkdir()
+            (Path(t) / "discovery" / "opnsense.json").write_text(json.dumps(self.doc()))
+            found, when = sa.opnsense_found(Path(t), {"default"})
+            self.assertEqual(when, "2027-01-15")
+            self.assertEqual([f[:2] + (f[3],) for f in found["default"]],
+                             [("opnsense-firmware-update", "medium", "fw1"), ("opnsense-firmware-check-stale", "info", "fw1")])
+            self.assertNotIn("lab", found)
+            ds = sa.as_dicts(found["default"], {"opnsense-firmware-*"}, {})
+            self.assertTrue(all(d.get("accepted") for d in ds))         # a pattern accepts medium findings
+            ds = sa.as_dicts(found["default"], set(), {"fw1": {"opnsense-firmware-update"}})
+            self.assertEqual(ds[0].get("accepted_on"), "fw1")           # the inventory host's accept list
+            self.assertEqual(sa.opnsense_found(Path(t), {"other"}), ({}, ""))
+
+    def test_overview_rows(self):
+        import overview
+        st = {"name": "", "default": True}
+        rows = [{"kind": "Appliance", "name": "edge", "model": "", "address": "192.0.2.1", "firmware": "", "state": "",
+                 "seen": ""}]
+        extra = overview.opnsense_rows({}, st, {"opnsense.json": self.doc()}, rows, {})
+        self.assertEqual(extra, [])
+        self.assertEqual((rows[0]["kind"], rows[0]["firmware"], rows[0]["model"]), ("OPNsense", "26.7.1", "OPNsense"))
+        self.assertIn("3 update(s) pending", rows[0]["state"])
+        self.assertIn("1 audit finding(s)", rows[0]["state"])
+        extra = overview.opnsense_rows({}, st, {"opnsense.json": self.doc()}, [], {})
+        self.assertEqual([r["name"] for r in extra], ["fw1"])
+
+
+if __name__ == "__main__":
+    unittest.main()
