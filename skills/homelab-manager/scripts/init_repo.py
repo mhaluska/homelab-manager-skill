@@ -88,6 +88,7 @@ COMPONENTS = {
                     "ansible/playbooks/unifi-info.yml", "ansible/playbooks/routeros-disable-services.yml",
                     "ansible/playbooks/routeros-restrict-management.yml",
                     "ansible/playbooks/routeros-routerboot-upgrade.yml", "ansible/playbooks/routeros-upgrade.yml",
+                    "ansible/playbooks/routeros-api-setup.yml", "ansible/playbooks/routeros-command.yml", "routeros/",
                     "ansible/inventory/managed/group_vars/qnap.yml", "ansible/playbooks/qnap-containers.yml"]),
     "kubernetes": ("Kubernetes clusters (rolling patching with drain/uncordon)", ["ansible"],
                    ["ansible/playbooks/hooks/k8s-drain.yml", "ansible/playbooks/hooks/k8s-uncordon.yml",

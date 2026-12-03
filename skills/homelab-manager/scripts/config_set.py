@@ -451,6 +451,12 @@ def edit_file(path: Path, ops: list[tuple], dry_run: bool = False) -> str:
             hmlib.opnsense_settings(want)
         except hmlib.ConfigError as e:
             raise EditError(f"{e} Nothing was written.") from None
+    if any(segments(op[1])[0][0] == "appliances" for op in ops) and hmlib.get(want, "appliances.routeros") is not None:
+        import routeros_api   # GitHub issue #248: the REST API settings of RouterOS devices
+        try:
+            routeros_api.settings(want)
+        except hmlib.ConfigError as e:
+            raise EditError(f"{e} Nothing was written.") from None
     lang = hmlib.get(want, "site.language")
     if lang is not None and any(segments(op[1])[0][0] == "site" for op in ops) and not hmlib.language_code(lang):
         raise EditError("site.language must be a language code such as sk or pt-BR (or one word naming the "

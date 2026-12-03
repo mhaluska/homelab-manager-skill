@@ -188,6 +188,82 @@ same flow: `-l <host> --check` shows the plan, `-e homelab_read_only=false` appl
   or group var; names differ per device, the play lists the existing ones). Without it those parts are skipped.
   `routeros_restrict_mac_server` / `routeros_restrict_discovery: false` leave them as they are.
 
+### Configuration as data (REST API, RouterOS 7)
+
+`routeros_api.py` manages a device's configuration from `routeros/<host>.yaml` through the RouterOS 7 REST API
+(`/rest` on `www-ssl`), stdlib only. The `community.routeros` API modules (`api_modify`, `api_info`, …) are not
+used: they need the `librouteros` Python library in Ansible's Python, which pip would have to add and every
+`brew upgrade ansible` removes. Devices are the inventory group `appliances.routeros.group` (default `routeros`);
+the REST address is the host var `routeros_api_host`, else `ansible_host`.
+
+Setup, once per device, with the user's yes: two keychain secrets of kind `user_password` (`routeros-ro`,
+`routeros-rw`, value `user:password`, 12+ characters of letters, digits and `._-+=@#%^&*!,:`; one pair serves every
+device, or host vars `routeros_api_ro`/`_rw` name others), then
+`with_secrets.py routeros-ro routeros-rw -- ansible-playbook playbooks/routeros-api-setup.yml -l <host> --check`
+and the same with `-e homelab_read_only=false`. It creates groups `hm-api-read` (read, api, rest-api) and
+`hm-api-write` (also write, policy, sensitive, test, reboot, ftp: backup, restore and user paths need them; no
+ssh, winbox, web or local, so the user can't log in interactively) and the two users; makes a CA and a server
+certificate for the REST address on the device (or uses `routeros_api_certificate`) and writes the CA's public
+certificate to `ca/routeros/<host>.pem` (commit it); enables `www-ssl` with it, limited to
+`network.management_ranges`, and refuses when this Mac's SSH session comes from outside them. Plain `www`/`api`
+stay off. `routeros_api.py info <host>` then checks it (TLS is always verified; the read-only user's group must
+not have write, policy, sensitive or a login policy).
+
+Read-only, with `with_secrets.py routeros-ro -- python3 $HM/scripts/routeros_api.py …`:
+- `export <host> --paths firewall,dns,…` writes the device's current config of those paths into
+  `routeros/<host>.yaml` (read-only fields, counters, dynamic and built-in entries and secrets left out), so the
+  first `plan` is empty. Presets: `firewall`, `firewall6`, `dns`, `dhcp`, `addresses`, `interfaces`, `system`; or REST
+  paths (`ip/firewall/filter`, `interface/wireguard/peers`, …). Review the file: drop fields not worth managing.
+- `plan [<host> …]` compares the data with the device: `+ add`, `~ set`, `- remove`, `> move`, and a plan id.
+  Destructive changes are marked: removals (`absent: true`, `managed: exactly`), firewall rule order, the input
+  chain, the default route, the address and interface this Mac manages the device through (VLAN parents and
+  bridge ports included), an address list holding this Mac's address, `www-ssl`/`ssh`/`winbox`/`api-ssl`, the API
+  user and user groups. When the address list can't be read, every interface change counts as one.
+- `drift` stores each device's plan in `discovery/routeros-api.json`; `drift_report.py` lists the devices that
+  differ (changed outside the skill, or data not applied yet). Ask which side wins: `export` keeps the device's.
+- `get <host> <path> [--where field=value]` prints any REST path, e.g. to look before writing data.
+- `backup [<host> …]` saves `/export terse` over SSH (the inventory user, as `routeros_audit.py`) into
+  `routeros/export/<host>.rsc`, the date line dropped and secret values redacted; `--system` also saves a
+  `/system backup` (it holds secrets) into `appliances.routeros.backup_dir` outside Git, mode 0600, the newest
+  `backup_keep` per device (it writes a temporary file on the device, so it is a write).
+
+Data format: per path `settings:` (one set of values) or `entries:`. Only listed fields are managed. Entries match
+the live entry with the same key fields (defaults per path, e.g. `list`+`address` for address lists, `name` for
+most; `key:` overrides); firewall filter/nat/mangle/raw and routing rules match by content, then by a unique
+`comment`, and the list order is the rule order (unlisted rules keep their place). Paths whose entries the device
+owns (`interface/ethernet`, `ip/service`, `interface/wifi`) only take sets. No secrets in the data (refused):
+passwords, private and pre-shared keys are set by hand.
+
+Apply, with the user's yes to the plan shown, under `with_secrets.py routeros-rw -- …`:
+`apply <host> --plan-id <id> [--allow-destructive] --apply`. It refuses when the plan differs from the id (the
+device or the data changed), and destructive changes need `--allow-destructive` (an explicit yes to those). Then:
+an export snapshot (`routeros/export/<host>.rsc`, `--no-export` skips it when SSH is off); safe mode: an on-device
+backup `hm-rollback.backup` and a one-shot scheduler job `hm-rollback` that loads it (and reboots) after
+`confirm_minutes` (default 5) unless removed; the changes path by path in the data's order (sets, removals, adds in
+place, then moves); a new connection reads everything back (verify: the plan is empty); the job and backup are
+removed (`--hold` leaves them: check what depends on the change, then `confirm <host> --apply`). When a change
+cuts the API off or verify fails, the job restores the device by itself; `rollback <host> --apply` does it now,
+`confirm <host> --apply` keeps what was applied. Say before applying that the device reboots if it rolls back.
+
+RouterOS 6, and paths REST lacks or the data shouldn't hold (`/system reset-configuration`, netinstall prep,
+CAPsMAN v1 specifics, certificates import, one-off fixes): `playbooks/routeros-command.yml` runs commands over
+`network_cli` with `community.routeros.command`, e.g. `-l <host> -e '{"routeros_commands": ["/ip route print"]}'`.
+Read-only commands run without a yes: `… print` (not `file=`, `follow`, `interval=`), `/export` (`terse`,
+`compact`, `verbose`, `hide-sensitive`; no `file=`), `/ping … count=N`, `/tool traceroute … count=N`,
+`/tool torch … duration=N`, `/interface monitor-traffic … once`, `/interface ethernet monitor … once`, nothing
+chained (`; { } [ ] $`). Anything else is a change: show the exact commands, get the user's yes, run with
+`-e homelab_read_only=false`. A change that should stay belongs in the data (v7) instead; record a one-off in
+`docs/decisions.md`.
+
+Coverage: REST exists from RouterOS 7.1 and reaches every menu the console has; `KEYS` in `routeros_api.py` lists
+the paths with default keys (interfaces, bridges and VLANs, lists, addresses, pools, DHCP, DNS, address lists,
+routes, routing tables/OSPF/BGP, IPsec, WireGuard, queues, users and groups, SNMP, logging, scheduler and scripts,
+NTP, netwatch, containers, wifi and CAPsMAN), other paths take `key:`. Firewall writes need the device to answer
+within the REST timeout (60 s). v6 has no REST: commands only (above), `routeros_audit.py` and the upgrade
+playbooks. CHR vs RouterBOARD: CHR has no `/system routerboard`, no switch chip (`interface/ethernet/switch` paths)
+and no wifi; its licence level limits throughput (the audit shows it). RouterBOARDs with 16 MiB flash have little
+room for `/system backup` files: `backup --system` and apply remove theirs right away.
+
 Ansible on RouterOS:
 - Use `community.routeros` over `ansible_connection: ansible.netcommon.network_cli` with
   `ansible_network_os: community.routeros.routeros` (needs `ansible-pylibssh` or paramiko; agent keys work)

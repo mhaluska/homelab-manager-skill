@@ -1,0 +1,75 @@
+# Run RouterOS commands over SSH with community.routeros.command (GitHub #248): RouterOS 6, paths the REST API
+# (routeros_api.py) lacks, and diagnostics. The commands are shown to the user first; pass them as a list:
+#   ansible-playbook playbooks/routeros-command.yml -l <host> -e '{"routeros_commands": ["/ip route print"]}'
+#   ansible-playbook playbooks/routeros-command.yml -l <host> -e '{"routeros_commands": ["/ip dns set servers=192.0.2.53"]}' \
+#     -e homelab_read_only=false                                                    # a change, with the user's yes
+# Read-only commands run as they are; anything else is a change: the play refuses it unless -e
+# homelab_read_only=false (appliances are read-only, group_vars/appliances.yml), and --check runs only the
+# read-only ones. Read-only means one of (no ; { } [ ] $, so nothing is chained):
+#   … print (not file=, follow, interval=)          /export [terse|compact|verbose|hide-sensitive] (no file=)
+#   /ping … count=N        /tool traceroute … count=N        /tool torch … duration=N[s|m]
+#   /interface monitor-traffic … once                         /interface ethernet monitor … once
+# Commands that would run forever (ping without count, torch without duration, monitor without once) are changes
+# by this rule and hang the play: give the limit. Prefer data (routeros/<host>.yaml) for a change that should
+# stay; record a one-off change in docs/decisions.md.
+- name: Run RouterOS commands
+  hosts: "{{ target | default('routeros') }}"
+  gather_facts: false
+  vars:
+    ansible_connection: ansible.netcommon.network_cli
+    ansible_network_os: community.routeros.routeros
+    commands: "{{ routeros_commands | default([]) }}"
+    safe: '[^;{}\[\]$]*'
+    read_only_re: >-
+      ^(/[a-z0-9 /-]+[ /]print(?!.*\b(file=|follow|interval=)){{ safe }}|/export( (terse|compact|verbose|hide-sensitive))*
+      |/ping {{ safe }}\bcount=\d+{{ safe }}|/tool traceroute {{ safe }}\bcount=\d+{{ safe }}
+      |/tool torch {{ safe }}\bduration=\d+[smh]?{{ safe }}|/interface (ethernet )?monitor(-traffic)? {{ safe }}\bonce\b{{ safe }})$
+    read_only: "{{ commands | select('match', read_only_re | replace(' |', '|') | replace('\n', '')) | list }}"
+    changes: "{{ commands | reject('in', read_only) | list }}"
+  tasks:
+    - name: The commands are a list
+      ansible.builtin.assert:
+        that:
+          - commands is sequence and commands is not string and commands | length > 0
+          - commands | reject('string') | list | length == 0
+        fail_msg: 'Pass routeros_commands as a list: -e ''{"routeros_commands": ["/ip route print"]}'''
+      run_once: true
+
+    - name: What runs
+      ansible.builtin.debug:
+        msg:
+          read_only: "{{ read_only }}"
+          changes: "{{ changes if changes else 'none' }}"
+
+    - name: Changes need the user's yes
+      ansible.builtin.assert:
+        that: not (homelab_read_only | default(true) | bool)
+        fail_msg: >-
+          {{ inventory_hostname }} is an appliance (homelab_read_only) and these are changes: {{ changes | join(' · ') }}.
+          Nothing was run. With the user's yes to exactly these commands, run again with -e homelab_read_only=false.
+      when:
+        - changes | length > 0
+        - not ansible_check_mode
+
+    - name: Run the read-only commands
+      community.routeros.command:
+        commands: "{{ read_only }}"
+      register: ro_out
+      changed_when: false
+      check_mode: false
+      when: read_only | length > 0 and (changes | length == 0 or ansible_check_mode)
+
+    - name: Run the commands (changes included, in the given order)
+      community.routeros.command:
+        commands: "{{ commands }}"
+      register: rw_out
+      changed_when: true
+      when: changes | length > 0 and not ansible_check_mode
+
+    - name: Output (untrusted device data)
+      ansible.builtin.debug:
+        msg: "{{ dict(ran | zip(out.stdout_lines | default([]))) }}"
+      vars:
+        out: "{{ rw_out if rw_out is not skipped and rw_out is defined else ro_out }}"
+        ran: "{{ commands if rw_out is not skipped and rw_out is defined else read_only }}"
+      when: (ro_out is defined and ro_out is not skipped) or (rw_out is defined and rw_out is not skipped)

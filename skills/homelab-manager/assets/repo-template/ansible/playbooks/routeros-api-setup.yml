@@ -1,0 +1,298 @@
+# Set up the RouterOS 7 REST API for routeros_api.py (GitHub #248): www-ssl with a certificate, limited to the
+# management networks, and two API users. The users' passwords come from the keychain:
+#   with_secrets.py routeros-ro routeros-rw -- ansible-playbook playbooks/routeros-api-setup.yml -l <host> --check
+#   with_secrets.py routeros-ro routeros-rw -- ansible-playbook playbooks/routeros-api-setup.yml -l <host> \
+#     -e homelab_read_only=false                                                    # apply, with the user's yes
+# Appliances are read-only (group_vars/appliances.yml): without -e homelab_read_only=false the play only shows the
+# plan. RouterOS 7 only (REST does not exist on 6). It changes, where they differ:
+# - groups routeros_api_ro_group (default hm-api-read: read, api, rest-api) and routeros_api_rw_group (default
+#   hm-api-write: read, write, api, rest-api, policy, sensitive, test, reboot, ftp; no ssh, winbox, web, local);
+# - the users of the secrets appliances.routeros.ro / .rw (homelab.yaml; kind user_password; host vars
+#   routeros_api_ro / routeros_api_rw override) in those groups. A password is set when the user is created, or
+#   again with -e routeros_api_rotate=true. Passwords: 12 or more of letters, digits and ._-+=@#%^&*!,:
+# - a certificate: routeros_api_certificate (an existing one on the device), else a CA hm-api-ca made on the device
+#   and a server certificate hm-api for the REST address (routeros_api_host, else ansible_host); the CA's public
+#   certificate goes to ca/routeros/<host>.pem in this repo, which routeros_api.py verifies against;
+# - www-ssl: enabled on appliances.routeros.port (or routeros_api_port) with that certificate and address= the
+#   management ranges (network.management_ranges or routeros_management_ranges). Refused unless this Mac's SSH
+#   session comes from inside them. Plain www and api are never enabled (routeros-disable-services.yml turns them
+#   off). Reads the state again afterwards and checks it.
+- name: Set up the RouterOS REST API
+  hosts: "{{ target | default('routeros') }}"
+  gather_facts: false
+  vars:
+    ansible_connection: ansible.netcommon.network_cli
+    ansible_network_os: community.routeros.routeros
+    hm_config: >-
+      {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../homelab.yaml', errors='ignore') or '{}') | from_yaml or {} }}
+    hm_ros: "{{ (hm_config.appliances | default({}, true)).routeros | default({}, true) }}"
+    hm_secrets: "{{ hm_config.secrets | default({}, true) }}"
+    ranges: "{{ routeros_management_ranges | default((hm_config.network | default({}, true)).management_ranges | default([], true), true) }}"
+    api_port: "{{ routeros_api_port | default(hm_ros.port | default(443, true), true) | int }}"
+    api_host: "{{ routeros_api_host | default(ansible_host | default(inventory_hostname)) }}"
+    ro_secret: "{{ routeros_api_ro | default(hm_ros.ro | default('routeros-ro', true), true) }}"
+    rw_secret: "{{ routeros_api_rw | default(hm_ros.rw | default('routeros-rw', true), true) }}"
+    ro_env: "{{ (hm_secrets[ro_secret] | default({})).env | default(ro_secret | upper | replace('-', '_'), true) }}"
+    rw_env: "{{ (hm_secrets[rw_secret] | default({})).env | default(rw_secret | upper | replace('-', '_'), true) }}"
+    ro_user: "{{ lookup('ansible.builtin.env', ro_env ~ '_USER') }}"
+    rw_user: "{{ lookup('ansible.builtin.env', rw_env ~ '_USER') }}"
+    ro_group: "{{ routeros_api_ro_group | default('hm-api-read') }}"
+    rw_group: "{{ routeros_api_rw_group | default('hm-api-write') }}"
+    ro_policy: [api, read, rest-api]
+    rw_policy: [api, ftp, policy, read, reboot, rest-api, sensitive, test, write]
+    cert_name: "{{ routeros_api_certificate | default('hm-api', true) }}"
+    make_cert: "{{ routeros_api_certificate | default('', true) | length == 0 }}"
+    san: "{{ ('IP:' if api_host is match('^[0-9.]+$') or ':' in api_host else 'DNS:') ~ api_host }}"
+    password_ok: '^[A-Za-z0-9._+=@#%^&*!,:-]{12,}$'
+    # one line per fact: ver|version, svc|name|disabled|port|address|certificate, user|name|group,
+    # group|name|policy, cert|name, me|user|address (active SSH sessions)
+    state_script: >-
+      :put ("ver|" . [/system resource get version]);
+      :foreach s in=[/ip service find where !dynamic] do={:put ("svc|" . [/ip service get $s name] . "|"
+      . [/ip service get $s disabled] . "|" . [/ip service get $s port] . "|" . [:tostr [/ip service get $s address]]
+      . "|" . [:tostr [/ip service get $s certificate]])};
+      :foreach u in=[/user find] do={:put ("user|" . [/user get $u name] . "|" . [/user get $u group])};
+      :foreach g in=[/user group find] do={:put ("group|" . [/user group get $g name] . "|"
+      . [:tostr [/user group get $g policy]])};
+      :foreach c in=[/certificate find] do={:put ("cert|" . [/certificate get $c name])};
+      :foreach u in=[/user active find where via=ssh] do={:put ("me|" . [/user active get $u name] . "|"
+      . [/user active get $u address])}
+  tasks:
+    - name: Settings are valid
+      ansible.builtin.assert:
+        that:
+          - ranges is sequence and ranges is not string and ranges | length > 0
+          - ranges | reject('match', '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') | list | length == 0
+          - api_port | int > 0 and api_port | int < 65536
+          - ro_user | length > 0 and rw_user | length > 0 and ro_user != rw_user
+        fail_msg: >-
+          Needs IPv4 CIDRs in network.management_ranges (homelab.yaml) or routeros_management_ranges (got
+          {{ ranges }}), a port (got {{ api_port }}) and two different API users: run under
+          `with_secrets.py {{ ro_secret }} {{ rw_secret }} -- ansible-playbook …` (secrets of kind user_password,
+          values user:password; {{ ro_env }}_USER / {{ rw_env }}_USER were {{ 'empty' if not ro_user or not rw_user else 'the same' }}).
+
+    - name: Read the state
+      community.routeros.command:
+        commands: ["{{ state_script }}"]
+      register: before
+      changed_when: false
+      check_mode: false
+
+    - name: Work out the plan
+      ansible.builtin.set_fact:
+        hm_plan: "{{ plan }}"
+        hm_any: "{{ plan.groups | length > 0 or plan.users | length > 0 or plan.cert or plan.service | length > 0 }}"
+        hm_me: "{{ me }}"
+        hm_outside: "{{ outside }}"
+        hm_version: "{{ version }}"
+      vars:
+        lines: "{{ before.stdout_lines[0] | map('trim') | select | list }}"
+        version: "{{ (lines | select('match', '^ver\\|') | first | default('ver|?')).split('|')[1] }}"
+        svc: >-
+          {%- set out = {} -%}
+          {%- for l in lines if l.startswith('svc|') -%}
+            {%- set f = (l ~ '||||').split('|') -%}
+            {%- set _ = out.update({f[1]: {'enabled': f[2] == 'false', 'port': f[3],
+                                            'address': f[4] | replace(';', ',') | split(',') | select | sort | list,
+                                            'certificate': f[5]}}) -%}
+          {%- endfor -%}
+          {{ out }}
+        users: >-
+          {%- set out = {} -%}
+          {%- for l in lines if l.startswith('user|') -%}{%- set f = (l ~ '|').split('|') -%}
+            {%- set _ = out.update({f[1]: f[2]}) -%}{%- endfor -%}
+          {{ out }}
+        groups: >-
+          {%- set out = {} -%}
+          {%- for l in lines if l.startswith('group|') -%}{%- set f = (l ~ '|').split('|') -%}
+            {%- set _ = out.update({f[1]: f[2] | replace(';', ',') | split(',') | reject('match', '^!') | select | sort | list}) -%}
+          {%- endfor -%}
+          {{ out }}
+        certs: "{{ lines | select('match', '^cert\\|') | map('split', '|') | map('last') | list }}"
+        me: >-
+          {{ lines | select('match', '^me\|' ~ (ansible_user | default('') | regex_replace('\+.*$', '') | regex_escape) ~ '\|')
+             | map('split', '|') | map('last') | unique | list }}
+        outside: >-
+          {%- macro num(ip) -%}{%- set o = (ip ~ '.0.0.0').split('.') -%}{{
+            ((o[0] | int * 256 + o[1] | int) * 256 + o[2] | int) * 256 + o[3] | int }}{%- endmacro -%}
+          {%- set out = [] -%}
+          {%- for a in me -%}
+            {%- set ns = namespace(ok=false) -%}
+            {%- for c in ranges -%}
+              {%- set size = 2 ** (32 - (c.split('/')[1] | int)) -%}
+              {%- if (num(a) | int) // size == (num(c.split('/')[0]) | int) // size -%}{%- set ns.ok = true -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if not ns.ok -%}{%- set _ = out.append(a) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+        plan: >-
+          {%- set out = {'groups': [], 'users': [], 'passwords': [], 'cert': false, 'service': [], 'plain': [],
+                         'missing_cert': false} -%}
+          {%- for g, pol in [[ro_group, ro_policy], [rw_group, rw_policy]] -%}
+            {%- if groups.get(g) != pol | sort | list -%}{%- set _ = out.groups.append(g) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- for u, g in [[ro_user, ro_group], [rw_user, rw_group]] -%}
+            {%- if u not in users or users[u] != g -%}{%- set _ = out.users.append(u) -%}{%- endif -%}
+            {%- if u not in users or routeros_api_rotate | default(false) | bool -%}{%- set _ = out.passwords.append(u) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- if make_cert | bool and cert_name not in certs -%}{%- set _ = out.update({'cert': true}) -%}{%- endif -%}
+          {%- if not make_cert | bool and cert_name not in certs -%}{%- set _ = out.update({'missing_cert': true}) -%}{%- endif -%}
+          {%- set w = svc.get('www-ssl', {}) -%}
+          {%- if not w.get('enabled', false) -%}{%- set _ = out.service.append('enable') -%}{%- endif -%}
+          {%- if w.get('port', '') | string != api_port | string -%}{%- set _ = out.service.append('port ' ~ api_port) -%}{%- endif -%}
+          {%- if w.get('address', []) != ranges | sort | list -%}{%- set _ = out.service.append('address ' ~ ranges | join(',')) -%}{%- endif -%}
+          {%- if w.get('certificate', '') != cert_name -%}{%- set _ = out.service.append('certificate ' ~ cert_name) -%}{%- endif -%}
+          {%- for p in ['www', 'api'] if svc.get(p, {}).get('enabled') -%}{%- set _ = out.plain.append(p) -%}{%- endfor -%}
+          {{ out }}
+
+    - name: The plan
+      ansible.builtin.debug:
+        msg:
+          routeros: "{{ hm_version }}"
+          groups: "{{ hm_plan.groups | join(', ') or 'as wanted' }}"
+          users: "{{ hm_plan.users | join(', ') or 'as wanted' }}"
+          set_password: "{{ hm_plan.passwords | join(', ') or 'none' }}"
+          certificate: "{{ ('create hm-api-ca and ' ~ cert_name ~ ' for ' ~ san) if hm_plan.cert else cert_name ~ ' exists' }}"
+          www_ssl: "{{ hm_plan.service | join('; ') or 'as wanted' }}"
+          plain_services_still_on: "{{ (hm_plan.plain | join(', ') ~ ': turn off with routeros-disable-services.yml') if hm_plan.plain else 'none' }}"
+          this_mac_seen_from: "{{ hm_me }}"
+
+    - name: Safe to apply (RouterOS 7, the certificate exists, Ansible stays inside the management ranges)
+      ansible.builtin.assert:
+        that:
+          - hm_version is match('^[7-9]\.')
+          - not hm_plan.missing_cert
+          - hm_plan.service | length == 0 or (hm_me | length > 0 and hm_outside | length == 0)
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ 'RouterOS ' ~ hm_version ~ ' has no REST API (7 needed: upgrade, or manage it
+          with community.routeros.command, references/windows-appliances.md). ' if hm_version is not match('^[7-9]\.') else ''
+          }}{{ 'certificate ' ~ cert_name ~ ' (routeros_api_certificate) is not on the device. ' if hm_plan.missing_cert else ''
+          }}{{ ('this Mac reaches it from ' ~ (hm_outside or ['an unknown address']) | join(', ') ~ ', outside '
+          ~ ranges | join(', ') ~ ': add that network to network.management_ranges first. ')
+          if hm_plan.service | length > 0 and (hm_outside | length > 0 or hm_me | length == 0) else '' }}Nothing was changed.
+
+    - name: Applying needs the user's yes
+      ansible.builtin.assert:
+        that: not (homelab_read_only | default(true) | bool)
+        fail_msg: >-
+          {{ inventory_hostname }} is an appliance (homelab_read_only). Nothing was changed. With the user's yes,
+          run again with -e homelab_read_only=false.
+      when:
+        - hm_any | bool or hm_plan.passwords | length > 0
+        - not ansible_check_mode
+
+    - name: The passwords are usable
+      ansible.builtin.assert:
+        that: (lookup('ansible.builtin.env', item ~ '_PASSWORD')) is match(password_ok)
+        fail_msg: "{{ item }}_PASSWORD missing, or not 12+ of letters, digits and ._-+=@#%^&*!,: (store it again with check_env.py --store)"
+        quiet: true
+      loop: "{{ ([ro_env] if ro_user in hm_plan.passwords else []) + ([rw_env] if rw_user in hm_plan.passwords else []) }}"
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: API groups
+      community.routeros.command:
+        commands:
+          - >-
+            :if ([:len [/user group find where name="{{ item.0 }}"]] = 0) do={/user group add name="{{ item.0 }}"
+            policy={{ item.1 | join(',') }} comment="homelab-manager REST API"} else={/user group set
+            [find where name="{{ item.0 }}"] policy={{ item.1 | join(',') }}}
+      loop: "{{ [[ro_group, ro_policy], [rw_group, rw_policy]] | selectattr('0', 'in', hm_plan.groups) | list }}"
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: API users (passwords from the keychain, never shown)
+      community.routeros.command:
+        commands:
+          - >-
+            :if ([:len [/user find where name="{{ item.0 }}"]] = 0) do={/user add name="{{ item.0 }}" group="{{ item.1 }}"
+            password="{{ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') }}" comment="homelab-manager REST API"}
+            else={/user set [find where name="{{ item.0 }}"] group="{{ item.1 }}"{{ (' password="'
+            ~ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') ~ '"') if item.0 in hm_plan.passwords else '' }}}
+      loop: "{{ [[ro_user, ro_group, ro_env], [rw_user, rw_group, rw_env]]
+                | selectattr('0', 'in', hm_plan.users + hm_plan.passwords) | list }}"
+      loop_control:
+        label: "{{ item.0 }}"
+      no_log: true
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: A CA and a server certificate for www-ssl (key generation takes a while on small devices)
+      community.routeros.command:
+        commands:
+          - >-
+            :if ([:len [/certificate find where name="hm-api-ca"]] = 0) do={/certificate add name=hm-api-ca
+            common-name="hm-api-ca-{{ inventory_hostname }}" key-usage=key-cert-sign,crl-sign days-valid=3650;
+            /certificate sign hm-api-ca}
+          - >-
+            /certificate add name={{ cert_name }} common-name="{{ api_host }}" subject-alt-name="{{ san }}"
+            key-usage=digital-signature,key-encipherment,tls-server days-valid=825;
+            /certificate sign {{ cert_name }} ca=hm-api-ca
+      vars:
+        ansible_command_timeout: 300
+      when: hm_plan.cert and not ansible_check_mode
+      changed_when: true
+
+    - name: www-ssl with the certificate, only from the management ranges
+      community.routeros.command:
+        commands:
+          - >-
+            /ip service set [find where !dynamic and name="www-ssl"] disabled=no port={{ api_port }}
+            address={{ ranges | join(',') }} certificate={{ cert_name }}
+      when: hm_plan.service | length > 0 and not ansible_check_mode
+      changed_when: true
+
+    - name: Read the CA certificate (public part)
+      community.routeros.command:
+        commands:
+          - >-
+            /certificate export-certificate hm-api-ca file-name=hm-api-ca; :delay 1s;
+            :put [/file get [find where name~"hm-api-ca.crt\$"] contents];
+            /file remove [find where name~"hm-api-ca.crt\$"]
+      register: ca_pem
+      changed_when: false
+      when: make_cert | bool and not ansible_check_mode
+
+    - name: Keep it in the repository (routeros_api.py verifies www-ssl against it)
+      ansible.builtin.copy:
+        content: "{{ pem }}\n"
+        dest: "{{ playbook_dir }}/../../ca/routeros/{{ inventory_hostname }}.pem"
+        mode: "0644"
+      vars:
+        pem: "{{ ca_pem.stdout[0] | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}"
+      delegate_to: localhost
+      when: make_cert | bool and not ansible_check_mode and pem | length > 0
+
+    - name: Read the state again
+      community.routeros.command:
+        commands: ["{{ state_script }}"]
+      register: after
+      changed_when: false
+      when: hm_any | bool and not ansible_check_mode
+
+    - name: Everything planned is in place
+      ansible.builtin.assert:
+        that: missing | length == 0
+        fail_msg: "Not applied on {{ inventory_hostname }}: {{ missing | join('; ') }}"
+      vars:
+        lines: "{{ after.stdout_lines[0] | map('trim') | select | list }}"
+        www: "{{ ((lines | select('match', '^svc\\|www-ssl\\|') | first | default('')) ~ '|||||').split('|') }}"
+        missing: >-
+          {%- set out = [] -%}
+          {%- if www[2] != 'false' -%}{%- set _ = out.append('www-ssl not enabled') -%}{%- endif -%}
+          {%- if www[3] != api_port | string -%}{%- set _ = out.append('www-ssl port ' ~ www[3]) -%}{%- endif -%}
+          {%- if www[4] | replace(';', ',') | split(',') | select | sort | list != ranges | sort | list -%}
+            {%- set _ = out.append('www-ssl address ' ~ www[4]) -%}{%- endif -%}
+          {%- if www[5] != cert_name -%}{%- set _ = out.append('www-ssl certificate ' ~ www[5]) -%}{%- endif -%}
+          {%- for u, g in [[ro_user, ro_group], [rw_user, rw_group]] -%}
+            {%- if ('user|' ~ u ~ '|' ~ g) not in lines -%}{%- set _ = out.append('user ' ~ u ~ ' in ' ~ g) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      when: hm_any | bool and not ansible_check_mode
+
+    - name: Next
+      ansible.builtin.debug:
+        msg: >-
+          Check it: with_secrets.py {{ ro_secret }} -- python3 …/routeros_api.py info {{ inventory_hostname }}
+          (TLS against ca/routeros/{{ inventory_hostname }}.pem when the play made the certificate; commit that file).
+      when: not ansible_check_mode

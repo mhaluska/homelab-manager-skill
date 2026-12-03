@@ -187,6 +187,17 @@ zabbix:                      # monitoring component (references/monitoring.md); 
 #         port: 443          # the web UI port
 #         zabbix_host: ""    # optional, its host name in Zabbix (zabbix-agent set)
 #         pve_vm: ""         # optional, its Proxmox VM when virtual (snapshot before a firmware update)
+#   routeros:                # MikroTik RouterOS 7 config as data over the REST API (routeros_api.py); the devices are
+#                            # the inventory group below, set up by playbooks/routeros-api-setup.yml
+#     group: routeros        # inventory group of the devices; host vars routeros_api_host / _port / _ca_cert / _ro / _rw
+#     port: 443              # the www-ssl port
+#     ca_cert: ""            # CA of the www-ssl certificates; empty = ca/routeros/<host>.pem, else the system CAs
+#     ro: routeros-ro        # secret (kind user_password) of the read-only API user, below
+#     rw: routeros-rw        # secret of the write API user
+#     config_dir: routeros   # routeros/<host>.yaml (config as data), routeros/export/<host>.rsc (exports)
+#     backup_dir: ""         # /system backup files, outside Git; empty = ~/.local/share/homelab/routeros-backups
+#     backup_keep: 10        # backups kept per device
+#     confirm_minutes: 5     # apply: the device restores its pre-apply backup unless confirmed within this
 
 # Keychain items (login keychain, account = $USER). Values are never stored in Git.
 # Store one:  python3 <plugin>/skills/homelab-manager/scripts/check_env.py --store <name>
@@ -205,6 +216,8 @@ secrets:
   # unifi:      {service: homelab/unifi,        kind: user_password, env: UNIFI} # UniFi read-only admin (unifi_auth: login)
   # opnsense-fw1-ro: {service: homelab/opnsense-fw1-ro, kind: env, env: OPNSENSE_FW1_RO}  # API KEY:SECRET, read-only user
   # opnsense-fw1-rw: {service: homelab/opnsense-fw1-rw, kind: env, env: OPNSENSE_FW1_RW}  # API KEY:SECRET, write user
+  # routeros-ro: {service: homelab/routeros-ro, kind: user_password, env: ROUTEROS_RO}  # REST API user:password, read
+  # routeros-rw: {service: homelab/routeros-rw, kind: user_password, env: ROUTEROS_RW}  # REST API user:password, write
 
 discovery:
   ignore_unmanaged: []       # IPs you know about and don't want flagged (phones, TVs, …); {ip, name, mac, site}
