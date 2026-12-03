@@ -6,6 +6,8 @@ even if Claude gets it wrong. It returns one of:
   deny  — never allowed (scan outside authorized ranges, -auto-approve, printing secrets,
           non-English issues or pull requests on the plugin's own GitHub repository)
   ask   — the user must approve in the Claude app (destroy, replace, reboot, patching, …)
+  allow — a command that only reads, when the repository opted in (permissions.auto_allow_readonly) and nothing
+          above applies
   (no output) — normal Claude Code permission handling
 
 It also scans the contents of scripts that a command executes, so wrapping a
@@ -2405,7 +2407,8 @@ ANSIBLE_VALUES = {"-m", "--module-name", "-a", "--args", "-i", "--inventory", "-
 
 
 def _ansible(args: list[str], ctx: ReadContext) -> bool:
-    """ansible <pattern> -m ping|setup, or -m command|shell (the default: command) -a <command that only reads>."""
+    """ansible <pattern> -m ping, -m setup [-a filter=…], or -m command|shell (the default: command) -a <command that
+    only reads>."""
     module, margs, pattern, k = "command", None, None, 0
     while k < len(args):
         a = args[k]
@@ -2431,8 +2434,10 @@ def _ansible(args: list[str], ctx: ReadContext) -> bool:
     module = module.removeprefix("ansible.builtin.")
     if pattern is None:
         return False
-    if module in ("ping", "setup"):
-        return True
+    if module == "ping":
+        return margs is None
+    if module == "setup":   # filters only: fact_path runs the programs in that directory
+        return margs is None or re.fullmatch(r"((filter|gather_subset|gather_timeout)=[\w.*,!-]+\s*)+", margs) is not None
     return module in ("command", "shell") and bool(margs) and remote_readonly(margs, ctx)
 
 

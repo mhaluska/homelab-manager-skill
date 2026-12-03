@@ -1515,6 +1515,7 @@ class ReadonlyTests(unittest.TestCase):
             "ansible all -m reboot", "ansible all -m shell -a 'rm -rf /tmp/x'", "ansible all -m copy -a 'src=x dest=y'",
             "ansible all -a 'cat /etc/shadow'", "ansible all -m shell", "ansible all", "ansible all -m ping -K",
             "ansible all -m ping -e x=1", "ansible all -m raw -a uptime", "ansible all -m ping -i /etc/inv",
+            "ansible all -m setup -a 'fact_path=/tmp/x'", "ansible all -m ping -a data=crash",
             "kubectl get secret -A", "kubectl get secrets,pods", "kubectl describe secrets/x", "kubectl delete pod x",
             "kubectl exec -it x -- sh", "kubectl get --raw /api/v1/namespaces/x/secrets", "kubectl apply -f x.yml",
             "kubectl get pods --token=abc", "kubectl cp x:/etc/shadow .", "kubectl cluster-info dump"]
