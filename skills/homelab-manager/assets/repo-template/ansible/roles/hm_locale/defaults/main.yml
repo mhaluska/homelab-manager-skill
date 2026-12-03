@@ -1,0 +1,8 @@
+# hm_locale — system locale (setting class `locale`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty = the role changes nothing.
+
+# The system's LANG, e.g. en_US.UTF-8; null = not managed. The locale is generated or installed first.
+hm_locale_lang: null
+
+# More locales made available (generated or installed), without becoming the default, e.g. [de_DE.UTF-8].
+hm_locale_extra: []

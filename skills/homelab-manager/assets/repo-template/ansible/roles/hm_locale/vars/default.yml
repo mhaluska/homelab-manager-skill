@@ -1,0 +1,4 @@
+# hm_locale on any other OS family (internal values, not meant to be set from inventory)
+hm_locale_os_method: none
+hm_locale_os_packages: []
+hm_locale_os_conf: /etc/locale.conf

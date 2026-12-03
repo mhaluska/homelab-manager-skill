@@ -1,0 +1,8 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_locale_lang: en_US.UTF-8
+    hm_locale_extra: [de_DE.UTF-8]
+  roles:
+    - role: hm_locale

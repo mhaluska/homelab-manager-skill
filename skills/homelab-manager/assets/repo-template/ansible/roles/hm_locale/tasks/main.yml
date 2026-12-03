@@ -1,0 +1,52 @@
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_locale_vars_files) }}"
+  vars:
+    hm_locale_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Locales wanted
+  ansible.builtin.set_fact:
+    hm_locale_all: "{{ (([hm_locale_lang] if hm_locale_lang else []) + hm_locale_extra) | unique }}"
+
+- name: Locales
+  when: hm_locale_all | length > 0
+  block:
+    - name: Locale packages
+      ansible.builtin.package:
+        name: >-
+          {{ hm_locale_os_packages if hm_locale_os_method != 'langpack'
+             else hm_locale_all | map('regex_replace', '^([a-z]+).*$', 'glibc-langpack-\1') | unique | list }}
+        state: present
+      when: hm_locale_os_packages | length > 0 or hm_locale_os_method == 'langpack'
+      register: hm_locale_packages
+
+    - name: Locales generated
+      community.general.locale_gen:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ hm_locale_all }}"
+      when:
+        - hm_locale_os_method == 'locale_gen'
+        - not (ansible_check_mode and hm_locale_packages is changed)
+
+- name: System LANG
+  ansible.builtin.lineinfile:
+    path: "{{ hm_locale_os_conf }}"
+    regexp: '^(export )?LANG='
+    line: "{{ 'export ' if ansible_facts.os_family == 'Alpine' else '' }}LANG={{ hm_locale_lang }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: hm_locale_lang is not none and hm_locale_lang | length > 0
