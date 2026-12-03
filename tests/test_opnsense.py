@@ -93,6 +93,16 @@ def base_routes(pf="Disabled for 3 days", plugins=("os-haproxy",)):
     }
 
 
+def pf_info_267(searches):
+    """pf_statistics/info as OPNsense 26.7 answers it: pfctl -vvsinfo sections, no `uptime` (its Status line is read as
+    a heading)."""
+    return {"info": {"state-table": {"current-entries": {"total": 42}, "searches": {"total": searches, "rate": 12.5},
+                                     "inserts": {"total": 900, "rate": 0.1}},
+                     "source-tracking-table": {"current-entries": {"total": 0}},
+                     "counters": {"match": {"total": 950, "rate": 0.1}, "bad-offset": {"total": 0, "rate": 0.0}},
+                     "limit-counters": {"max-states-per-rule": {"total": 0, "rate": 0.0}}}}
+
+
 def audit_routes(plugins=("os-haproxy", "os-acme-client", "os-zabbix7-agent"), **kw):
     r = base_routes(plugins=plugins, **kw)
     r.update({
@@ -254,6 +264,45 @@ class AuditTests(unittest.TestCase):
         routes[("GET", "diagnostics/firewall/pf_statistics/info")] = 403
         rec, _ = self.collect(routes)
         self.assertEqual(rec["role"], "unknown")
+
+    def test_26_7_counters_decide_the_role(self):
+        """26.7 sends no `Status:` line (GitHub #242): the state-table searches between two reads decide."""
+        for plugins, grows, role in ((("os-haproxy",), True, "firewall+haproxy"), (("os-haproxy",), False, "haproxy"),
+                                     ((), True, "firewall"), ((), False, "router")):
+            routes = base_routes(plugins=plugins)
+            routes[("GET", o.PF_INFO)] = Seq(pf_info_267(1000), pf_info_267(1040 if grows else 1000))
+            c, fake = client(routes)
+            rec = o.collect(c, False, NOW)
+            self.assertEqual((rec["role"], rec["pf"]["source"]), (role, "counter"), (plugins, grows))
+            self.assertNotIn("packet filter", rec["unread"])
+            self.assertEqual([p for _, p, _ in fake.calls].count(o.PF_INFO), 2)
+            self.assertNotIn(("GET", o.PF_RULES), [(m, p) for m, p, _ in fake.calls])
+
+    def test_26_7_audit_counts_loaded_rules(self):
+        routes = audit_routes(plugins=("os-acme-client",))
+        routes[("GET", o.PF_INFO)] = Seq(pf_info_267(10), pf_info_267(25))
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {"pass in quick on lo0 all": {}, "block in all": {}},
+                                                 "nat rules": {}}}
+        routes[("POST", "firewall/filter/search_rule")] = {"total": 7, "rows": []}
+        rec, _ = self.collect(routes)
+        self.assertEqual((rec["role"], rec["pf"]["loaded_rules"], rec["pf"]["visible_rules"]), ("firewall", 2, 7))
+
+    def test_26_7_without_counters_falls_back_to_the_loaded_rules(self):
+        routes = base_routes()
+        routes[("GET", o.PF_INFO)] = {"info": {"counters": {"match": {"total": 5, "rate": 0.0}}}}
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {}, "nat rules": {}}}
+        rec = o.collect(client(routes)[0], False, NOW)
+        self.assertEqual((rec["role"], rec["pf"]), ("haproxy", {"enabled": False, "source": "no rules", "loaded_rules": 0}))
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {"block in all": {}}}}
+        rec = o.collect(client(routes)[0], True, NOW)
+        self.assertEqual((rec["role"], rec["pf"]["enabled"], rec["pf"]["loaded_rules"]), ("unknown", None, 1))
+        self.assertIn("neither the filter status nor the state-table counters", rec["unread"]["packet filter"])
+        self.assertNotIn("opnsense-filter-disabled", keys(o.findings(rec, NOW)))
+        routes[("GET", o.PF_RULES)] = 403
+        rec = o.collect(client(routes)[0], False, NOW)
+        self.assertEqual(rec["role"], "unknown")
+        self.assertIn("could not be read", rec["unread"]["packet filter"])
+        self.assertIn("Diagnostics: Firewall statistics", rec["unread"]["pf rules"])
 
     def test_findings(self):
         rec, _ = self.collect(audit_routes())

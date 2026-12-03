@@ -375,7 +375,7 @@ STATS_BACKEND = re.compile(r"^(local|remote)?[_-]?stat(istic)?s$", re.I)
 
 def role_of(rec: dict) -> str:
     """firewall | firewall+haproxy | haproxy (load balancer, packet filter off) | router (filter off, no HAProxy) |
-    unknown (the packet filter state could not be read)."""
+    unknown (the packet filter state could not be read: unread["packet filter"] says why, see read_pf)."""
     hap = any(p.startswith("os-haproxy") for p in rec.get("plugins") or [])
     pf = (rec.get("pf") or {}).get("enabled")
     if pf is None:
@@ -386,6 +386,68 @@ def role_of(rec: dict) -> str:
 
 
 # --------------------------------------------------------------------------- collecting
+
+PF_INFO = "diagnostics/firewall/pf_statistics/info"
+PF_RULES = "diagnostics/firewall/pf_statistics/rules"
+
+
+def pf_status(doc) -> bool | None:
+    """The filter state from a `Status: Enabled|Disabled …` line (`uptime`), None when the answer has none. OPNsense's
+    pfstatistics.py takes that line for a section heading, so current releases (26.x) never send it (GitHub #242)."""
+    info = doc.get("info") if isinstance(doc, dict) and isinstance(doc.get("info"), dict) else doc
+    up = str(info.get("uptime") or "").lower() if isinstance(info, dict) else ""
+    return True if up.startswith("enabled") else False if up.startswith("disabled") else None
+
+
+def pf_searches(doc) -> int | None:
+    """The state-table `searches` counter of pf_statistics/info: pf looks up a state for every packet it handles, so
+    the counter grows while the filter runs and stands still while it is disabled. None when the answer has none."""
+    info = doc.get("info") if isinstance(doc, dict) and isinstance(doc.get("info"), dict) else doc
+    table = info.get("state-table") if isinstance(info, dict) else None
+    v = table.get("searches") if isinstance(table, dict) else None
+    v = v.get("total") if isinstance(v, dict) else v
+    return int(v) if isinstance(v, int) or str(v or "").isdigit() else None
+
+
+def loaded_filter_rules(doc) -> dict | None:
+    """The filter rules pf has loaded (pf_statistics/rules), None when the answer has no such section."""
+    if not isinstance(doc, dict):
+        return None
+    rules = (doc.get("rules") if isinstance(doc.get("rules"), dict) else doc).get("filter rules")
+    return rules if isinstance(rules, dict) else None
+
+
+def read_pf(c: Client, read, unread: dict) -> dict:
+    """{enabled: True|False|None, source, [loaded_rules]} of the packet filter; {} when pf_statistics could not be
+    read at all (unread then says why). Sources, in this order:
+      status    the `Status:` line (`uptime`, older answers);
+      counter   pf_statistics/info read twice: the second request itself passes the filter, so the state-table
+                searches grow between the reads while it runs and stand still while it is disabled (26.x);
+      no rules  pf_statistics/rules holds no filter rule: OPNsense loads none while filtering is disabled.
+    When none decides, enabled is None and unread["packet filter"] says why: never a silent unknown."""
+    info = read("packet filter", lambda: c.get(PF_INFO))
+    if info is None:
+        return {}
+    on = pf_status(info)
+    if on is not None:
+        return {"enabled": on, "source": "status"}
+    first = pf_searches(info)
+    if first is not None:
+        second = pf_searches(read("packet filter", lambda: c.get(PF_INFO)))
+        if second is not None:
+            return {"enabled": second > first, "source": "counter"}
+    rules = loaded_filter_rules(read("pf rules", lambda: c.get(PF_RULES)))
+    if rules is not None and not rules:
+        unread.pop("packet filter", None)       # a failed second read of the counters doesn't matter now
+        return {"enabled": False, "source": "no rules", "loaded_rules": 0}
+    if "packet filter" not in unread:
+        unread["packet filter"] = (
+            "pf_statistics/info shows neither the filter status nor the state-table counters"
+            + (f", and {len(rules)} filter rules are loaded (a filter disabled since boot loads none, one disabled "
+               "later keeps them)" if rules else " and the loaded rules could not be read")
+            + ": the role stays unknown; `opnsense_api.py get FW " + PF_INFO + "` shows the answer")
+    return {"enabled": None, **({"loaded_rules": len(rules)} if rules is not None else {})}
+
 
 def collect(c: Client, audit: bool, now: float | None = None) -> dict:
     """Everything read with one key; sections it could not read are in rec["unread"] ({section: reason})."""
@@ -434,19 +496,17 @@ def collect(c: Client, audit: bool, now: float | None = None) -> dict:
         rec["carp"] = [{"interface": clean(r.get("interface"), 40) or "", "vhid": clean(r.get("vhid"), 10) or "",
                         "address": clean(r.get("subnet"), 60) or "", "status": clean(r.get("status"), 20) or ""}
                        for r in rows(vip) if str(r.get("mode") or "carp") == "carp"]
-    pf = read("packet filter", lambda: c.get("diagnostics/firewall/pf_statistics/info"))
-    if isinstance(pf, dict):
-        up = str((pf.get("info") or pf).get("uptime") or "")
-        rec["pf"] = {"enabled": True if up.lower().startswith("enabled") else False if up.lower().startswith("disabled")
-                     else None}
-        if audit and rec["pf"]["enabled"]:
-            pr = read("pf rules", lambda: c.get("diagnostics/firewall/pf_statistics/rules"))
-            if isinstance(pr, dict):
-                rules = (pr.get("rules") or pr).get("filter rules")
-                rec["pf"]["loaded_rules"] = len(rules) if isinstance(rules, dict) else None
+    pf = read_pf(c, read, unread)
+    if pf:
+        rec["pf"] = pf
+        if audit and pf["enabled"]:
+            if "loaded_rules" not in pf:
+                pr = read("pf rules", lambda: c.get(PF_RULES))
+                rules = loaded_filter_rules(pr)
+                pf["loaded_rules"] = len(rules) if rules is not None else None
             fr = read("firewall rules", lambda: c.post("firewall/filter/search_rule", SEARCH))
             if isinstance(fr, dict):
-                rec["pf"]["visible_rules"] = int(fr.get("total") or len(rows(fr)))
+                pf["visible_rules"] = int(fr.get("total") or len(rows(fr)))
     rec["role"] = role_of(rec)
     if audit:
         collect_audit(c, rec, read, unread)
