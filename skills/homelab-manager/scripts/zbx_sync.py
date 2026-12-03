@@ -2,7 +2,7 @@
 
     zabbix_api.py plan [--out zabbix/plan.json] [--admin] [--rotate-psk]
     zabbix_api.py apply zabbix/plan.json
-    zabbix_api.py init-config [--dry-run]
+    zabbix_api.py init-config [--dry-run] [--with KINDS|all] [--admin]
 
 Rules:
 - Only what zabbix/config.yaml lists is managed. A key that is present is managed exactly (`templates:` is the full
@@ -12,6 +12,8 @@ Rules:
 - `plan` only reads (read-only token). `apply` (read-write token; admin token for global objects) re-reads the
   server, rebuilds the plan and refuses unless it is exactly the saved one; writes then go only to the ids that plan
   resolved. Secret values (`{secret: <name>}`) come from the environment with_secrets.py fills, never from a file.
+- `objects.<kind>` (dashboards, maps, proxies, host-level items, access objects …; GitHub issue #247) go through
+  zbx_objects.py, one engine driven by a spec table, with references written by name.
 - Agent encryption (`encryption:`, `autoregistration:`; GitHub issue #230): the API never returns a PSK or its
   identity (write-only), so a plan compares only connect/accept. Identity and PSK are written with a new host, when
   connect or accept change, and with `plan --rotate-psk`.
@@ -27,6 +29,7 @@ import sys
 from pathlib import Path
 
 import hmlib
+import zbx_objects
 import zbxlib
 
 CONFIG = Path("zabbix") / "config.yaml"
@@ -34,13 +37,6 @@ PLAN = Path("zabbix") / "plan.json"
 PLAN_VERSION = 1
 HOST_KEYS = {"name", "groups", "templates", "tags", "macros", "inventory", "interfaces", "proxy", "status",
              "description", "unlink", "encryption"}
-ADMIN_KINDS = ("global_macros", "action", "mediatype", "drule", "regexp")
-OBJECT_API = {"action": ("action", "actionid", {"selectFilter": "extend", "selectOperations": "extend",
-                                                  "selectRecoveryOperations": "extend",
-                                                  "selectUpdateOperations": "extend"}),
-              "mediatype": ("mediatype", "mediatypeid", {}),
-              "drule": ("drule", "druleid", {"selectDChecks": "extend"}),
-              "regexp": ("regexp", "regexpid", {"selectExpressions": "extend"})}
 STATUS = {"enabled": "0", "disabled": "1", "decommissioned": "1"}
 DECOM_TAG = "decommissioned"
 
@@ -182,7 +178,7 @@ def psk_ok(value) -> bool:
 # --------------------------------------------------------------------------- server state
 
 def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
-    st = {"version": c.version()}
+    st = {"version": c.version(), "_client": c, "_admin": admin}   # objects.<kind> read through these (#247)
     st["hostgroups"] = {g["name"]: g["groupid"] for g in c.call("hostgroup.get", {"output": ["groupid", "name"]}) or []}
     st["templategroups"] = {g["name"]: g["groupid"]
                             for g in c.call("templategroup.get", {"output": ["groupid", "name"]}) or []}
@@ -211,8 +207,6 @@ def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
     if admin is not None:
         st["global_macros"] = {m["macro"]: m for m in admin.call("usermacro.get", {
             "globalmacro": True, "output": ["globalmacroid", "macro", "value", "type", "description"]}) or []}
-        for kind, (api, idf, extra) in OBJECT_API.items():
-            st[kind] = {o["name"]: o for o in admin.call(f"{api}.get", {"output": "extend", **extra}) or []}
         st["users"] = admin.call("user.get", {"output": ["username", "roleid"], "selectRole": ["name", "type"],
                                               "selectUsrgrps": ["name"]}) or []
         # user groups: only the settings objects.usergroup may change (GitHub issue #224)
@@ -256,9 +250,11 @@ class Plan:
         self.wanted_tg: set[str] = set()      # says why): not reported again as missing for each host
 
     def add(self, kind: str, action: str, target: str, method: str, params, changes: list[str],
-            destructive: bool = False, admin: bool = False):
+            destructive: bool = False, admin: bool = False, **extra):
+        """extra (objects.<kind>, GitHub issue #247): idkind = the kind whose ids the op names, ref = [ref kind,
+        name, host] a create registers for later references, secret_to = where a new token's value goes."""
         self.ops.append({"kind": kind, "action": action, "target": target, "method": method, "params": params,
-                         "changes": changes, "destructive": destructive, "admin": admin})
+                         "changes": changes, "destructive": destructive, "admin": admin, **extra})
 
     def allow(self, what: str, ident):
         if ident:
@@ -554,14 +550,19 @@ def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: boo
             plan_new_host(plan, z, name, inv.get(name, {}), want, domain, cfg)
         else:
             plan_host_update(plan, scope, name, zh, want, status, st, cfg, rotate_psk)
-    if not admin and any(conf.get(k) for k in ("global_macros", "objects", "autoregistration")):
-        plan.notes.append("global_macros / objects / autoregistration: skipped — plan with --admin (zabbix-admin "
-                          "token) to include them")
+    objects = conf.get("objects") if isinstance(conf.get("objects"), dict) else {}
+    if not admin and (any(conf.get(k) for k in ("global_macros", "autoregistration"))
+                      or (objects.get("usergroup") and not zbx_objects.manage_access(cfg))):
+        plan.notes.append("global_macros / autoregistration / objects.usergroup: skipped — plan with --admin "
+                          "(zabbix-admin token) to include them")
 
     plan_web(plan, conf, st, m, scope)
     plan_services(plan, conf, st)
     if admin:
         plan_admin(plan, conf, st, cfg, rotate_psk)
+    if conf.get("objects"):
+        # every other kind through one engine (GitHub issue #247); admin-token kinds only with --admin
+        zbx_objects.plan_objects(plan, zbx_objects.Ctx(cfg, conf, st, inv, admin))
     return plan
 
 
@@ -1044,7 +1045,10 @@ def _subset(want, have, unordered=frozenset(), path: tuple = ()) -> bool:
     """Every key the config sets has the same value on the server, after normalising. Lists compare whole, in
     order, except at the paths in `unordered`: there each wanted element must match a distinct server element and
     the lengths must agree (with a custom expression an action condition's formulaid is part of the element; with
-    and/or Zabbix assigns it, and it is ignored unless the config sets it)."""
+    and/or Zabbix assigns it, and it is ignored unless the config sets it). A secret (zbx_objects.ANY) matches
+    whatever the server has: its value never comes back."""
+    if want is zbx_objects.ANY:
+        return True
     if isinstance(want, dict):
         return isinstance(have, dict) and all(_subset(v, have.get(k), unordered, path + (k,))
                                               for k, v in want.items())
@@ -1146,43 +1150,11 @@ def plan_admin(plan: Plan, conf: dict, st: dict, cfg: dict, rotate_psk: bool = F
             plan.add("global_macro", "update", macro, "usermacro.updateglobal",
                      {"globalmacroid": cur["globalmacroid"], "value": wval, "type": wtype}, ["~ global macro"],
                      admin=True)
-    objects = conf.get("objects") or {}
-    for kind, entries in objects.items():
-        if kind == "usergroup":
-            plan_usergroups(plan, entries, st)
-            continue
-        if kind not in OBJECT_API:
-            plan.errors.append(f"objects.{kind}: not supported (only {', '.join([*OBJECT_API, 'usergroup'])})")
-            continue
-        api, idf, _ = OBJECT_API[kind]
-        current = st.get(kind) or {}
-        for e in entries or []:
-            name, params = e.get("name"), dict(e.get("params") or {})
-            if not name:
-                plan.errors.append(f"objects.{kind}: an entry needs a name")
-                continue
-            if kind == "drule":
-                why = drule_ranges_ok(params, cfg)
-                if why:
-                    plan.errors.append(f"objects.drule.{name}: {why}")
-                    continue
-            cur = current.get(name)
-            if e.get("absent"):
-                if cur:
-                    plan.allow(kind, cur[idf])
-                    plan.add(kind, "delete", name, f"{api}.delete", [cur[idf]], [f"- {kind}"], destructive=True,
-                             admin=True)
-                continue
-            if cur is None:
-                plan.add(kind, "create", name, f"{api}.create", {"name": name, **params}, [f"+ {kind}"], admin=True)
-            elif not _subset(params, cur, UNORDERED.get(kind, frozenset())):
-                plan.allow(kind, cur[idf])
-                diff = [k for k, v in params.items()
-                        if not _subset(v, cur.get(k), UNORDERED.get(kind, frozenset()), (k,))]
-                plan.add(kind, "update", name, f"{api}.update", {idf: cur[idf], **params},
-                         [f"~ {kind}: {', '.join(diff)}"], admin=True)
-    # users, membership and roles stay read-only (GitHub #174 triage): differences are reported, never changed;
-    # a user group's frontend access and MFA are objects.usergroup (GitHub issue #224)
+    objects = conf.get("objects") if isinstance(conf.get("objects"), dict) else {}
+    if "usergroup" in objects and not zbx_objects.manage_access(cfg):
+        plan_usergroups(plan, objects["usergroup"], st)       # settings only (GitHub issue #224)
+    # without zabbix.manage_access users, membership and roles stay read-only (GitHub #174 triage): differences
+    # are reported, never changed; a user group's frontend access and MFA are objects.usergroup (#224)
     users = {u["username"]: u for u in st.get("users") or []}
     for user, want in ((conf.get("access") or {}).get("users") or {}).items():
         want = want or {}
@@ -1331,13 +1303,17 @@ class Resolver:
         return v
 
     def ref(self, v: dict) -> str:
-        """{"$ref": kind, "name": …} → the object's id (a scalar), also of one this apply created."""
+        """{"$ref": kind, "name": …, "host": …} → the object's id (a scalar), also of one this apply created."""
         kind, name = v["$ref"], v.get("name")
-        if kind == "hostgroup":
+        if kind == "hostgroup" and name in self.st["hostgroups"]:
             return self.st["hostgroups"][name]
-        if kind == "templategroup":
+        if kind == "templategroup" and name in self.st["templategroups"]:
             return self.st["templategroups"][name]
-        raise PlanError(f"unknown reference {kind!r}")
+        index = self.st.get("_refs")
+        ident = index.lookup(kind, name, v.get("host")) if index is not None and kind in zbx_objects.REFS else None
+        if ident is None:
+            raise PlanError(f"no {kind} {name!r}" + (f" on {v['host']}" if v.get("host") else ""))
+        return ident
 
     def created(self, op: dict, result):
         """Remember ids of objects this apply created, for later ops that reference them."""
@@ -1351,8 +1327,12 @@ class Resolver:
             self.st["templategroups"][p["name"]] = first("groupids")
         elif op["method"] == "template.create":
             self.st["templates"][p["host"]] = {"templateid": first("templateids")}
+            if self.st.get("_refs") is not None:
+                self.st["_refs"].created("template", p["host"], first("templateids"))
         elif op["method"] == "host.create":
             self.hosts[p["host"]] = first("hostids")
+            if self.st.get("_refs") is not None:
+                self.st["_refs"].created("host", p["host"], first("hostids"))
         elif op["method"] == "service.create":
             self.st.setdefault("services_by_name", {})[p["name"]] = first("serviceids")
         elif op["method"] == "item.create":
@@ -1375,7 +1355,11 @@ def check_ids(op: dict, plan: Plan):
         if isinstance(hid, str) and hid not in plan.allowed.get("host", set()):
             raise PlanError(f"{op['kind']} {op['target']}: host id {hid} is not in the managed scope")
         return
-    if op["method"] in DELETE_KIND:
+    if op.get("idkind"):                    # objects.<kind> (GitHub issue #247): the id field of that kind
+        idf = zbx_objects.SPECS[op["idkind"]]["idf"]
+        ids = op["params"] if op["action"] == "delete" else [op["params"].get(idf)] if idf else []
+        bad = [i for i in ids if str(i) not in plan.allowed.get(op["idkind"], set())]
+    elif op["method"] in DELETE_KIND:
         kind = DELETE_KIND[op["method"]]
         bad = [i for i in op["params"] if str(i) not in plan.allowed.get(kind, set())]
     else:
@@ -1415,23 +1399,33 @@ def cmd_apply(a, cfg) -> int:
             check_psk(o, res)
     except PlanError as e:
         raise hmlib.ConfigError(str(e)) from None
-    done = 0
+    done, applied = 0, []
     for o in plan.ops:
         check_ids(o, plan)
         client = admin_c if o["admin"] else c
         try:
             params = res(o["params"])
             result = client.call(o["method"], params)
-        except (zbxlib.ZabbixError, KeyError, PlanError) as e:
+            res.created(o, result)
+            if o["action"] == "create":
+                zbx_objects.after_create(o, result, client, cfg, st.get("_refs"))
+        except (zbxlib.ZabbixError, KeyError, PlanError, hmlib.ConfigError) as e:
             print(f"  FAILED {o['kind']} {o['target']} ({o['method']}): {e}", file=sys.stderr)
             print(f"Applied {done} of {len(plan.ops)} change(s); the rest was not tried. Run plan again.",
                   file=sys.stderr)
             return 1
-        res.created(o, result)
         done += 1
+        applied.append((o, result))
         print(f"  done {o['kind']} {o['target']}: {'; '.join(o['changes'])}")
     path.unlink(missing_ok=True)
     print(f"Applied {done} change(s); removed {a.plan_file}. Refresh: zabbix_api.py discover")
+    problems = zbx_objects.verify(applied, admin_c or c, st.get("_refs")) if st.get("_refs") is not None else []
+    for p in problems:
+        print(f"  VERIFY: {p}", file=sys.stderr)
+    if problems:
+        print("Some references did not survive the apply (the object doesn't exist, or the owner can't see it): "
+              "fix zabbix/config.yaml or the rights, then plan again.", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -1440,12 +1434,33 @@ def cmd_apply(a, cfg) -> int:
 def cmd_init_config(a, cfg) -> int:
     """zabbix/config.yaml from what the server has now for the managed, matched hosts, so the first plan shows no
     changes. Groups and templates as they are; tags and macros only when --with-tags/--with-macros (secret macros
-    are left out: their values never leave Zabbix). Hosts that use PSK get `encryption:` (connect and accept only)."""
+    are left out: their values never leave Zabbix). Hosts that use PSK get `encryption:` (connect and accept only).
+    `--with KINDS` (GitHub issue #247) adds objects.<kind> from the server too; on an existing config.yaml it sets
+    only those sections, comments and the rest kept."""
     import zabbix_api
     root = Path(cfg["_root"])
     target = root / CONFIG
+    kinds = zbx_objects.parse_kinds(a.with_kinds) if getattr(a, "with_kinds", None) else []
+    access = [k for k in kinds if zbx_objects.SPECS[k]["access"]]
+    if access and not zbx_objects.manage_access(cfg):
+        if a.with_kinds.strip() != "all":
+            raise hmlib.ConfigError(f"{', '.join(access)}: managed only with zabbix.manage_access: true (the user's "
+                                    "yes first); `export --objects` shows them read-only")
+        kinds = [k for k in kinds if k not in access]
+    objects, notes = zbx_objects.gather(cfg, kinds, bool(getattr(a, "admin", False))) if kinds else ({}, [])
+    for n in notes:
+        print(f"  note: {n}")
+    if target.exists() and kinds and not a.force:
+        if a.dry_run:
+            print(json_to_yaml({"objects": objects}))
+            return 0
+        set_objects(target, objects)
+        print(f"Set objects {', '.join(objects) or '(none found)'} in {CONFIG}. Remove the entries of objects "
+              "that aren't yours, then `zabbix_api.py plan --admin` (expect no changes) and commit.")
+        return 0
     if target.exists() and not a.force:
-        raise hmlib.ConfigError(f"{CONFIG} exists: edit it, or --force to rewrite it from the server")
+        raise hmlib.ConfigError(f"{CONFIG} exists: edit it, `--with KINDS` to add objects from the server, or "
+                                "--force to rewrite it from the server")
     c = zbxlib.connect(cfg, "ro")
     z = zbxlib.settings(cfg)
     scope = zbxlib.Scope(z)
@@ -1469,6 +1484,8 @@ def cmd_init_config(a, cfg) -> int:
         out_hosts[name] = e
     data = {"host_groups": sorted(groups), "template_groups": [], "profiles": {}, "wrappers": {}, "hosts": out_hosts,
             "web": [], "services": [], "slas": []}
+    if objects:
+        data["objects"] = objects
     text = HEADER + json_to_yaml(data)
     if a.dry_run:
         print(text)
@@ -1478,6 +1495,17 @@ def cmd_init_config(a, cfg) -> int:
     print(f"Wrote {CONFIG}: {len(out_hosts)} managed host(s), {len(groups)} own group(s). Check it with "
           "`zabbix_api.py plan` (expect few or no changes), then commit.")
     return 0
+
+
+def set_objects(path: Path, objects: dict):
+    """objects.<kind> sections set in an existing config.yaml through yq, the rest and its comments kept."""
+    import subprocess
+    for kind, entries in objects.items():
+        env = {**os.environ, "HM_KIND": kind, "HM_VALUE": json.dumps(entries)}
+        r = subprocess.run([hmlib.yq_bin(), "-i", ".objects[strenv(HM_KIND)] = env(HM_VALUE)", str(path)], env=env,
+                           capture_output=True, text=True, timeout=hmlib.YQ_TIMEOUT)
+        if r.returncode != 0:
+            raise hmlib.ConfigError(f"yq could not set objects.{kind} in {path.name}: {r.stderr.strip()}")
 
 
 def init_encryption(zh: dict) -> dict | None:
@@ -1522,6 +1550,9 @@ def add_parsers(sub):
     p.add_argument("--force", action="store_true")
     p.add_argument("--with-tags", action="store_true")
     p.add_argument("--with-macros", action="store_true")
+    p.add_argument("--with", dest="with_kinds", metavar="KINDS",
+                   help="also objects.<kind> from the server (comma-separated kinds, or all)")
+    p.add_argument("--admin", action="store_true", help="read Super admin kinds with the admin token (read-only)")
 
 
 HANDLERS = {"plan": cmd_plan, "apply": cmd_apply, "init-config": cmd_init_config}

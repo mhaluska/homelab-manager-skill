@@ -7,14 +7,17 @@ Read-only (token zabbix-ro):
     zabbix_api.py discover [--no-write]          # hosts, matching, problems → discovery/zabbix.json
     zabbix_api.py problems [--host H] [--min S]  # open problems of managed hosts
     zabbix_api.py export [--no-write]            # configuration.export of the scope → zabbix/export/
+                  [--objects KINDS | --all] [--admin]   # objects.<kind> as config.yaml entries → export/objects/
     zabbix_api.py report [--no-write]            # monitoring quality and disk-full forecasts → discovery/zabbix-report.md
     zabbix_api.py templates [--upstream]         # templates in use, vendor versions (--upstream: newer official ones)
     zabbix_api.py propose [--host H…]            # draft zabbix/config.yaml entries for unmonitored inventory hosts
     zabbix_api.py init-config [--dry-run]        # write zabbix/config.yaml from what the server has now
+                  [--with KINDS|all] [--admin]   # also objects.<kind> (dashboards, maps, items …; #247)
     zabbix_api.py maintenance list
     zabbix_api.py gate --phase pre|post --hosts H…   # patch health gate: open problems, agent back (zbx_ops.py)
     zabbix_api.py audit [--no-write]             # security and health of the Zabbix setup → discovery/zabbix-audit.json
-Writes (token zabbix-rw, the guard asks; zabbix-admin for objects only a Super admin may change):
+Writes (token zabbix-rw, the guard asks; zabbix-admin for objects only a Super admin may change, and for shared
+dashboards, maps and reports; the plan names the token per object kind):
     zabbix_api.py plan [--out zabbix/plan.json] [--admin]   # diff of zabbix/config.yaml against the server (rw token reads)
                        [--rotate-psk]                       # write agent PSKs again (Zabbix never returns them)
     zabbix_api.py apply zabbix/plan.json                    # exactly that plan, refused if the server changed since

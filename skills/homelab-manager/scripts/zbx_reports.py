@@ -1,6 +1,7 @@
 """Zabbix reports, all read-only (GitHub issues #170, #172): export, quality and capacity report, propose.
 
     zabbix_api.py export [--no-write]        # configuration.export of the scope → zabbix/export/*.yaml
+                  [--objects KINDS | --all] [--admin]   # objects.<kind> as config.yaml entries → export/objects/
     zabbix_api.py report [--no-write]        # quality findings and disk-full forecasts → discovery/zabbix-report.md
     zabbix_api.py propose [--host H…] [--write]   # zabbix/config.yaml entries for inventory hosts not in Zabbix
 
@@ -79,6 +80,11 @@ def strip_secrets(node):
 
 def cmd_export(a, cfg) -> int:
     import zbx_sync
+    if getattr(a, "objects", None) or getattr(a, "all", False):
+        import zbx_objects                     # objects.<kind> in config.yaml form (GitHub issue #247)
+        rc = zbx_objects.export_objects(a, cfg)
+        if not a.all:
+            return rc
     c = zbxlib.connect(cfg, "ro")
     s = scope_ids(c, cfg)
     # the templates the managed hosts use (with what they link), as far as they are in scope: not every stock one
@@ -416,6 +422,10 @@ def cmd_propose(a, cfg) -> int:
 def add_parsers(sub):
     p = sub.add_parser("export")
     p.add_argument("--no-write", action="store_true")
+    p.add_argument("--objects", help="object kinds (comma-separated, or all) as objects.<kind> entries → "
+                                     "zabbix/export/objects/<kind>.yaml")
+    p.add_argument("--all", action="store_true", help="the configuration export and every object kind")
+    p.add_argument("--admin", action="store_true", help="read Super admin kinds with the admin token (read-only)")
     p = sub.add_parser("report")
     p.add_argument("--no-write", action="store_true")
     p = sub.add_parser("propose")
