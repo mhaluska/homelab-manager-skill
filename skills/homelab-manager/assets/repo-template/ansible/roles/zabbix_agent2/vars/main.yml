@@ -20,3 +20,10 @@ zbx_single_keys: [Server, ServerActive, Hostname, HostMetadata, TLSConnect, TLSA
 zbx_tls_keys: [TLSConnect, TLSAccept, TLSPSKIdentity, TLSPSKFile, TLSCAFile, TLSCertFile, TLSKeyFile,
                TLSServerCertIssuer, TLSServerCertSubject]
 zbx_risky_keys: [AllowKey, DenyKey, EnableRemoteCommands, LogRemoteCommands]
+# key families Agent 2 registers itself: a UserParameter with one of them stops it ("key already used"). Built-in
+# plugins always; loadable ones only with their package installed.
+zbx_builtin_key_prefixes: [ceph, docker, memcached, modbus, mqtt, mysql, oracle, redis, smart, systemd]
+zbx_loadable_key_prefixes:
+  zabbix-agent2-plugin-postgresql: [pgsql]
+  zabbix-agent2-plugin-mongodb: [mongodb]
+  zabbix-agent2-plugin-mssql: [mssql]

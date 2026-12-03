@@ -59,8 +59,8 @@
 - name: Agent packages (installed, or removed with their config left)
   ansible.builtin.shell: >-
     {% if ansible_facts.os_family == 'Debian' %}dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n'
-    zabbix-agent zabbix-agent2 2>/dev/null || true{% else %}rpm -q --qf '%{NAME} ii\n' zabbix-agent zabbix-agent2
-    | grep -v 'not installed' || true{% endif %}
+    zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' 2>/dev/null || true{% else %}rpm -qa --qf '%{NAME} ii\n'
+    zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' || true{% endif %}
   register: zbx_pkg_state
   changed_when: false
   check_mode: false
@@ -122,11 +122,16 @@
         owner: root
         group: root
         mode: "0644"
-        content: |
-          # Managed by Ansible (homelab-manager zabbix_agent2 role): UserParameters carried over from the classic agent
-          {{ zbx_userparams | join('\n') }}
+        content: "{{ zbx_userparams_content }}"
       when: zbx_userparams | length > 0
       notify: Restart zabbix-agent2
+
+    - name: One line per carried UserParameter
+      ansible.builtin.command: grep -c '^UserParameter' {{ zbx_dropin_userparams }}
+      register: zbx_up_count
+      changed_when: false
+      failed_when: zbx_up_count.stdout | int != zbx_userparams | length
+      when: zbx_userparams | length > 0 and not ansible_check_mode
 
     - name: PSK
       ansible.builtin.copy:

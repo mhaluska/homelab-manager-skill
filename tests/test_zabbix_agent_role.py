@@ -1,8 +1,10 @@
 """The zabbix_agent2 role's settings logic (tasks/settings.yml), run on localhost with made-up agent configs, package
-states and facts: which configuration counts, Server/ServerActive by mode, HostMetadata (GitHub issues #178, #179)."""
+states and facts: which configuration counts, Server/ServerActive by mode, HostMetadata (GitHub issues #178, #179),
+carried UserParameters and what would stop Agent 2 (#231, #233, #234)."""
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +37,8 @@ PLAY = '''- hosts: all
         dest: "{{ out_dir }}/{{ inventory_hostname }}.json"
         content: >-
           {{ {'settings': zbx_settings, 'sources': zbx_sources, 'leftover': zbx_leftover, 'metadata': zbx_metadata,
-              'unmatched': zbx_metadata_unmatched | bool, 'userparams': zbx_userparams} | to_json }}
+              'unmatched': zbx_metadata_unmatched | bool, 'userparams': zbx_userparams,
+              'not_copied': zbx_not_copied, 'content': zbx_userparams_content} | to_json }}
       delegate_to: localhost
 '''
 
@@ -64,7 +67,7 @@ class AgentSettingsTests(unittest.TestCase):
         (self.d / "out").mkdir()
         self.agent = {"version": "8.0"}
 
-    def run_role(self, hosts: dict[str, dict], autoreg=None, extra=()):
+    def run_role(self, hosts: dict[str, dict], autoreg=None, extra=(), host_vars=None):
         (self.d / "homelab.yaml").write_text(json.dumps(
             {"zabbix": {"url": "https://z.test", "host_match": [{"pattern": "{host}.lab"}], "agent": self.agent}}))
         if autoreg is not None:
@@ -74,8 +77,11 @@ class AgentSettingsTests(unittest.TestCase):
         for name, h in hosts.items():
             hv = {"ansible_python_interpreter": "auto_silent",
                   "out_dir": str(self.d / "out"), "facts": h.get("facts") or facts(),
-                  "zbx_read": read(h.get("files") or {}), "zbx_inc_read": {"results": []},
+                  "zbx_read": read(h.get("files") or {}),
+                  "zbx_inc_read": {"results": [{"item": {"path": p}, "content": base64.b64encode(t.encode()).decode()}
+                                               for p, t in (h.get("inc") or {}).items()]},
                   "zbx_pkg_state": {"stdout": "\n".join(h.get("pkgs", [])), "stdout_lines": h.get("pkgs", [])}}
+            hv.update(host_vars or {})
             inv["all"]["hosts"][name] = hv
             for g in h.get("groups", []):
                 inv["all"]["children"][g]["hosts"][name] = {}
@@ -159,6 +165,65 @@ class AgentSettingsTests(unittest.TestCase):
         _, out = self.run_role({"bare": {}}, autoreg=autoreg)
         self.assertEqual(out["bare"]["metadata"], "")                                   # no pattern: no metadata
         self.assertFalse(out["bare"]["unmatched"])
+
+    def test_carried_userparameters_one_per_line(self):   # GitHub issue #234
+        self.agent["server"] = "z.lab"
+        classic = {CLASSIC: "Server=z.lab\n"}
+        inc = {"/etc/zabbix/zabbix_agentd.d/userparameter_unbound.conf":
+               "UserParameter=unbound.type[*],echo 1\nUserParameter=unbound.mem[*],echo 2\nUserParameter=x.y,echo 3\n",
+               "/etc/zabbix/zabbix_agent2.d/x.conf": "UserParameter=x.y,echo 3\n"}
+        r, out = self.run_role({"h1": {"files": classic, "inc": inc, "pkgs": ["zabbix-agent ii", "zabbix-agent2 ii"],
+                                       "facts": facts(running=["zabbix-agent"])}})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out["h1"]["userparams"], ["UserParameter=unbound.type[*],echo 1",
+                                                   "UserParameter=unbound.mem[*],echo 2"])   # x.y: Agent 2 has it
+        lines = out["h1"]["content"].splitlines()
+        self.assertEqual(lines[1:], out["h1"]["userparams"])
+        self.assertTrue(lines[0].startswith("# Managed by Ansible"))
+        self.assertNotIn("\\n", out["h1"]["content"])
+
+    def test_risky_lines_set_in_extra_are_decided(self):   # GitHub issue #231
+        self.agent["server"] = "z.lab"
+        classic = {CLASSIC: "Server=z.lab\nDenyKey=system.run[*]\nAllowKey=system.run[uptime]\nEnableRemoteCommands=0\n"}
+        host = {"files": classic, "pkgs": ["zabbix-agent ii"], "facts": facts(running=["zabbix-agent"])}
+        _, out = self.run_role({"h1": host})
+        self.assertEqual(len(out["h1"]["not_copied"]), 3)
+        _, out = self.run_role({"h1": host}, host_vars={"zabbix_agent_extra": ["DenyKey = system.run[*]",
+                                                                             "EnableRemoteCommands=1"]})
+        self.assertEqual(out["h1"]["not_copied"], ["AllowKey=system.run[uptime]"])
+
+    def test_plugin_keys_and_long_lines_stop_the_run(self):   # GitHub issue #233
+        self.agent["server"] = "z.lab"
+        long_cmd = "UserParameter=app.big," + "x" * 2100
+        host = {"files": {CLASSIC: "Server=z.lab\n"}, "pkgs": ["zabbix-agent ii", "zabbix-agent2 ii"],
+                "facts": facts(running=["zabbix-agent"]),
+                "inc": {"/etc/zabbix/zabbix_agent2.d/mysql.conf": "UserParameter=mysql.ping[*],mysqladmin ping\n",
+                        "/etc/zabbix/zabbix_agentd.d/app.conf": long_cmd + "\nUserParameter=pgsql.ping,true\n"}}
+        r, _ = self.run_role({"h1": host})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("zabbix_agent2.d/mysql.conf: mysql.ping[*] is a key of an Agent 2 plugin", r.stdout)
+        self.assertIn("classic app.big is 2122 bytes long", r.stdout)
+        self.assertNotIn("pgsql.ping", r.stdout)                         # PostgreSQL plugin not installed
+        host["pkgs"].append("zabbix-agent2-plugin-postgresql ii")
+        r, _ = self.run_role({"h1": host})
+        self.assertIn("classic pgsql.ping is a key of an Agent 2 plugin", r.stdout)
+        del host["inc"]["/etc/zabbix/zabbix_agent2.d/mysql.conf"]
+        host["inc"]["/etc/zabbix/zabbix_agentd.d/app.conf"] = "UserParameter=app.ok,true\n"
+        r, out = self.run_role({"h1": host})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class TemplateEscapesTests(unittest.TestCase):
+    """Ansible protects backslashes only inside {{ }}: in a {% %} statement '\\1' becomes a control character, and
+    join('\\n') in a YAML block scalar writes a literal backslash-n (GitHub issue #234)."""
+    def test_no_unprotected_escapes(self):
+        bad = []
+        for f in sorted((SCRIPTS.parent / "assets/repo-template/ansible").rglob("*.yml")):
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                code = "" if line.lstrip().startswith("#") else line.split("{#", 1)[0]
+                if re.search(r"\{%.*'\\[0-9]'", code) or re.search(r"join\('\\n'\)", code):
+                    bad.append(f"{f.name}:{n}: {line.strip()}")
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

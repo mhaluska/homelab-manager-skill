@@ -187,11 +187,74 @@
       {{ s }}
     # classic UserParameters Agent 2 doesn't have yet (a key defined twice stops the agent); none from a leftover file
     zbx_userparams: >-
-      {%- set have = zbx_lines.agent2 | select('match', '^UserParameter\s*=') | map('regex_replace', '^UserParameter\s*=\s*([^,]+),.*$', '\1')
-                     | map('trim') | list -%}
+      {#- keys by split, not regex_replace(..., '\1'): inside {% %} a backslash escape is not protected, '\1' would
+          become a control character and nothing would match (GitHub issue #234) -#}
+      {%- set have = [] -%}
+      {%- for l in zbx_lines.agent2 | select('match', '^UserParameter\s*=.*,') -%}
+        {%- set _ = have.append(l.split('=', 1)[1].split(',', 1)[0] | trim) -%}
+      {%- endfor -%}
       {{ (zbx_lines.classic if 'classic' in zbx_sources else []) | select('match', '^UserParameter\s*=')
          | reject('search', '^UserParameter\s*=\s*(' ~ (have | map('regex_escape') | join('|') or '(?!)') ~ ')\s*,')
          | unique | list }}
+    # risky classic lines not decided yet: an AllowKey/DenyKey line counts as decided when zabbix_agent_extra has the
+    # same line, a single key (EnableRemoteCommands, LogRemoteCommands) when zabbix_agent_extra sets it at all
+    # (GitHub issue #231)
     zbx_not_copied: >-
-      {{ (zbx_lines.classic if 'classic' in zbx_sources else []) | select('match', '^(' ~ zbx_risky_keys | join('|') ~ ')\s*=')
-         | unique | list }}
+      {%- set extra = [] -%}
+      {%- for l in zabbix_agent_extra | map('string') if '=' in l -%}
+        {%- set _ = extra.append(l.split('=', 1)[0] | trim ~ '=' ~ l.split('=', 1)[1] | trim) -%}
+      {%- endfor -%}
+      {%- set extra_keys = extra | map('split', '=') | map('first') | list -%}
+      {%- set out = [] -%}
+      {%- for l in (zbx_lines.classic if 'classic' in zbx_sources else [])
+            | select('match', '^(' ~ zbx_risky_keys | join('|') ~ ')\s*=') | unique -%}
+        {%- set k = l.split('=', 1)[0] | trim -%}
+        {%- set n = k ~ '=' ~ l.split('=', 1)[1] | trim -%}
+        {%- if n not in extra and (k in ['AllowKey', 'DenyKey'] or k not in extra_keys) -%}
+          {%- set _ = out.append(l) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+# Agent 2 refuses to start on a UserParameter key one of its plugins registers ("key already used", e.g. mysql.ping
+# from a stale zabbix_agent2.d/mysql.conf) and on a line over 2048 bytes. Checked here, before anything changes, so a
+# check run shows what the real run would trip over (GitHub issue #233).
+- name: Agent 2 would start with these UserParameters
+  ansible.builtin.set_fact:
+    # the carried lines as the file's content, one per line (join('\n') in a YAML block scalar writes a literal
+    # backslash-n: GitHub issue #234)
+    zbx_userparams_content: |
+      # Managed by Ansible (homelab-manager zabbix_agent2 role): UserParameters carried over from the classic agent
+      {% for l in zbx_userparams %}
+      {{ l }}
+      {% endfor %}
+    zbx_blockers: >-
+      {%- set plugin_keys = zbx_builtin_key_prefixes + (zbx_loadable_key_prefixes | dict2items
+            | selectattr('key', 'in', zbx_pkgs | dict2items | selectattr('value', 'match', '^.i') | map(attribute='key') | list)
+            | map(attribute='value') | flatten | list) -%}
+      {%- set re = '^UserParameter\s*=\s*(' ~ (plugin_keys | map('regex_escape') | join('|')) ~ ')\.' -%}
+      {%- set out = [] -%}
+      {%- for r in zbx_inc_read.results if not r.item.path.startswith('/etc/zabbix/zabbix_agentd.d/') -%}
+        {%- for l in (r.content | b64decode).splitlines() | map('trim') if l is search(re) -%}
+          {%- set _ = out.append(r.item.path ~ ': ' ~ (l.split('=', 1)[1].split(',', 1)[0] | trim)
+                                 ~ ' is a key of an Agent 2 plugin (remove the line; the plugin has it)') -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- for l in zbx_userparams -%}
+        {%- set key = l.split('=', 1)[1].split(',', 1)[0] | trim -%}
+        {%- if l is search(re) -%}
+          {%- set _ = out.append('classic ' ~ key ~ ' is a key of an Agent 2 plugin (use the plugin and its template, '
+                                 'or rename the key)') -%}
+        {%- elif l | length > 2048 -%}
+          {%- set _ = out.append('classic ' ~ key ~ ' is ' ~ l | length ~ ' bytes long (Agent 2 takes at most 2048: '
+                                 'move the command into a script)') -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Nothing stops Agent 2
+  ansible.builtin.assert:
+    that: zbx_blockers | length == 0
+    quiet: true
+    fail_msg: >-
+      {{ inventory_hostname }}: Agent 2 would not start: {{ zbx_blockers | join('; ') }}. Nothing was changed.
