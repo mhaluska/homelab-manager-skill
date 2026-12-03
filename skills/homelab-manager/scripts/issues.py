@@ -961,9 +961,65 @@ def issue_body(i, cfg) -> str:
             + (f"\n<!-- hm-key: {i['key']} -->" if i.get("key") else ""))
 
 
-def update_note(i, cfg) -> str:
-    return (f"**Seen again {seen_at(i)[:10]}** with homelab-manager {plugin_info().get('version', '?')}\n\n"
-            + sanitize(i["body"] or "_No new details._", cfg))
+def update_note(i, cfg, posted: str | None = None) -> str:
+    """The comment on an issue the entry was reported to. With `posted` (the issue's body and comments as GitHub
+    has them), only what is new: per section, the paragraphs, list items and code blocks not already there; without
+    it (gh couldn't read the issue), the whole body."""
+    head = f"**Seen again {seen_at(i)[:10]}** with homelab-manager {plugin_info().get('version', '?')}\n\n"
+    body = sanitize(i["body"] or "", cfg)
+    if posted is None or not body.strip():
+        return head + (body or "_No new details._")
+    have = squash(posted)
+    parts = []
+    for name, text in sections(body).items():
+        new = [b for b in blocks(text) if squash(b) not in have]
+        if new:
+            parts.append((f"### {name}\n" if name else "") + "\n\n".join(new))
+    return head + ("\n\n".join(parts) if parts else "_No new details since the last report._")
+
+
+def squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def blocks(text: str) -> list[str]:
+    """A section's paragraphs, top-level list items (with their indented lines) and ``` blocks, in order."""
+    out, cur, fence = [], [], False
+
+    def flush():
+        if cur:
+            out.append("\n".join(cur))
+            cur.clear()
+    for line in text.splitlines():
+        if fence:
+            cur.append(line)
+            if line.strip().startswith("```"):
+                fence = False
+                flush()
+        elif line.strip().startswith("```"):
+            flush()
+            cur.append(line)
+            fence = True
+        elif not line.strip():
+            flush()
+        else:
+            if re.match(r"([-*+]|\d+[.)])\s", line):
+                flush()
+            cur.append(line)
+    flush()
+    return out
+
+
+def posted_text(repo: str, number, cfg) -> str | None:
+    """An issue's body and comments, to leave out of an update what is already there; None when gh can't read it."""
+    r = gh(["issue", "view", str(number), "--repo", repo, "--json", "body,comments"], cfg)
+    if r.returncode != 0:
+        return None
+    try:
+        d = json.loads(r.stdout or "{}")
+    except ValueError:
+        return None
+    return "\n\n".join([str(d.get("body") or "")] + [str(c.get("body") or "") for c in d.get("comments") or []])
 
 
 GH_TIMEOUT = 60
@@ -1115,7 +1171,7 @@ def cmd_report(a, cfg):
     for st in plan:  # render (and so redact) every text now, in both modes: the summary below counts what is
         i, g = st["item"], st["target"]  # sent, and the send loop sends exactly this text (GitHub issue #126)
         if st["action"] == "update":
-            st["text"] = update_note(i, cfg)
+            st["text"] = update_note(i, cfg, posted_text(repo, g["number"], cfg))
             print(f"\n{i['id']}  UPDATE #{g['number']} ({g['state']}) \"{g['title']}\"  — {st['why']}"
                   + ("  [closed on GitHub: comment only, not reopened]" if g["state"] == "closed" else ""))
             if a.dry_run:

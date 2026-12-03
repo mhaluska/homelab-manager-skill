@@ -208,6 +208,11 @@ if sys.argv[1:3] == ["issue", "list"]:
          "url": "https://github.com/o/r/issues/7", "body": "old"},
         {"number": 9, "title": "Something else", "state": "CLOSED", "url": "https://github.com/o/r/issues/9",
          "body": "<!-- hm-key: guard:gh-issue-list -->"}]))
+elif sys.argv[1:4] == ["issue", "view", "7"]:
+    print(json.dumps({"body": "### Summary\\nIt crashes when backup_jobs is missing.\\n",
+                      "comments": [{"body": "**Seen again**\\n\\n### Evidence\\n- first hint\\n  with a second line"}]}))
+elif sys.argv[1:3] == ["issue", "view"]:
+    sys.exit(1)
 elif sys.argv[1:3] == ["label", "list"]:
     print(json.dumps([{"name": "skill-report"}, {"name": "kind:template"}, {"name": "enhancement"}]))
 elif sys.argv[1:3] == ["issue", "create"]:
@@ -296,6 +301,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(any(c[:2] == ["issue", "create"] for c in self.calls()))
 
+    def test_update_sends_only_what_the_issue_lacks(self):
+        self.issues("add", "--title", "drift_report.py crashes without backup_jobs", "--kind", "script", "--body",
+                    "### Summary\nIt crashes when backup_jobs is missing.\n\n### Evidence\n- first hint\n"
+                    "  with a second line\n- second hint\n\n```\nTraceback\n```")
+        self.issues("add", "--title", "Guard asks for gh issue list", "--kind", "guard", "--key", "guard:gh-issue-list",
+                    "--body", "### Summary\nThe guard asks.")
+        dry = self.issues("report", "--dry-run").stdout
+        first = dry.split("SKILL-001  UPDATE #7")[1].split("SKILL-002")[0]
+        self.assertIn("### Evidence\n    - second hint\n\n    ```\n    Traceback\n    ```", first)
+        self.assertNotIn("It crashes when", first)                    # in the issue's body
+        self.assertNotIn("first hint", first)                         # in a comment
+        self.assertNotIn("### Summary", first)
+        second = dry.split("SKILL-002  UPDATE #9")[1]
+        self.assertIn("The guard asks.", second)                      # gh can't read #9: the whole body
+
     def test_leftover_patterns(self):
         sys.path.insert(0, str(SCRIPTS))
         import issues
@@ -318,7 +338,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("not reopened", dry.stdout)
         self.assertIn("SKILL-003  CREATE", dry.stdout)
         self.assertIn("### Environment", dry.stdout)                # dry run shows exactly what is sent
-        self.assertEqual([c[:2] for c in self.calls()], [["issue", "list"]])  # dry run only lists
+        self.assertEqual({c[1] for c in self.calls()}, {"list", "view"})  # dry run only reads
         self.assertIn("mhaluska/homelab-manager-skill", self.calls()[0])
         self.assertNotIn("reported-through", Path(self.d, "skill_issues.md").read_text())
 
