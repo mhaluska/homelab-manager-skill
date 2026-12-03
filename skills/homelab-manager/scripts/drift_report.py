@@ -18,6 +18,8 @@ addresses are Proxmox guests (by config/agent IP, MAC, DNS name), and network de
 An inventory host's other addresses (router/switch secondary IPs, multi-homed NAS or firewall) go in the host
 var `hm_extra_ips: [10.0.20.1, …]`: they count as that host's, listed as secondary, not as unmanaged devices.
 Interface addresses of audited RouterOS devices (discovery/routeros.json) count as the router's (GitHub issue #106).
+RouterOS devices whose configuration differs from routeros/<device>.yaml (discovery/routeros-api.json, written by
+`routeros_api.py drift`) are listed with their number of differences (GitHub issue #248).
 Container addresses from discovery/*containers.json (docker-containers.yml, or a NAS recorded by hand) are
 listed as containers, not as unmanaged devices. Attribute drift inside OpenTofu itself is best seen
 with `tofu plan -refresh-only`; this report covers the gaps between the sources.
@@ -210,7 +212,8 @@ def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | 
 
 
 STALE_INPUTS = ["homelab.yaml", "ansible/inventory", "discovery/proxmox.json", "discovery/network.json",
-                "discovery/containers.json", "discovery/zabbix.json", "zabbix/config.yaml"]
+                "discovery/containers.json", "discovery/zabbix.json", "zabbix/config.yaml",
+                "discovery/routeros-api.json"]
 
 
 def container_ips(root: Path) -> dict[str, str]:
@@ -228,6 +231,35 @@ def container_ips(root: Path) -> dict[str, str]:
                     out.setdefault(str(ip), f"`{hmlib.clean(c.get('name'), 80)}` ({c.get('runtime') or 'container'} "
                                             f"on `{hmlib.clean(host, 80)}`)")
     return out
+
+
+def routeros_config_lines(root: Path) -> tuple[list[str], int]:
+    """RouterOS devices whose configuration differs from their routeros/<device>.yaml, as `routeros_api.py drift`
+    last found it (discovery/routeros-api.json; no device call): changes made outside the skill, or data not applied
+    yet (GitHub issue #248). ([report lines], findings)."""
+    f = root / "discovery" / "routeros-api.json"
+    try:
+        doc = json.loads(f.read_text()) if f.is_file() else {}
+    except (OSError, ValueError):
+        return ["## RouterOS configuration", "", "`discovery/routeros-api.json` is unreadable: run "
+                "`routeros_api.py drift` again.", ""], 0
+    devs = {n: d.get("drift") for n, d in ((doc or {}).get("devices") or {}).items()
+            if isinstance(d, dict) and isinstance(d.get("drift"), dict)}
+    if not devs:
+        return [], 0
+    rows = []
+    for name, d in sorted(devs.items()):
+        when = str(d.get("checked_at") or "?")[:16]
+        if d.get("error"):
+            rows.append(f"- `{name}`: not read on {when} ({hmlib.clean(d['error'], 160)})")
+        elif d.get("changes") or d.get("problems"):
+            rows.append(f"- `{name}`: {d.get('changes', 0)} difference(s) ({d.get('destructive', 0)} destructive to "
+                        f"undo) between `{hmlib.clean(d.get('data_file'), 80)}` and the device, {when}: changed outside "
+                        f"the skill, or not applied yet — `routeros_api.py plan {name}` shows them; keep the device's "
+                        f"(`export {name} --paths …`) or apply the data")
+    L = [f"## RouterOS configuration (`routeros_api.py drift`, {len(devs)} device(s) with data)", ""]
+    L += rows or ["Every device matches its `routeros/<device>.yaml`."]
+    return L + [""], len(rows)
 
 
 def newest_inputs(root: Path, than: float) -> list[str]:
@@ -708,6 +740,10 @@ def main():
             L += [f"Container addresses (`discovery/*containers.json`, {len(seen_containers)}):", ""]
             L += [f"- {ip} → {containers[ip]}" + vlan_suffix(cfg, ip) for ip in seen_containers]
             L.append("")
+
+    ros_lines, ros_issues = routeros_config_lines(root)   # GitHub issue #248: from discovery/routeros-api.json
+    L += ros_lines
+    issues += ros_issues
 
     zdoc = zbxlib.load_discovery(root)
     if zdoc and cfg.get("zabbix"):   # GitHub issue #168: from discovery/zabbix.json, no Zabbix call
