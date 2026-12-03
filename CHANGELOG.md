@@ -6,6 +6,14 @@ Encrypted Zabbix agents as code, OPNsense firewalls over their API, a safer move
 forget destroyed guests.
 
 ### New
+- **Manage OPNsense firewalls through their API.** `opnsense_api.py` reads the version, pending updates, plugins,
+  CARP and each box's role, and keeps `config.xml` backups outside Git. With `--apply` and your yes it sets the
+  Zabbix agent, drains or readies a HAProxy server, installs firmware updates and adds plugins. Each firewall gets
+  a read-only and a write API user; TLS is always verified, and firewall rules are never touched. ([#235](https://github.com/mhaluska/homelab-manager-skill/issues/235))
+- **OPNsense findings in the security audit.** `opnsense_api.py audit` flags pending updates, ACME certificates that
+  expired or stopped renewing, HAProxy backends with dead or down servers, an unencrypted Zabbix agent, an API key
+  with more rights than it needs and a missing backup; `security_audit.py` and `OVERVIEW.md` list them, and they
+  can be accepted like other findings. ([#235](https://github.com/mhaluska/homelab-manager-skill/issues/235))
 - **Set agent PSK encryption on the Zabbix server from `zabbix/config.yaml`.** A new `encryption: {connect, accept,
   psk_identity, psk_secret}` key on hosts, profiles or `defaults` sets how Zabbix talks to each agent, and a
   top-level `autoregistration:` does the same for agents that register themselves (`plan --admin`). The PSK comes
@@ -48,6 +56,8 @@ forget destroyed guests.
   `ansible-playbook playbooks/zabbix-agent2.yml -l <hosts> --check --diff`, then without `--check`.
 - OpenTofu repos from before 0.73.0 need the per-VM DNS lines in `tofu/environments/*/main.tf` and
   `variables.tf`; the upgrade notes show them.
+- Repos that already mention OPNsense get an opt-in note: list the firewalls under `appliances.opnsense` in
+  `homelab.yaml` and store their API keys as `opnsense-<name>-ro` / `-rw` with `check_env.py --store`.
 
 ## 0.72.0 — 2026-12-03
 
