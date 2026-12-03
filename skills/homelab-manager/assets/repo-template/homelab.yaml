@@ -146,6 +146,12 @@ clusters: []
 #    reboot: always                   # never | if_required | always
 #    health_check: playbooks/hooks/vrrp-health.yml   # its settings: vip_port, health_services, health_containers
 
+config_management:           # playbooks/config.yml (references/config-management.md); ownership in ansible/ownership.yml
+  backup_max_age_hours: 48   # a host whose backup class has no successful backup this recent is flagged
+  rudder:                    # migration from Rudder (cm_migrate.py rudder): read-only token in secrets rudder-ro
+    url: ""                  # e.g. https://rudder.example.com
+    ca_cert: ""              # optional CA file for its web certificate (TLS is always verified)
+
 zabbix:                      # monitoring component (references/monitoring.md); empty url = not set up
   url: ""                    # API, e.g. https://zabbix.home.arpa/api_jsonrpc.php (zabbix_api.py probe <URL> finds it)
   verify_tls: true
@@ -205,6 +211,7 @@ secrets:
   # unifi:      {service: homelab/unifi,        kind: user_password, env: UNIFI} # UniFi read-only admin (unifi_auth: login)
   # opnsense-fw1-ro: {service: homelab/opnsense-fw1-ro, kind: env, env: OPNSENSE_FW1_RO}  # API KEY:SECRET, read-only user
   # opnsense-fw1-rw: {service: homelab/opnsense-fw1-rw, kind: env, env: OPNSENSE_FW1_RW}  # API KEY:SECRET, write user
+  # rudder-ro:  {service: homelab/rudder-ro,    kind: env, env: RUDDER_RO_TOKEN}  # Rudder API token, read-only account
 
 discovery:
   ignore_unmanaged: []       # IPs you know about and don't want flagged (phones, TVs, …); {ip, name, mac, site}

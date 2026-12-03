@@ -105,7 +105,7 @@ COMPONENTS = {
 # Top-level homelab.yaml sections of a component: --add-components inserts the template's (with its comments) into a
 # repo that lacks them (GitHub issue #176).
 SECTIONS = {"proxmox": ["proxmox", "vmid_ranges", "opentofu"], "templates": ["templates"],
-            "ansible": ["ansible", "clusters"], "discovery": ["discovery"], "monitoring": ["zabbix"]}
+            "ansible": ["ansible", "clusters", "config_management"], "discovery": ["discovery"], "monitoring": ["zabbix"]}
 DEFAULT_ENV = "tofu/environments/homelab/"
 CORE = ["homelab.yaml", "README.md", "CLAUDE.md", "skill_issues.md", ".gitignore", ".claude/", "docs/README.md",
         "docs/decisions.md", "docs/recovery.md", "scripts/", "discovery/"]
