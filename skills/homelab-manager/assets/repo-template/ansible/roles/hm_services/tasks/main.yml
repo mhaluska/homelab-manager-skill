@@ -1,0 +1,51 @@
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_services_vars_files) }}"
+  vars:
+    hm_services_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Units and timers need systemd
+  ansible.builtin.assert:
+    that: ansible_facts.service_mgr == 'systemd'
+    fail_msg: >-
+      {{ inventory_hostname }} runs {{ ansible_facts.service_mgr }}, not systemd: hm_services_units and
+      hm_services_timers can't be applied here (use hm_services_cron for scheduled jobs).
+    quiet: true
+  when: (hm_services_units + hm_services_timers) | length > 0
+
+- name: Units and timers
+  ansible.builtin.include_tasks: systemd.yml
+  when: (hm_services_units + hm_services_timers) | length > 0
+
+- name: Services
+  when: hm_services | length > 0
+  block:
+    - name: Known services (check mode leaves out units this run would create)
+      ansible.builtin.service_facts:
+
+    - name: Services started, stopped, enabled or disabled
+      ansible.builtin.service:
+        name: "{{ item.name }}"
+        state: "{{ item.state | default(omit) }}"
+        enabled: "{{ item.enabled | default(omit) }}"
+      loop: "{{ hm_services }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: >-
+        not ansible_check_mode or item.name in ansible_facts.services
+        or (item.name ~ '.service') in ansible_facts.services
+
+- name: Cron jobs
+  ansible.builtin.include_tasks: cron.yml
+  when: hm_services_cron | length > 0
