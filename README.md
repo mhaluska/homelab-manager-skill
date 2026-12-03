@@ -152,7 +152,9 @@ reads from your network (banners, hostnames, Proxmox notes, Zabbix problems) as 
 > API tokens (read-only for discovery, read-write only for changes) and your review of each plan.
 
 **Secrets** stay in the macOS login keychain. `homelab.yaml` only names keychain items, and tools get the values
-through `with_secrets.py`, which keeps them out of the chat and redacts them from output. OpenTofu state and plans
+through `with_secrets.py`, which keeps them out of the chat and redacts them from output. You store each one in
+your own terminal with `check_env.py --store <name>`: it asks for the value twice without showing it, checks its
+format, and has no length limit (the keychain's own prompt cuts values at 128 characters). OpenTofu state and plans
 are never committed; a pre-commit hook in your repo blocks them.
 
 ## Your homelab repository

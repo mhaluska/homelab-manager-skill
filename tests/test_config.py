@@ -265,5 +265,66 @@ class CheckEnvComponentToolsTests(unittest.TestCase):  # GitHub issue #120
             self.assertTrue(all(x["ok"] is False for x in r.values()), r)
 
 
+class CheckEnvStoreTests(unittest.TestCase):  # GitHub issue #237
+    """check_env.py --store: prompts twice on a terminal, checks the kind's format, writes through `security -i` on
+    stdin (never argv) and reads the value back; values of exactly 128 characters get a hint."""
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import check_env
+        self.ce = check_env
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "homelab.yaml").write_text(json.dumps({"secrets": {
+            "s3-state": {"service": "homelab/s3-state", "kind": "s3_credentials"},
+            "fw-ro": {"service": "homelab/fw-ro", "env": "FW_RO"}}}))
+        self.stored = {}
+
+    def store(self, name, *answers, tty=True):
+        def fake_run(cmd, text):
+            self.cmds.append((cmd, text))
+            m = re.search(r'-s "([^"]+)" -w "((?:[^"\\]|\\.)*)"', text)
+            self.stored[m.group(1)] = re.sub(r"\\(.)", r"\1", m.group(2))
+            return 0
+        self.cmds = []
+        err = io.StringIO()
+        with unittest.mock.patch.object(self.ce.hmlib, "find_repo_root", return_value=self.d), \
+                unittest.mock.patch.object(self.ce.getpass, "getpass", side_effect=list(answers)), \
+                unittest.mock.patch.object(self.ce.sys.stdin, "isatty", return_value=tty), \
+                unittest.mock.patch.object(self.ce, "run_input", side_effect=fake_run), \
+                unittest.mock.patch.object(self.ce.hmlib, "keychain_read",
+                                           side_effect=lambda service, *a, **k: self.stored.get(service, "")), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+            rc = self.ce.main(["--store", name])
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_long_value_stored_through_stdin(self):
+        value = "k" * 80 + ':s"\\' + "x" * 80                     # 164 characters, with a quote and a backslash
+        rc, out = self.store("fw-ro", value, value)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.stored["homelab/fw-ro"], value)
+        self.assertEqual(self.cmds[0][0], ["/usr/bin/security", "-i"])  # the value is in stdin only
+        self.assertNotIn(value, out)
+        self.assertIn("164 characters", out)
+
+    def test_refusals(self):
+        self.assertEqual(self.store("fw-ro", "a", "b")[0], 1)                          # the two differ
+        self.assertEqual(self.store("s3-state", "nocolon", "nocolon")[0], 1)          # not ID:SECRET
+        rc, out = self.store("fw-ro", tty=False)
+        self.assertEqual(rc, 2)
+        self.assertIn("own terminal", out)
+        self.assertEqual(self.store("nope")[0], 2)
+        self.assertEqual(self.stored, {})
+
+    def test_hint_for_a_value_cut_by_the_prompt(self):
+        (self.d / "homelab.yaml").write_text(json.dumps({"secrets": {"fw-ro": {"service": "homelab/fw-ro", "env": "X"}}}))
+        with unittest.mock.patch.object(self.ce.hmlib, "find_repo_root", return_value=self.d), \
+                unittest.mock.patch.object(self.ce, "run", return_value=(0, "", "")), \
+                unittest.mock.patch.object(self.ce.hmlib, "keychain_read", return_value="v" * 128):
+            res, _ = self.ce.check_config_and_secrets()
+        detail = next(r["detail"] for r in res if r["check"] == "secret:fw-ro")
+        self.assertIn("128 chars", detail)
+        self.assertIn("--store fw-ro", detail)
+
+
 if __name__ == "__main__":
     unittest.main()

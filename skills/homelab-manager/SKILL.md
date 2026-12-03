@@ -78,9 +78,9 @@ Node, storage and bridge names are discovered later from the Proxmox API (storag
 `proxmox.nodes`, references/proxmox.md "Storage per node"); don't ask for them.
 
 **Round 3 — credentials, done by the user**: show the token setup from `docs/proxmox-tokens.md` (only if Proxmox
-is selected). The **user** runs those commands on Proxmox and stores each value with
-`security add-generic-password -U -T /usr/bin/security -a "$USER" -s <service> -w` (nothing after `-w` → it
-prompts, so the secret never enters shell history or this chat). For S3 state the value is
+is selected). The **user** runs those commands on Proxmox and stores each value in their own terminal with
+`python3 $HM/scripts/check_env.py --store <name>` (show the full path; it prompts, hidden, so the secret never
+enters shell history, the process list or this chat; the bare `security … -w` prompt cuts values at 128 characters). For S3 state the value is
 `ACCESS_KEY_ID:SECRET_ACCESS_KEY` under `homelab/s3-state`. Never ask the user to paste a token into the
 conversation. Remove `secrets:` entries for parts they don't use. Then `python3 $HM/scripts/tofu_init.py` (S3:
 under `with_secrets.py s3-state --`).

@@ -7,12 +7,17 @@
                               + Ansible targets whose Python the installed ansible-core can't use
     check_env.py --keychain   also run a keychain self-test (write, read, delete a dummy item)
     check_env.py --json       machine-readable output
+    check_env.py --store NAME store the keychain item of secrets.NAME: run by the user in their own terminal; it
+                              asks for the value twice (hidden, no length limit), checks its format and writes it
+                              through `security -i` on stdin, so it never appears in argv, `ps` or shell history.
+                              The `security add-generic-password … -w` prompt cuts values at 128 characters.
 
 Never prints secret values — only whether each item exists and is readable without
 a GUI prompt (which on a headless Mac would hang forever).
 """
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -139,23 +144,85 @@ def check_config_and_secrets():
         rc, _, _ = run(["/usr/bin/security", "find-generic-password", "-a", account, "-s", service], timeout=10)
         if rc != 0:
             out.append({"check": f"secret:{name}", "ok": False,
-                        "detail": f"missing — create with: security add-generic-password -U -T /usr/bin/security -a \"$USER\" -s {service} -w"})
+                        "detail": f"missing — the user creates it in their terminal: python3 {Path(__file__).resolve()} "
+                                  f"--store {name}"})
             continue
         try:
             v = hmlib.keychain_read(service, account, timeout=15)
-            fmt_ok = True
-            want = {"proxmox_token": (r"^[^@\s]+@[^!\s]+![^=\s]+=\S+$", "user@realm!tokenid=secret"),
-                    "pbs_token": (r"^[^@\s]+@[^!\s]+![^:=\s]+[:=]\S+$", "user@realm!tokenid:secret"),
-                    "s3_credentials":(r"^[^:\s]+:\S+$", "ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
-                    "user_password": (r"^[^:\s]+:.+$", "user:password")}.get(entry.get("kind"))
-            if want:
-                fmt_ok = bool(re.match(want[0], v))
+            want = SECRET_FORMATS.get(entry.get("kind"))
+            fmt_ok = not want or bool(re.match(want[0], v))
             out.append({"check": f"secret:{name}", "ok": bool(v) and fmt_ok,
                         "detail": ("readable" if fmt_ok else f"readable but not in {want[1]} format")
-                        + f" ({len(v)} chars)"})
+                        + f" ({len(v)} chars)" + (TRUNCATED_HINT.format(name=name) if len(v) == PROMPT_LIMIT else "")})
         except hmlib.ConfigError as e:
             out.append({"check": f"secret:{name}", "ok": False, "detail": str(e)})
     return out, cfg
+
+
+SECRET_FORMATS = {"proxmox_token": (r"^[^@\s]+@[^!\s]+![^=\s]+=\S+$", "user@realm!tokenid=secret"),
+                  "pbs_token": (r"^[^@\s]+@[^!\s]+![^:=\s]+[:=]\S+$", "user@realm!tokenid:secret"),
+                  "s3_credentials": (r"^[^:\s]+:\S+$", "ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+                  "user_password": (r"^[^:\s]+:.+$", "user:password")}
+PROMPT_LIMIT = 128   # the `security add-generic-password … -w` prompt keeps at most this many characters
+TRUNCATED_HINT = (" — exactly the keychain prompt's limit: a longer value typed or pasted into that prompt was cut; "
+                  "store it again with check_env.py --store {name}")
+
+
+def store_secret(name: str) -> int:
+    """check_env.py --store NAME (GitHub issue #237): the user stores a secret's value. Prompts on the terminal (no
+    echo, no 128-character limit), checks the format of the secret's kind, writes it with `security -i` reading
+    the command from stdin and reads it back. Prints only lengths."""
+    root = hmlib.find_repo_root()
+    if not root:
+        print("check_env.py --store: run it inside the homelab-infrastructure repo (no homelab.yaml here).", file=sys.stderr)
+        return 2
+    try:
+        cfg = hmlib.load_config(root)
+        entry = hmlib.secret_entry(cfg, name)
+    except hmlib.ConfigError as e:
+        print(f"check_env.py --store: {e}", file=sys.stderr)
+        return 2
+    if not entry.get("service"):
+        print(f"check_env.py --store: secrets.{name} has no service (the keychain item's name).", file=sys.stderr)
+        return 2
+    if not sys.stdin.isatty():
+        print("check_env.py --store asks for the value on a terminal: run it in your own terminal, never with the "
+              "value piped in or pasted into a chat.", file=sys.stderr)
+        return 2
+    service, account = entry["service"], entry.get("account") or os.environ.get("USER", "")
+    want = SECRET_FORMATS.get(entry.get("kind"))
+    print(f"Storing secrets.{name} as keychain item {service}" + (f" (format {want[1]})" if want else "") + ".")
+    value = getpass.getpass("Value (hidden): ")
+    if value != getpass.getpass("Again: "):
+        print("The two values differ: nothing stored.", file=sys.stderr)
+        return 1
+    if not value or "\n" in value or "\r" in value:
+        print("Empty, or more than one line: nothing stored.", file=sys.stderr)
+        return 1
+    if want and not re.match(want[0], value):
+        print(f"Not in {want[1]} format: nothing stored.", file=sys.stderr)
+        return 1
+    q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'   # noqa: E731
+    cmd = f"add-generic-password -U -T /usr/bin/security -a {q(account)} -s {q(service)} -w {q(value)}\n"
+    run_input(["/usr/bin/security", "-i"], cmd)
+    try:
+        ok = hmlib.keychain_read(service, account, timeout=15) == value
+    except hmlib.ConfigError:
+        ok = False
+    if not ok:
+        print(f"Keychain item {service} was not stored correctly (security -i failed or the keychain is locked).",
+              file=sys.stderr)
+        return 1
+    print(f"Stored {service} ({len(value)} characters) and read it back: OK.")
+    return 0
+
+
+def run_input(cmd: list[str], text: str) -> int:
+    """Run cmd with text on stdin (nothing in argv), its output discarded: the text may hold a secret."""
+    try:
+        return subprocess.run(cmd, input=text, text=True, capture_output=True, timeout=30).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
 
 
 def check_zabbix(cfg, client=None):
@@ -710,6 +777,12 @@ def check_git_upstream(cfg):
 
 
 def main(argv):
+    if "--store" in argv:
+        i = argv.index("--store")
+        if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+            print("check_env.py --store NAME: NAME is an entry under secrets: in homelab.yaml.", file=sys.stderr)
+            return 2
+        return store_secret(argv[i + 1])
     cfg_results, cfg = check_config_and_secrets()
     results = check_tools(cfg) + check_ssh_agent() + check_gh() + check_keychain_unlocked()
     if "--keychain" in argv:

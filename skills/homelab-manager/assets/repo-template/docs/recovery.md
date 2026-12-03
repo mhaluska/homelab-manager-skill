@@ -48,7 +48,7 @@ The guests still run; OpenTofu just no longer knows it manages them.
 List them: `yq '.secrets' homelab.yaml` (service name and kind of each; the values were never in Git).
 - Proxmox tokens: a token secret is shown only once, so make new tokens on a node (docs/proxmox-tokens.md, same
   roles and ACLs for the token and its user), store each:
-  `security add-generic-password -U -T /usr/bin/security -a "$USER" -s <service> -w`, then remove the old ones.
+  `python3 $HM/scripts/check_env.py --store <name>` (the name under `secrets:`), then remove the old ones.
   Give the new tokens an expiry (`--expire <epoch>`); `check_env.py` warns before it passes.
 - S3 state keys, BMC, UniFi and other passwords: from the password manager, else reset them at the source.
 - Check: `check_env.py --keychain` (every item readable, in the right format, no GUI prompt).

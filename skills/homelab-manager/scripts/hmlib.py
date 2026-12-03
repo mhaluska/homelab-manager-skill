@@ -1196,9 +1196,8 @@ def keychain_read(service: str, account: str | None = None, timeout: int = 15) -
         raise ConfigError(f"Keychain read of {service!r} timed out — the keychain is probably locked or "
                           "showing an access prompt on the Mac's screen. Run check_env.py --keychain.")
     if res.returncode != 0:
-        raise ConfigError(f"Keychain item {service!r} not readable (exit {res.returncode}). "
-                          "Create it with: security add-generic-password -U -T /usr/bin/security "
-                          f"-a \"$USER\" -s {service} -w")
+        raise ConfigError(f"Keychain item {service!r} not readable (exit {res.returncode}). The user stores it in "
+                          "their own terminal: check_env.py --store <its name under secrets:>")
     return res.stdout.rstrip("\n")
 
 

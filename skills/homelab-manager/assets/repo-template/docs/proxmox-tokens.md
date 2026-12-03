@@ -21,8 +21,8 @@ pveum user token add homelab@pve ro --privsep 1 --comment "read-only discovery"
 pveum acl modify / --users homelab@pve --roles PVEAuditor
 pveum acl modify / --tokens 'homelab@pve!ro' --roles PVEAuditor
 ```
-Keychain value: `homelab@pve!ro=<secret>` →
-`security add-generic-password -U -T /usr/bin/security -a "$USER" -s homelab/proxmox-ro -w`
+Keychain value: `homelab@pve!ro=<secret>` → `python3 $HM/scripts/check_env.py --store proxmox-ro` (asks for it
+twice, hidden).
 PVEAuditor also covers the storage health OVERVIEW.md shows (ZFS pools, disk SMART and wear, replication, Ceph:
 `Sys.Audit`); the PBS datastores need a PBS token (last section).
 
@@ -111,9 +111,9 @@ proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id homelab@pb
 proxmox-backup-manager acl update /datastore DatastoreAudit --auth-id 'homelab@pbs!ro'
 ```
 Check with `proxmox-backup-manager user permissions 'homelab@pbs!ro' --path /datastore`.
-Keychain value: `homelab@pbs!ro:<secret>` →
-`security add-generic-password -U -T /usr/bin/security -a "$USER" -s homelab/pbs-ro -w`; then in homelab.yaml
-`secrets.pbs-ro: {service: homelab/pbs-ro, kind: pbs_token}` and `pbs: [{server: <address>, token: pbs-ro}]`, with
+Keychain value: `homelab@pbs!ro:<secret>`: first add
+`secrets.pbs-ro: {service: homelab/pbs-ro, kind: pbs_token}` to homelab.yaml, then store it with
+`python3 $HM/scripts/check_env.py --store pbs-ro`; also add `pbs: [{server: <address>, token: pbs-ro}]`, with
 the server as the Proxmox storage names it. The PBS certificate is checked against the fingerprint that storage
 pins (as Proxmox VE does); a PBS with a certificate from your own CA can set `ca_cert` in its `pbs:` entry instead.
 Several PBS hosts: one token and secret each.

@@ -60,8 +60,9 @@ group links them, and thresholds, macros and tags live in the wrapper (`wrappers
 ## Storing or rotating a token (on this Mac)
 
 ```bash
-security add-generic-password -U -T /usr/bin/security -a "$USER" -s homelab/zabbix-ro -w
+python3 $HM/scripts/check_env.py --store zabbix-ro
 ```
 
-The same for `homelab/zabbix-rw` and `homelab/zabbix-admin`. Nothing comes after `-w`, so it prompts for the
-value and the token stays out of the shell history.
+The same for `zabbix-rw` and `zabbix-admin` (the names under `secrets:` in homelab.yaml). It asks for the token
+twice without showing it and writes it to the keychain item of that entry; the token never appears in the shell
+history or the process list.

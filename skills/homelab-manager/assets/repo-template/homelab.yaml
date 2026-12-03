@@ -177,8 +177,9 @@ zabbix:                      # monitoring component (references/monitoring.md); 
   decommission_days: 30      # a decommissioned host is offered for deletion after this many days
 
 # Keychain items (login keychain, account = $USER). Values are never stored in Git.
-# Create one:  security add-generic-password -U -T /usr/bin/security -a "$USER" -s <service> -w
-# (with nothing after -w, it prompts for the value so it never lands in shell history)
+# Store one:  python3 <plugin>/skills/homelab-manager/scripts/check_env.py --store <name>
+# (asks for the value twice, hidden; it never lands in shell history or the process list. The prompt of
+# `security add-generic-password … -w` cuts values at 128 characters.)
 secrets:
   proxmox-ro:   {service: homelab/proxmox-ro,   kind: proxmox_token}   # user@pve!token=uuid
   proxmox-rw:   {service: homelab/proxmox-rw,   kind: proxmox_token}
