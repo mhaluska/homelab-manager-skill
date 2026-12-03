@@ -9,8 +9,9 @@ Server: _to fill in_ (version, host). API URL: `zabbix.url` in `homelab.yaml` (`
 ## Users and tokens
 
 Three API users, each with its own token. The skill reads with the first one; the second one writes, always after
-you said yes to a shown plan; the third one is optional, for objects only a Super admin may change (global macros,
-actions, media types, network discovery, regular expressions).
+you said yes to a shown plan; the third one is optional, for objects only a Super admin may change (new host and
+template groups and the rights they inherit from their parent group, global macros, actions, media types, network
+discovery, regular expressions).
 
 | User | User type | Role | Permissions | Keychain item → env (`with_secrets.py`) |
 |---|---|---|---|---|

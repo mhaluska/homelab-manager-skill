@@ -216,9 +216,14 @@ def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
         st["users"] = admin.call("user.get", {"output": ["username", "roleid"], "selectRole": ["name", "type"],
                                               "selectUsrgrps": ["name"]}) or []
         # user groups: only the settings objects.usergroup may change (GitHub issue #224)
+        # and the rights new groups inherit (GitHub issue #245)
         st["usergroup"] = {g["name"]: g for g in admin.call("usergroup.get", {
             "output": ["usrgrpid", "name", "gui_access", "users_status"] + (["mfa_status", "mfaid"]
-                                                                         if mfa_api(st["version"]) else [])}) or []}
+                                                                         if mfa_api(st["version"]) else []),
+            "selectHostGroupRights": ["id", "permission"], "selectTemplateGroupRights": ["id", "permission"]}) or []}
+        me = c.call("user.get", {"output": ["userid", "username"], "selectUsrgrps": ["name"],
+                                 "selectRole": ["type"]}) or []
+        st["api_users"] = me if len(me) == 1 else []     # an Admin-type user sees only itself
         st["mfa_methods"] = ({m["name"]: m["mfaid"] for m in admin.call("mfa.get", {"output": ["mfaid", "name"]}) or []}
                              if mfa_api(st["version"]) else None)
         # autoregistration TLS (GitHub issue #230): Super admin only; its PSK identity and PSK are write-only
@@ -247,6 +252,8 @@ class Plan:
         self.errors: list[str] = []
         self.notes: list[str] = []
         self.allowed: dict[str, set] = {}     # id kind → ids apply may write (defence in depth)
+        self.wanted_hg: set[str] = set()      # groups config.yaml wants that this plan couldn't create (an error
+        self.wanted_tg: set[str] = set()      # says why): not reported again as missing for each host
 
     def add(self, kind: str, action: str, target: str, method: str, params, changes: list[str],
             destructive: bool = False, admin: bool = False):
@@ -299,6 +306,127 @@ def macro_ops(plan: Plan, kind: str, target: str, owner_ref: dict, actual: list[
                  [f"macro {macro} -"], destructive=True)
 
 
+# --------------------------------------------------------------------------- groups and their rights (#245)
+
+PERMISSIONS = {"deny": "0", "read": "2", "read-only": "2", "ro": "2", "read-write": "3", "rw": "3"}
+PERMISSION_NAMES = {"0": "deny", "2": "read", "3": "read-write"}
+GROUP_KINDS = {"hostgroup": ("host_groups", "hostgroups", "hostgroup_rights", "host group"),
+               "templategroup": ("template_groups", "templategroups", "templategroup_rights", "template group")}
+
+
+def group_entries(plan: Plan, key: str, entries) -> list[tuple[str, object]]:
+    """`host_groups:` / `template_groups:` entries as (name, rights): a plain name inherits (rights None), a mapping
+    {name, rights} sets them: `rights: none` skips inheritance, `rights: {<user group>: read-write | read | deny}`
+    sets them by hand."""
+    out = []
+    for e in entries or []:
+        if not isinstance(e, dict):
+            out.append((str(e), None))
+            continue
+        name, rights = e.get("name"), e.get("rights")
+        if not name or set(e) - {"name", "rights"}:
+            plan.errors.append(f"{key}: an entry is a group name or {{name, rights}} ({e})")
+            continue
+        if isinstance(rights, dict):
+            bad = [f"{g}: {v}" for g, v in rights.items() if str(v).lower() not in PERMISSIONS]
+            if bad:
+                plan.errors.append(f"{key}.{name}: rights {', '.join(bad)} (read-write, read or deny)")
+                continue
+        elif rights is not None and str(rights).lower() != "none":
+            plan.errors.append(f"{key}.{name}: rights is none or {{<user group>: read-write | read | deny}}")
+            continue
+        out.append((str(name), rights if isinstance(rights, dict) else "none" if rights is not None else None))
+    return out
+
+
+def group_names(entries) -> list[str]:
+    """The names of `host_groups:` / `template_groups:` entries (plain names or {name, rights})."""
+    return [str(e.get("name") if isinstance(e, dict) else e) for e in entries or []]
+
+
+def parents(name: str) -> list[str]:
+    """A/B/C → [A/B, A]: the nearest parent first."""
+    parts = name.split("/")
+    return ["/".join(parts[:i]) for i in range(len(parts) - 1, 0, -1)]
+
+
+def plan_groups(plan: Plan, conf: dict, st: dict, scope: zbxlib.Scope, admin: bool):
+    """Create the host and template groups config.yaml lists (admin token: Super admin only since Zabbix 6.2) and
+    give every new group the rights its user groups need (GitHub issue #245): a new subgroup gets, for each user
+    group, the right that group has on the nearest existing parent (A/B/New from A/B, else A). Siblings are never
+    touched (no hostgroup.propagate). A new top-level group has no parent: the plan warns when the skill's own API
+    users would have no right on it. `rights:` on the entry sets them by hand, `rights: none` skips this."""
+    ugroups = st.get("usergroup") or {}
+    adds: dict[str, dict[str, list]] = {}      # user group → rights key → [(group, permission)]
+    for kind, (key, stkey, rkey, label) in GROUP_KINDS.items():
+        ok = scope.own_group if kind == "hostgroup" else scope.template_group
+        new = []
+        for g, rights in group_entries(plan, key, conf.get(key)):
+            if not ok(g):
+                plan.errors.append(f"{key}: {g!r} is outside managed_scope.{key}")
+            elif g not in st[stkey]:
+                new.append((g, rights))
+        if new and not admin:
+            for g, _ in new:
+                (plan.wanted_hg if kind == "hostgroup" else plan.wanted_tg).add(g)
+                plan.errors.append(f"creating {label} {g} needs the admin token (Super admin only since Zabbix 6.2): "
+                                   f"`plan --admin` under `with_secrets.py {zbxlib.DEFAULT_SECRETS['ro']} "
+                                   f"{zbxlib.DEFAULT_SECRETS['admin']}`")
+            continue
+        planned: dict[str, dict[str, str]] = {}    # new group → {user group: permission}
+        for g, rights in sorted(new, key=lambda x: (x[0].count("/"), x[0])):
+            plan.add(kind, "create", g, f"{kind}.create", {"name": g}, [f"+ {label}"], admin=True)
+            planned[g] = {}
+            if rights == "none":
+                continue
+            if isinstance(rights, dict):
+                unknown = [u for u in rights if u not in ugroups]
+                if unknown:
+                    plan.errors.append(f"{key}.{g}: no user group {', '.join(map(repr, unknown))}")
+                    continue
+                planned[g] = {u: PERMISSIONS[str(p).lower()] for u, p in rights.items()}
+            else:
+                parent = next((p for p in parents(g) if p in st[stkey] or p in planned), None)
+                if parent is None:
+                    own = own_api_groups(st)
+                    plan.notes.append(f"{label} {g}: a new top-level group inherits no rights"
+                                      + (f"; the skill's API user group(s) {', '.join(sorted(own))} get none on it, "
+                                         "so hosts moved there become invisible to them" if own else "")
+                                      + f": set them with `rights:` on its {key} entry")
+                    continue
+                if parent in planned:
+                    planned[g] = dict(planned[parent])
+                else:
+                    pid = str(st[stkey][parent])
+                    planned[g] = {u: str(r.get("permission")) for u, ug in ugroups.items()
+                                  for r in ug.get(rkey) or [] if str(r.get("id")) == pid}
+            for u, perm in sorted(planned[g].items()):
+                adds.setdefault(u, {}).setdefault(rkey, []).append((g, perm))
+    for u, by_key in sorted(adds.items()):
+        ug = ugroups[u]
+        params, changes = {"usrgrpid": ug["usrgrpid"]}, []
+        for rkey, new in sorted(by_key.items()):
+            cur = sorted(({"id": str(r["id"]), "permission": str(r["permission"])} for r in ug.get(rkey) or []),
+                         key=lambda r: (len(r["id"]), r["id"]))
+            kind = "hostgroup" if rkey == "hostgroup_rights" else "templategroup"
+            params[rkey] = cur + [{"id": {"$ref": kind, "name": g}, "permission": p} for g, p in new]
+            changes += [f"+ {PERMISSION_NAMES.get(p, p)} on {g}" for g, p in new]
+        plan.allow("usergroup", ug["usrgrpid"])
+        plan.add("usergroup", "update", u, "usergroup.update", params, [f"~ usergroup {u}: " + "; ".join(changes)],
+                 admin=True)
+
+
+def own_api_groups(st: dict) -> set[str]:
+    """User groups of the skill's own API user (the read token's user, or the write token's at apply) unless it is
+    a Super admin, who sees every group anyway."""
+    out = set()
+    for u in st.get("api_users") or []:
+        if str((u.get("role") or {}).get("type")) == "3":
+            continue
+        out |= {g.get("name") for g in u.get("usrgrps") or [] if g.get("name")}
+    return out
+
+
 # --------------------------------------------------------------------------- the plan
 
 def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: bool = False,
@@ -311,19 +439,12 @@ def build_plan(cfg: dict, conf: dict, st: dict, inv: dict[str, dict], admin: boo
         return plan
     domain = hmlib.get(cfg, "site.domain") or ""
 
-    # host groups and template groups
-    for g in conf.get("host_groups") or []:
-        if not scope.own_group(g):
-            plan.errors.append(f"host_groups: {g!r} is outside managed_scope.host_groups")
-        elif g not in st["hostgroups"]:
-            plan.add("hostgroup", "create", g, "hostgroup.create", {"name": g}, ["+ host group"])
-    for g in conf.get("template_groups") or []:
-        if not scope.template_group(g):
-            plan.errors.append(f"template_groups: {g!r} is outside managed_scope.template_groups")
-        elif g not in st["templategroups"]:
-            plan.add("templategroup", "create", g, "templategroup.create", {"name": g}, ["+ template group"])
-    planned_hg = set(st["hostgroups"]) | {o["target"] for o in plan.ops if o["kind"] == "hostgroup"}
-    planned_tg = set(st["templategroups"]) | {o["target"] for o in plan.ops if o["kind"] == "templategroup"}
+    # host groups and template groups: Super admin only since Zabbix 6.2 (GitHub issue #245), then the rights the
+    # new groups inherit, before the hosts and templates that move into them
+    plan_groups(plan, conf, st, scope, admin)
+    planned_hg = set(st["hostgroups"]) | {o["target"] for o in plan.ops if o["kind"] == "hostgroup"} | plan.wanted_hg
+    planned_tg = set(st["templategroups"]) | {o["target"] for o in plan.ops if o["kind"] == "templategroup"} \
+        | plan.wanted_tg
 
     # wrapper templates
     wrappers = conf.get("wrappers") or {}
@@ -1167,10 +1288,21 @@ class Resolver:
                 return {"serviceid": self.st["services_by_name"][v["$service"]]}
             if "$item" in v:
                 return self.st["items_by_key"][(v["hostid"], v["$item"])]
+            if "$ref" in v:
+                return self.ref(v)
             return {k: self(x, k) for k, x in v.items()}
         if isinstance(v, list):
             return [self(x, key) for x in v]
         return v
+
+    def ref(self, v: dict) -> str:
+        """{"$ref": kind, "name": …} → the object's id (a scalar), also of one this apply created."""
+        kind, name = v["$ref"], v.get("name")
+        if kind == "hostgroup":
+            return self.st["hostgroups"][name]
+        if kind == "templategroup":
+            return self.st["templategroups"][name]
+        raise PlanError(f"unknown reference {kind!r}")
 
     def created(self, op: dict, result):
         """Remember ids of objects this apply created, for later ops that reference them."""

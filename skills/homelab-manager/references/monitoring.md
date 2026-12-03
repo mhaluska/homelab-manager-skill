@@ -52,7 +52,7 @@ the first `plan` shows no changes. A key that is present is managed **exactly** 
 linked templates); a key left out is left alone; objects not listed are never touched.
 
 ```yaml
-host_groups: [Home/KVM]                      # own groups to create
+host_groups: [Home/KVM, {name: Lab, rights: {homelab-rw: read-write}}]   # own groups to create (admin token)
 template_groups: [Templates/Home/OS]
 defaults: {interfaces: …}                    # every listed host
 profiles:                                    # by Ansible group, in this order; lists add up, maps merge
@@ -72,6 +72,13 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
           usergroup: [{name: Admins, params: {mfa_status: true, mfa: TOTP}}, {name: API, params: {gui_access: disabled}}]}
 ```
 
+- New host and template groups (GitHub issue #245) are Super admin only since Zabbix 6.2: a plan without
+  `--admin` reports an error for each, so apply can't fail halfway. A new subgroup (`A/B/New`) gets, for every user
+  group, the right that group has on the nearest existing parent (`A/B`, else `A`): the plan shows each
+  (`~ usergroup <name>: + read-write on A/B/New`, the group's full rights list plus the new entry, admin token),
+  between the group create and the hosts that move in. Siblings are never touched (no `hostgroup.propagate`). A
+  new top-level group has no parent: the plan warns when the skill's API user would see nothing there. An entry
+  `{name, rights: {<user group>: read-write | read | deny}}` sets the rights by hand, `rights: none` skips them.
 - Host keys: name, groups, templates, tags, macros, inventory, interfaces (agent on ansible_host when omitted),
   proxy, status, description, encryption, `unlink: keep` (unlink without clearing the template's items; the
   default clears them and the plan marks it destructive). Groups outside the scope are refused; a managed host's
@@ -153,7 +160,7 @@ hosts due for deletion; stale hosts in own groups. Report findings in chat; fixe
   imports (items the new version dropped are removed, as Zabbix advises; `--keep-missing` keeps them). Templates
   or groups outside `template_groups` are refused. An Admin-type rw token imports into existing template groups;
   a group the server lacks needs a Super admin: add it to `template_groups` in `zabbix/config.yaml` and
-  plan/apply it first, or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
+  plan `--admin`/apply it first (it also gets its parent's rights), or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
   rollback file.
 
 ## Agent 2
