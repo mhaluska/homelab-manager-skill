@@ -16,7 +16,7 @@ Read-only (the firewall's read-only key, secret opnsense-<fw>-ro):
 
 Writes (the read-write key, secret opnsense-<fw>-rw): each only shows what it would do unless --apply is given:
     opnsense_api.py zabbix-agent set FW ... [--server S] [--server-active S] [--hostname H] [--no-psk] [--apply]
-    opnsense_api.py haproxy-state FW --server NAME|ADDRESS [--backend B] --state drain|ready|maint [--apply]
+    opnsense_api.py haproxy-state FW --server NAME|ADDRESS|--match TEXT [--backend B] --state drain|ready|maint [--apply]
     opnsense_api.py firmware check FW ... [--apply]          refresh the update status from the mirror
     opnsense_api.py firmware update FW [--master-ok] [--apply]   config backup, update, wait for the reboot, verify
     opnsense_api.py package install FW PKG [--apply]         a plugin (os-…) on an up-to-date base; never a removal
@@ -399,6 +399,27 @@ def match_servers(servers: list[dict], target: str, backend: str | None = None) 
     """Live servers named target, or whose address is target (exact; never a substring)."""
     return [s for s in servers if (s["server"] == target or addr_host(s["addr"]) == target)
             and (not backend or s["backend"] == backend)]
+
+
+def search_servers(servers: list[dict], text: str, backend: str | None = None) -> list[dict]:
+    """Live servers whose name or address contains text (case-insensitive): `haproxy-state --match` (GitHub #243)."""
+    t = text.strip().lower()
+    return [s for s in servers if t and (t in s["server"].lower() or t in addr_host(s["addr"]).lower())
+            and (not backend or s["backend"] == backend)]
+
+
+def emptied_backends(servers: list[dict], hits: list[dict], state: str) -> list[str]:
+    """Backends whose every server would be in DRAIN or MAINT after setting state on hits (none for ready)."""
+    if state not in ("drain", "maint"):
+        return []
+    hit = {(h["backend"], h["server"]) for h in hits}
+    out = []
+    for b in sorted({h["backend"] for h in hits}):
+        ss = [x for x in servers if x["backend"] == b]
+        if ss and all((x["backend"], x["server"]) in hit or x["status"].upper().startswith(("DRAIN", "MAINT"))
+                      for x in ss):
+            out.append(b)
+    return out
 
 
 STATS_BACKEND = re.compile(r"^(local|remote)?[_-]?stat(istic)?s$", re.I)
@@ -1424,10 +1445,20 @@ def cmd_haproxy_state(cfg, a) -> int:
     except ApiError as e:
         print(f"{fw['name']}: {e}")
         return 1
-    hits = match_servers(servers, a.server, a.backend)
+    hits = match_servers(servers, a.server, a.backend) if a.server else search_servers(servers, a.match, a.backend)
     if not hits:
-        print(f"{fw['name']}: no HAProxy server named or at {a.server!r}" + (f" in {a.backend}" if a.backend else ""))
+        print(f"{fw['name']}: no HAProxy server " + (f"named or at {a.server!r}" if a.server else f"matching {a.match!r}")
+              + (f" in {a.backend}" if a.backend else ""))
         return 1
+    if a.match:
+        print(f"{fw['name']}: {len(hits)} server(s) match {a.match!r}" + ("" if a.apply else "; --apply acts on all of them"))
+        emptied = emptied_backends(servers, hits, a.state)
+        if emptied:
+            for h in hits:
+                print(f"  {h['backend']}/{h['server']} {h['addr']} {h['status']}")
+            print(f"  refused: {a.state} would leave no server in backend(s) {', '.join(emptied)} (the site goes down). "
+                  "Narrow the match, or name one server with --server if that is really wanted")
+            return 1
     rc = 0
     for h in hits:
         print(f"{fw['name']}: {h['backend']}/{h['server']} {h['addr']} {h['status']} -> {a.state}"
@@ -1761,7 +1792,10 @@ def parser() -> argparse.ArgumentParser:
     z.add_argument("--apply", action="store_true")
     p = sp("haproxy-state", help="runtime state of HAProxy servers (drain before patching a host)")
     p.add_argument("firewall")
-    p.add_argument("--server", required=True, help="server name or address (exact)")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--server", help="server name or address (exact)")
+    g.add_argument("--match", help="every server whose name or address contains this text (listed first; refused "
+                   "when it would drain or maint every server of a backend)")
     p.add_argument("--backend")
     p.add_argument("--state", required=True, choices=STATES)
     p.add_argument("--apply", action="store_true")

@@ -468,6 +468,40 @@ class CommandTests(unittest.TestCase):
         rc, out, _ = self.run_cmd(routes, "haproxy-state", "fw1", "--server", "192.0.2.1", "--state", "ready")
         self.assertEqual(rc, 1)
 
+    def test_haproxy_state_match(self):
+        """--match (#243): lists every match, --apply acts on all; never empties a backend."""
+        live = [{"pxname": "bk_web", "svname": "web1", "addr": "192.0.2.11:443", "status": "UP"},
+                {"pxname": "bk_web", "svname": "web2", "addr": "192.0.2.12:443", "status": "UP"},
+                {"pxname": "bk_web", "svname": "web3", "addr": "192.0.2.13:443", "status": "MAINT"},
+                {"pxname": "bk_api", "svname": "api-web1", "addr": "192.0.2.21:8080", "status": "UP"},
+                {"pxname": "bk_api", "svname": "api2", "addr": "192.0.2.22:8080", "status": "UP"}]
+        drained = [dict(r, status="DRAIN") if r["svname"] in ("web1", "api-web1") else r for r in live]
+        routes = lambda: {("GET", "haproxy/statistics/counters"): Seq(live, drained),  # noqa: E731
+                          ("POST", "haproxy/maintenance/server_state"): {"status": "ok"}}
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "WEB1", "--state", "drain")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("2 server(s) match 'WEB1'", out)
+        self.assertIn("bk_web/web1", out)
+        self.assertIn("bk_api/api-web1", out)
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "web1", "--state", "drain", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([b["server"] for m, p, b in fake.calls if p == "haproxy/maintenance/server_state"],
+                         ["web1", "api-web1"])
+        # web1 + web2 with web3 already in MAINT: bk_web would have no server left
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "192.0.2.1", "--state", "maint",
+                                     "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("refused", out)
+        self.assertIn("bk_web", out)
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "192.0.2.1", "--state", "ready",
+                                     "--apply")
+        self.assertNotIn("refused", out)                   # ready never empties a backend
+        self.assertEqual(len(self.writes(fake)), 3)
+        rc, out, _ = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "nothing", "--state", "drain")
+        self.assertEqual(rc, 1)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            o.parser().parse_args(["haproxy-state", "fw1", "--server", "a", "--match", "b", "--state", "drain"])
+
     def test_package_install_needs_an_up_to_date_base(self):
         info = {"plugin": [{"name": "os-zabbix7-agent", "installed": "1"}, {"name": "os-zabbix8-agent", "installed": "0"}]}
         routes = {("GET", "core/firmware/info"): info, ("GET", "core/firmware/status"): fw_status("update", 2)}
