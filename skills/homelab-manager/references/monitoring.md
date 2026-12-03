@@ -39,7 +39,7 @@ reported, never written; fix it with `zabbix_host_name`. Not monitored on purpos
 | `discover` | hosts matched to the inventory, not monitored, in own groups but not in the inventory, ambiguous, open problems, templates, maintenance windows, agent check states, autoregistration metadata conditions → `discovery/zabbix.json` (drift_report.py, overview.py and the Agent 2 role read it) |
 | `problems [--host H] [--min warning]` | open problems of managed hosts |
 | `report` | quality and capacity → `discovery/zabbix-report.md` (below) |
-| `export` | the managed part as Zabbix has it → `zabbix/export/*.yaml`, secret values left out |
+| `export [--objects KINDS \| --all] [--admin]` | the managed part as Zabbix has it → `zabbix/export/*.yaml`, secret values left out; `--objects` (or `--all`, which adds every kind) writes `objects.<kind>` entries as config.yaml takes them → `zabbix/export/objects/<kind>.yaml` |
 | `templates` | templates the managed hosts use, own or vendor version |
 | `propose [--host H…] [--write]` | `zabbix/config.yaml` drafts for inventory hosts not in Zabbix, from the host's own Ansible-group peers (or `{}` when profiles describe it); `--write` adds them, comments kept |
 | `maintenance list` | windows, `*` = opened by the skill |
@@ -67,12 +67,13 @@ Unix timestamp. A host is its technical name, visible name or a unique short nam
 ## Config as data: zabbix/config.yaml
 
 `init-config` writes it from what the server has now (managed, matched hosts; `--with-tags`, `--with-macros`;
-`encryption` connect/accept of hosts that use PSK, never a PSK), so
+`encryption` connect/accept of hosts that use PSK, never a PSK; `--with KINDS|all [--admin]` adds `objects.<kind>`,
+and on an existing config.yaml sets only those sections, comments kept), so
 the first `plan` shows no changes. A key that is present is managed **exactly** (`templates:` is the full list of
 linked templates); a key left out is left alone; objects not listed are never touched.
 
 ```yaml
-host_groups: [Home/KVM]                      # own groups to create
+host_groups: [Home/KVM, {name: Lab, rights: {homelab-rw: read-write}}]   # own groups to create (admin token)
 template_groups: [Templates/Home/OS]
 defaults: {interfaces: …}                    # every listed host
 profiles:                                    # by Ansible group, in this order; lists add up, maps merge
@@ -89,9 +90,17 @@ slas: [{name: Core, slo: 99.9, service_tags: [{tag: service, value: site}]}]
 global_macros: {"{$ALERT.EMAIL}": ops@example.lan}     # admin token (plan --admin)
 autoregistration: {accept: [unencrypted, psk]}         # admin token; PSK identity and secret as for hosts
 objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange: 10.0.0.1-254}}], regexp: […],
-          usergroup: [{name: Admins, params: {mfa_status: true, mfa: TOTP}}, {name: API, params: {gui_access: disabled}}]}
+          usergroup: [{name: Admins, params: {mfa_status: true, mfa: TOTP}}, {name: API, params: {gui_access: disabled}}],
+          dashboard: […], item: […], …}            # every other kind: "Objects" below
 ```
 
+- New host and template groups (GitHub issue #245) are Super admin only since Zabbix 6.2: a plan without
+  `--admin` reports an error for each, so apply can't fail halfway. A new subgroup (`A/B/New`) gets, for every user
+  group, the right that group has on the nearest existing parent (`A/B`, else `A`): the plan shows each
+  (`~ usergroup <name>: + read-write on A/B/New`, the group's full rights list plus the new entry, admin token),
+  between the group create and the hosts that move in. Siblings are never touched (no `hostgroup.propagate`). A
+  new top-level group has no parent: the plan warns when the skill's API user would see nothing there. An entry
+  `{name, rights: {<user group>: read-write | read | deny}}` sets the rights by hand, `rights: none` skips them.
 - Host keys: name, groups, templates, tags, macros, inventory, interfaces (agent on ansible_host when omitted),
   proxy, status, description, encryption, `unlink: keep` (unlink without clearing the template's items; the
   default clears them and the plan marks it destructive). Groups outside the scope are refused; a managed host's
@@ -107,12 +116,73 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
   (Administration → General → Autoregistration; admin token, `plan --admin`). Rollout: "Encrypt agents with PSK".
 - Secret values: `{secret: <name>}` (a kind env secret); compared never, `rotate: true` forces an update. Plans
   hold the name, never the value.
-- Network discovery ranges must lie inside `network.authorized_ranges`. Users are read and reported, not managed.
-- `objects.usergroup` (GitHub issue #224): existing groups by name, only `gui_access` (default | internal | ldap |
+- `objects` params compare key by key (keys left out are left alone); lists compare whole and in order, except
+  those Zabbix returns in its own order (GitHub issue #246): an action's `filter.conditions`, `operations`,
+  `recovery_operations`, `update_operations` and their `opmessage_grp`/`opmessage_usr`/`opcommand_hst`/… lists
+  match in any order. With a custom expression (`evaltype: 3`) a condition's `formulaid` is part of it; with
+  and/or Zabbix assigns it.
+- Network discovery ranges must lie inside `network.authorized_ranges`. Users are read and reported, not managed,
+  unless `zabbix.manage_access: true` ("Objects" below).
+- `objects.usergroup` while `manage_access` is off (GitHub issue #224): existing groups by name, only `gui_access` (default | internal | ldap |
   disabled), `mfa_status` and `mfa` (an MFA method's name, or `default`). Members, rights and `users_status` stay in
   the UI, and so do the MFA methods themselves (Users → Authentication → MFA settings). Turning off the frontend of a
   group with a Super admin needs `confirm: true` on the entry, with the user's yes. MFA needs Zabbix 7.0+; users get
   the enrolment prompt at their next login, and API tokens are not affected.
+
+### Objects: every other Zabbix object (GitHub issue #247)
+
+`objects.<kind>` is a list of entries `{name, params, absent: true, confirm: true}` (items and LLD rules use
+`key:`, users `username:`, modules `id:`), managed exactly like the rest: only listed objects, only the params keys
+given (lists compare whole; the ones Zabbix reorders in any order), `absent: true` deletes (destructive). One
+engine (`zbx_objects.py`, a spec table per kind) reads, compares, plans and applies them all.
+
+| Kinds | Token | Notes |
+|---|---|---|
+| `dashboard`, `map`, `report` | admin | owned by the admin user; `share: {users: {alice: read-write}, groups: {Ops: read}}` |
+| `image`, `iconmap`, `proxy`, `proxygroup`, `connector`, `correlation`, `module`, `action`, `mediatype`, `drule`, `regexp` | admin | Super admin objects |
+| `settings`, `housekeeping` | admin | one object each: `objects.settings: {params: {…}}` |
+| `script` | admin | always **destructive** (runs commands on hosts): explicit approval |
+| `templatedashboard`, `valuemap` | rw | `template:` (in `template_groups`); a value map also on a `host:` |
+| `item`, `trigger`, `graph`, `discoveryrule` | rw | `host:` a managed host; prototypes (`itemprototype`, `triggerprototype`, `graphprototype`, `hostprototype`) also `rule:` the LLD rule's key |
+| `user`, `usergroup`, `role`, `token`, `authentication`, `userdirectory`, `mfa` | admin | only with `zabbix.manage_access: true` (below) |
+
+- **References by name**, resolved at plan time (an unknown one is a plan error; one this plan creates is
+  resolved at apply): a mapping with one kind key: `{hostgroup: Home}`, `{templategroup: …}`, `{host: web1}`
+  (inventory or Zabbix name), `{template: …}`, `{item: <key>, host: web1}`, `{graph: <name>, host: …}`,
+  `{trigger: …, host: …}`, `{lld: <key>, host: …}`, `{valuemap: …, host: …}`, `{map: …}`, `{service: …}`,
+  `{sla: …}`, `{user: …}`, `{usergroup: …}`, `{role: …}`, `{action: …}`, `{mediatype: …}`, `{proxy: …}`,
+  `{proxy_group: …}`, `{image: …}`, `{iconmap: …}`, `{script: …}`, `{dashboard: …}`, `{mfa: …}`,
+  `{userdirectory: …}`, `{drule: …}`. Write them where the API wants the id: `elements: [{hostid: {host: web1}}]`,
+  `opgroup: [{groupid: {hostgroup: Home}}]`. In a template dashboard or on a host, `{item: <key>}` means the
+  entry's own template or host. `{secret: <name>}` and `{file: zabbix/images/x.png}` (base64) work in any param.
+- **Dashboards**: `params: {display_period, auto_start, pages: [{name, widgets: [{type, name, x, y, width, height,
+  fields}]}]}`. `fields` is a mapping, flattened to Zabbix's dotted names: `groupids: [{hostgroup: Home}]` →
+  `groupids.0` (type host group), `columns: [{name: CPU, data: 1, item: CPU utilization}]` → `columns.0.name` …;
+  integers are integer fields, text is string fields, `{type: N, value: V}` forces a type; an API list
+  `[{type, name, value}]` is taken as it is. Widgets and fields match in any order, pages in order. After apply the
+  run re-reads each dashboard and fails (exit 1, `VERIFY:` lines) when Zabbix dropped a referenced field (the
+  object doesn't exist, or the owner can't see it).
+- **Per-site overview**: `{name: Sites, generate: site_overview, share: …}` builds an "All sites" page and one page
+  per `zabbix.site_groups` entry (problems by severity, host availability, open problems warning and above), the
+  site's `label` as the page name; `params` given override.
+- **Maps**: elements in order; `selementid` is any label of yours, links use those labels
+  (`links: [{selementid1: fw, selementid2: sw}]`); the plan maps them to the server's ids.
+- **Host level**: an item, trigger or LLD rule inherited from a template is refused (change the wrapper); the plan
+  notes when a template that `hosts.<name>.templates` links defines the same key. A new agent/SNMP/IPMI/JMX item
+  gets the host's main interface of that kind unless `interfaceid` is set.
+- **Access (`zabbix.manage_access: true`)**: off by default; while off these kinds are a plan error and users are
+  only reported (`access.users`). The guard asks before it is turned on. Guardrails: the user whose token runs
+  apply (the admin token's, from `user.checkAuthentication`) is never changed or deleted, nor its role, its tokens,
+  its membership in a group it is in, or such a group's `users_status`; a plan that would leave no Super admin is
+  refused; `authentication`, `userdirectory` and `mfa` changes are destructive and need `confirm: true`. A
+  `token` entry `{name, user, secret: <secrets: entry>, params: {expires_at, description}}` is created, then
+  generated, and its value goes straight into that keychain item (never printed, never in Git or the plan).
+  Passwords and bind secrets: `{secret: <name>}`.
+- **Bootstrap**: `init-config --with dashboard,map,… --admin` (or `export --objects …` to look first) writes what the
+  server has now, ids back to names and secret fields left out (the run names them), so the first plan shows no
+  change. Then prune what isn't yours: a listed object is managed.
+- The plan names the token for each kind (`note: tokens: zabbix-admin writes …; zabbix-rw writes …`); admin-token
+  kinds without `--admin` are skipped with a note.
 
 **Plan, then apply**: `with_secrets.py zabbix-ro -- … plan [--admin]` prints the changes and saves
 `zabbix/plan.json`; show it to the user (destructive lines are marked). After their yes, run the printed
@@ -173,7 +243,7 @@ hosts due for deletion; stale hosts in own groups. Report findings in chat; fixe
   imports (items the new version dropped are removed, as Zabbix advises; `--keep-missing` keeps them). Templates
   or groups outside `template_groups` are refused. An Admin-type rw token imports into existing template groups;
   a group the server lacks needs a Super admin: add it to `template_groups` in `zabbix/config.yaml` and
-  plan/apply it first, or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
+  plan `--admin`/apply it first (it also gets its parent's rights), or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
   rollback file.
 
 ## Agent 2

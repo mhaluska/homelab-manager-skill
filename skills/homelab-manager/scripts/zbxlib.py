@@ -36,7 +36,7 @@ AVAILABLE = {"0": "unknown", "1": "available", "2": "unavailable"}
 # write-capable role in Zabbix, so it is allowed here only for rw.
 READ_SUFFIXES = (".get",)
 READ_METHODS = {"apiinfo.version", "configuration.export", "user.checkAuthentication"}
-NO_AUTH = {"apiinfo.version"}
+NO_AUTH = {"apiinfo.version", "user.checkAuthentication"}   # called without a Bearer header (the token is a param)
 
 
 class ZabbixError(Exception):

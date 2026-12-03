@@ -578,7 +578,10 @@ class ApplyTests(unittest.TestCase):
                                    "macros": {"{$S}": {"secret": "snmp"}}}}}
         self.write_conf(conf)
         c = FakeZabbix(role="rw")
-        plan, st = zbx_sync.compute(self.cfg, c, None, INV, False)
+        plan, _ = zbx_sync.compute(self.cfg, c, None, INV, False)
+        self.assertTrue(any("needs the admin token" in e for e in plan.errors))   # GitHub issue #245
+        self.assertFalse(any("don't exist" in e for e in plan.errors))            # said once, not per host
+        plan, st = zbx_sync.compute(self.cfg, c, c, INV, True)
         self.assertEqual(plan.errors, [])
         res = zbx_sync.Resolver(c, st, self.cfg, env={"SNMP_COMMUNITY": "s3cret"})
         for o in plan.ops:
