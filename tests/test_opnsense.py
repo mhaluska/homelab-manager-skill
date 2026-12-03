@@ -225,6 +225,11 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(o.ApiError, "never called"):
                     c.get(path)
             self.assertEqual(fake.calls, [])
+            for path in ("haproxy/maintenance/searchServer", "HAProxy/Maintenance/search-server?x=1",
+                         "trust/cert/rawDump/abc"):          # the router camelizes and ignores case
+                with self.assertRaisesRegex(o.ApiError, "never called"):
+                    c.get(path)
+            self.assertEqual(fake.calls, [])
 
     def test_http_errors_name_the_cause(self):
         c, _ = client({("GET", "core/firmware/status"): 403, ("GET", "core/system/status"): 401})
@@ -551,6 +556,37 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(o.wait_job(c, say=lambda *_: None)["status"], "error")
         c, _ = client({("GET", "core/firmware/upgradestatus"): {"status": "running"}}, "rw")
         self.assertEqual(o.wait_job(c, timeout=60, say=lambda *_: None)["status"], "timeout")
+
+    def test_get_reads_one_path_masked_and_capped(self):
+        """`get` (GitHub #244): GET only, with the read-only key, secrets masked, output capped."""
+        routes = {("GET", "zabbixagent/settings/get"): zbx_doc("1", "ab" * 16, "psk-id"),
+                  ("GET", "core/firmware/info"): {"plugin": [{"name": f"os-p{i}", "installed": "1"} for i in range(400)]},
+                  ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?><opnsense/>",
+                  ("GET", "diagnostics/system/raw"): b"not json"}
+        rc, out, fake = self.run_cmd(routes, "get", "fw1", "/api/zabbixagent/settings/get")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ab" * 16, out)
+        self.assertIn('"encryptionpsk": "***"', out)
+        self.assertIn('"encryptionidentity": "psk-id"', out)
+        self.assertEqual(fake.calls, [("GET", "zabbixagent/settings/get", None)])
+        rc, out, _ = self.run_cmd(routes, "get", "fw1", "core/firmware/info", "--max-chars", "1000")
+        self.assertEqual(rc, 0)
+        self.assertIn("truncated", out)
+        self.assertLess(len(out), 1400)
+        for path in ("core/backup/download/this", "haproxy/maintenance/searchServer", "core/service/restart/haproxy",
+                     "zabbixagent/service/reconfigure", "firewall/filter/toggleRule/x", "core/firmware/upgrade"):
+            rc, out, fake = self.run_cmd(routes, "get", "fw1", path)
+            self.assertEqual((rc, fake.calls), (1, []), path)
+            self.assertIn("refused", out)
+        rc, out, _ = self.run_cmd(routes, "get", "fw1", "diagnostics/system/raw")
+        self.assertEqual(rc, 1)
+        self.assertIn("not JSON", out)
+        for bad in ("../etc/passwd", "core//firmware", "https://other.example/api/x", "core"):
+            with self.assertRaises(hmlib.ConfigError):
+                self.run_cmd(routes, "get", "fw1", bad)
+        rc, out, _ = self.run_cmd({("GET", "core/system/status"): 403}, "get", "fw1", "core/system/status")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        self.assertIn("System: Status", out)
 
     def test_read_commands_need_the_ro_secret(self):
         with unittest.mock.patch.dict(os.environ, {"OPN_FW1_RO": ""}):
