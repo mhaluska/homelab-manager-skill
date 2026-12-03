@@ -1,0 +1,21 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Package cache (fresh containers have none)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: A directory to remove
+      ansible.builtin.file:
+        path: /opt/hm-old
+        state: directory
+        mode: "0755"
+
+    - name: A file to remove, and one in the directory
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "old\n"
+        mode: "0644"
+      loop: [/etc/hm-old.conf, /opt/hm-old/data.txt]

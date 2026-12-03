@@ -1,0 +1,27 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_files_directories:
+      - {path: /etc/hm-demo, mode: "0750"}
+      - {path: /opt/hm-old, state: absent}
+    hm_files:
+      - path: /etc/hm-demo/app.ini
+        content: |
+          [main]
+          listen = 192.0.2.10:8080
+        mode: "0640"
+      - path: /etc/hm-demo/motd
+        template: motd.j2
+      - path: /etc/hm-demo/sudoers-check
+        content: "root ALL=(ALL) ALL\n"
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+      - {path: /etc/hm-old.conf, state: absent}
+  pre_tasks:
+    - name: Sudo for the validated file
+      ansible.builtin.package:
+        name: sudo
+        state: present
+  roles:
+    - role: hm_files

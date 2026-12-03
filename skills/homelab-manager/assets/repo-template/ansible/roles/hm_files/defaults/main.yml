@@ -1,0 +1,19 @@
+# hm_files — managed files and directories (setting class `files`): anything no other class owns, e.g. an
+# application's config file. Data in inventory group_vars/host_vars (all → site → OS group → host); empty lists =
+# the role changes nothing. Never put secrets in content: the inventory is committed.
+
+# Directories, created before the files (state: absent removes the directory WITH everything in it):
+#   - {path: /etc/myapp, owner: root, group: root, mode: "0755"}
+hm_files_directories: []
+
+# Files: exactly one of content (inline text), src (a file copied from the controller; relative paths are looked
+# up in ansible/files/ next to the playbooks) or template (a Jinja template, ansible/templates/); owner and group
+# default root, mode "0644"; validate: a command that checks the new file first (%s = its path); backup: true
+# keeps the previous version; state: absent removes the file.
+#   - path: /etc/myapp/config.ini
+#     content: |
+#       [main]
+#       listen = 0.0.0.0:8080
+#     mode: "0640"
+#     validate: /usr/bin/myapp --check-config %s
+hm_files: []  # noqa: var-naming[no-role-prefix] (the contract's name for the class's main list)

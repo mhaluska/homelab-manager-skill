@@ -1,0 +1,99 @@
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_files_vars_files) }}"
+  vars:
+    hm_files_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Every file has one source
+  ansible.builtin.assert:
+    that: >-
+      item.state | default('present') == 'absent'
+      or (['content', 'src', 'template'] | select('in', item) | list | length) == 1
+    fail_msg: "hm_files: {{ item.path }} needs exactly one of content, src or template"
+    quiet: true
+  loop: "{{ hm_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default(hm_files_os_root_group) }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ hm_files_directories }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'present'
+
+- name: Files from inline content
+  ansible.builtin.copy:
+    dest: "{{ item.path }}"
+    content: "{{ item.content }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default(hm_files_os_root_group) }}"
+    mode: "{{ item.mode | default('0644') }}"
+    validate: "{{ item.validate | default(omit) }}"
+    backup: "{{ item.backup | default(false) }}"
+  loop: "{{ hm_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'present' and item.content is defined
+
+- name: Files copied from the controller
+  ansible.builtin.copy:
+    dest: "{{ item.path }}"
+    src: "{{ item.src }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default(hm_files_os_root_group) }}"
+    mode: "{{ item.mode | default('0644') }}"
+    validate: "{{ item.validate | default(omit) }}"
+    backup: "{{ item.backup | default(false) }}"
+  loop: "{{ hm_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'present' and item.src is defined
+
+- name: Files from templates
+  ansible.builtin.template:
+    dest: "{{ item.path }}"
+    src: "{{ item.template }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default(hm_files_os_root_group) }}"
+    mode: "{{ item.mode | default('0644') }}"
+    validate: "{{ item.validate | default(omit) }}"
+    backup: "{{ item.backup | default(false) }}"
+  loop: "{{ hm_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'present' and item.template is defined
+
+- name: Files removed
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ hm_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'absent'
+
+- name: Directories removed (with their contents)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ hm_files_directories }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.state | default('present') == 'absent'
