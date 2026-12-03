@@ -188,6 +188,10 @@ RULES: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"(config_set\.py|\byq\b[^\n;&|]*\s-i\b)[^\n;&|]*permissions\.auto_allow_readonly\s*=(?!=)"), ASK,
      "Lets this plugin's read-only scripts run without a permission prompt (permissions.auto_allow_readonly): "
      "only on the user's own request."),
+    (re.compile(r"(config_set\.py|\byq\b[^\n;&|]*\s-i\b)[^\n;&|]*zabbix\.manage_access\s*=(?!=)"
+                r"(?!\s*['\"]?(false|no|off|0)\b)"), ASK,
+     "Lets the skill manage Zabbix users, roles, API tokens and authentication (zabbix.manage_access): only on the "
+     "user's own request."),
     # --- templates / git / misc -------------------------------------------------------
     (re.compile(r"\bpacker\s+build\b[^\n;&|]*\s-force\b"), ASK, "packer build -force overwrites an existing template."),
     (re.compile(r"\bgit\b[^\n;&|]*\spush\b[^\n;&|]*\s(--force(-with-lease|-if-includes)?|-f|--mirror|--delete|-d|--prune|\+\S+|:\S+)(?=\s|$)"),

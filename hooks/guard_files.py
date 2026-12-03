@@ -3,8 +3,8 @@
 
 guard.py checks Bash commands; this hook asks before Claude changes, with its file tools,
   - homelab.yaml settings that widen what the plugin may do: the scan scope (network.authorized_ranges,
-    network.excluded_hosts), TLS checks (every verify_tls and allow_http), issues.auto_send and
-    permissions.auto_allow_readonly;
+    network.excluded_hosts), TLS checks (every verify_tls and allow_http), issues.auto_send,
+    permissions.auto_allow_readonly and zabbix.manage_access;
   - the installed plugin (its hooks and scripts) or any other Claude Code plugin;
   - Claude Code permission settings (.claude/settings.json, .claude/settings.local.json).
 Other edits get no decision (normal Claude Code permission handling). Fails closed: any error asks.
@@ -25,7 +25,7 @@ FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 PLUGIN_HOMES = [PLUGIN_ROOT] + ([PLUGIN_ROOT.parent] if PLUGIN_ROOT.parent.name == "homelab-manager" else []) \
     + [Path.home() / ".claude" / "plugins"]
 WATCHED = ("network.authorized_ranges", "network.excluded_hosts", "issues.auto_send",
-           "permissions.auto_allow_readonly")
+           "permissions.auto_allow_readonly", "zabbix.manage_access")
 
 
 def resolved(path: str, cwd: str) -> Path:
@@ -126,7 +126,7 @@ def reason_for(tool: str, inp: dict, cwd: str) -> str | None:
         except ValueError as e:
             return f"leaves homelab.yaml unreadable ({e}); review the edit."
         if changed:
-            return (f"changes {', '.join(changed)} in homelab.yaml (scan scope, TLS checks or issue sending): only "
+            return (f"changes {', '.join(changed)} in homelab.yaml (scan scope, TLS checks, issue sending or access the skill gets): only "
                     "with the user's yes; config_set.py is the usual way to change settings.")
     return None
 

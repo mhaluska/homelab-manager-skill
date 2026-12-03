@@ -1530,6 +1530,16 @@ class ReadonlyTests(unittest.TestCase):
                   "/ip address print", "bash -c '/ip address print'"):
             self.assertEqual(decision(c, self.r), "ask", c)
 
+    def test_zabbix_manage_access_asks(self):  # GitHub issue #247: turning it on is the user's decision
+        for c in ("python3 config_set.py zabbix.manage_access=true", "python3 config_set.py 'zabbix.manage_access = yes'",
+                  "yq -i '.zabbix.manage_access = true' homelab.yaml", "python3 config_set.py zabbix.manage_access=1"):
+            self.assertEqual(decision(c, self.r), "ask", c)
+        for c in ("python3 config_set.py zabbix.manage_access=false", "python3 config_set.py zabbix.manage_access=no",
+                  "yq '.zabbix.manage_access' homelab.yaml", "yq -i '.zabbix.manage_access = false' x.yaml",
+                  "yq '.zabbix.manage_access == true' homelab.yaml"):
+            self.assertIsNone(decision(c, self.r), c)
+        self.assertEqual(self.result("python3 config_set.py zabbix.manage_access=true --dry-run"), "ask")
+
     def test_command_line_parser(self):
         line = guard.CommandLine("a 'b c' \"d e\" f\\ g 2>&1 >out.txt | h && i; j || k\nl")
         self.assertTrue(line.ok)
