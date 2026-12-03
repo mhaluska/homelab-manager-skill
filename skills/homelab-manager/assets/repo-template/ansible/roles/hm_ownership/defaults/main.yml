@@ -1,0 +1,4 @@
+---
+# Where the ownership table lives (references/config-management.md "Ownership"): which tool manages which setting
+# class on which host. playbooks/config.yml applies a class only where it says `skill`.
+hm_ownership_file: "{{ playbook_dir }}/../ownership.yml"

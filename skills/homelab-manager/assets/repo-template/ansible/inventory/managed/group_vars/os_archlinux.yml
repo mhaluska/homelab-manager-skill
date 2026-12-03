@@ -1,0 +1,6 @@
+# Configuration data for every Arch Linux host (pacman; references/config-management.md "Data").
+# Merge order: group_vars/all, site_<name>, os_archlinux (this file), host_vars/<host>; later wins.
+# playbooks/config.yml puts each host in its os_<family> group from its facts. Only the classes ansible/ownership.yml
+# gives to the skill are applied. Everything here is commented out: an empty file changes nothing. Examples:
+# hm_packages_present: [pacman-contrib]
+# hm_time_servers: [0.arch.pool.ntp.org, 1.arch.pool.ntp.org]

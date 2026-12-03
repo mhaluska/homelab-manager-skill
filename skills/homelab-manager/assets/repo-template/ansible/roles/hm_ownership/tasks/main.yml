@@ -1,0 +1,39 @@
+---
+# Resolve ansible/ownership.yml for this host into hm_owned_classes (references/config-management.md "Ownership").
+# Runs on the controller only (reads a local file); check-mode safe. playbooks/config.yml imports it with
+# tags: always, so it also runs with --tags <class>.
+- name: Read the ownership table
+  ansible.builtin.set_fact:
+    hm_ownership_table: "{{ lookup('ansible.builtin.file', hm_ownership_file) | from_yaml or {} }}"
+
+- name: Resolve which tool owns each class here
+  ansible.builtin.set_fact:
+    hm_ownership_resolved: "{{ hm_ownership_table | hm_ownership_resolve(inventory_hostname, group_names) }}"
+
+- name: Stop on problems in ownership.yml
+  ansible.builtin.assert:
+    that: hm_ownership_resolved.errors | length == 0
+    fail_msg: "ownership.yml: {{ hm_ownership_resolved.errors | join('; ') }}"
+    quiet: true
+
+- name: Classes this repo applies on the host
+  ansible.builtin.set_fact:
+    hm_owned_classes: "{{ hm_ownership_resolved.owned }}"  # noqa: var-naming[no-role-prefix]
+
+- name: Refuse hm_owned_classes given on the command line
+  ansible.builtin.assert:
+    that: hm_owned_classes == hm_ownership_resolved.owned
+    fail_msg: >-
+      hm_owned_classes comes from ownership.yml only (it is {{ hm_ownership_resolved.owned | join(', ') or 'empty' }} here):
+      don't pass it with -e. To take over a class, change ownership.yml and commit it.
+    quiet: true
+
+- name: Refuse classes asked for by tag that the skill does not own here
+  ansible.builtin.assert:
+    that: hm_ownership_refused | length == 0
+    fail_msg: >-
+      --tags asks for {{ hm_ownership_refused | join(', ') }} on {{ inventory_hostname }}, which ownership.yml gives
+      to another tool or to nobody. Hand the class over first (references/config-management.md "Migration").
+    quiet: true
+  vars:
+    hm_ownership_refused: "{{ hm_ownership_resolved | hm_ownership_forced(ansible_run_tags) }}"

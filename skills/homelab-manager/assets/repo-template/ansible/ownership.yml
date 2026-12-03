@@ -1,0 +1,28 @@
+# Which tool manages which setting class on which host (references/config-management.md "Ownership").
+# playbooks/config.yml applies a class only where it resolves to `skill`; `none` leaves it alone; any other word
+# names the tool that manages it (rudder, puppet, salt, chef, cfengine, ...): left alone too, and a run that asks
+# for it with --tags fails. A class nobody mentions is `none`, so a fresh repo changes nothing.
+#
+# Classes, in apply order: users packages services time resolver kernel locale logging autoupdates files firewall
+#   fail2ban hardening certificates mac storage backup        (`all` = every class of that entry)
+# Resolution, later wins: default -> sites (a host's site_<name> group; hosts in none: `default`) -> groups -> hosts.
+# Two groups of one host that disagree on a class are an error: settle it under hosts.
+version: 1
+default:
+  all: none
+sites: {}
+#  home:              # site_home
+#    all: skill
+groups: {}
+#  linux:
+#    users: skill
+#    packages: skill
+#  rudder_nodes:      # still on Rudder while the migration runs (cm_migrate.py rudder)
+#    hardening: rudder
+#    users: rudder
+hosts: {}
+#  web1:
+#    firewall: none   # the host's firewall is set up by hand for now
+# Classes a scheduled run may apply without asking (scheduled_check.py install --config-check --enforce).
+# Off by default; risky classes (users, packages, firewall, hardening, mac, storage) are never allowed here.
+enforce: []
