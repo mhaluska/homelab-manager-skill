@@ -1,0 +1,15 @@
+# hm_time — time zone and time synchronisation with chrony (setting class `time`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty = the role changes nothing.
+
+# NTP sources: chrony is installed, its configuration file written from this list (DHCP- and drop-in sources are
+# not read, so every host uses exactly these), and it runs; systemd-timesyncd is stopped where it would compete.
+# An entry is a host name or {host, pool: true for a pool name, options: "iburst" by default}:
+#   [ntp1.example.com, {host: pool.ntp.org, pool: true}]
+hm_time_servers: []
+
+# Time zone, e.g. Europe/Prague or UTC; null = not managed.
+hm_time_timezone: null
+
+# chrony settings besides the sources (used only with hm_time_servers).
+hm_time_makestep: "1.0 3"       # step the clock when it is off by more than 1 s, in the first 3 updates
+hm_time_chrony_extra: []        # more chrony.conf lines, e.g. ["allow 192.0.2.0/24"] to serve time
