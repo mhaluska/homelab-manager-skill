@@ -46,7 +46,8 @@ reported, never written; fix it with `zabbix_host_name`. Not monitored on purpos
 
 ## Config as data: zabbix/config.yaml
 
-`init-config` writes it from what the server has now (managed, matched hosts; `--with-tags`, `--with-macros`), so
+`init-config` writes it from what the server has now (managed, matched hosts; `--with-tags`, `--with-macros`;
+`encryption` connect/accept of hosts that use PSK, never a PSK), so
 the first `plan` shows no changes. A key that is present is managed **exactly** (`templates:` is the full list of
 linked templates); a key left out is left alone; objects not listed are never touched.
 
@@ -55,7 +56,7 @@ host_groups: [Home/KVM]                      # own groups to create
 template_groups: [Templates/Home/OS]
 defaults: {interfaces: …}                    # every listed host
 profiles:                                    # by Ansible group, in this order; lists add up, maps merge
-  linux: {templates: [Home Linux], tags: {os: linux}}
+  linux: {templates: [Home Linux], tags: {os: linux}, encryption: {connect: psk, accept: [psk]}}
 wrappers:                                    # own templates that link generic ones; thresholds live here
   Home Linux: {group: Templates/Home/OS, links: [Linux by Zabbix agent], macros: {"{$CPU.UTIL.CRIT}": "95"}}
 hosts:
@@ -66,14 +67,24 @@ web:                                         # web scenario; tls_expiry_days add
 services: [{name: Web, children: [Site]}, {name: Site, problem_tags: [{tag: service, value: site}]}]
 slas: [{name: Core, slo: 99.9, service_tags: [{tag: service, value: site}]}]
 global_macros: {"{$ALERT.EMAIL}": ops@example.lan}     # admin token (plan --admin)
+autoregistration: {accept: [unencrypted, psk]}         # admin token; PSK identity and secret as for hosts
 objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange: 10.0.0.1-254}}], regexp: […],
           usergroup: [{name: Admins, params: {mfa_status: true, mfa: TOTP}}, {name: API, params: {gui_access: disabled}}]}
 ```
 
 - Host keys: name, groups, templates, tags, macros, inventory, interfaces (agent on ansible_host when omitted),
-  proxy, status, description, `unlink: keep` (unlink without clearing the template's items; the default clears
-  them and the plan marks it destructive). Groups outside the scope are refused; a managed host's out-of-scope
-  groups are kept.
+  proxy, status, description, encryption, `unlink: keep` (unlink without clearing the template's items; the
+  default clears them and the plan marks it destructive). Groups outside the scope are refused; a managed host's
+  out-of-scope groups are kept.
+- `encryption: {connect: unencrypted|psk, accept: [unencrypted, psk], psk_identity, psk_secret}` (GitHub issue
+  #230): connect is how the server reaches the agent (passive checks), accept what it takes from it (active
+  checks); one left out is left alone (a new host: unencrypted). Identity and secret default to
+  `zabbix.agent.psk_identity` / `psk_secret`, the pair the Agent 2 role writes. Zabbix never returns a PSK or its
+  identity, so the plan compares connect/accept only and writes "PSK identity … and PSK (from secret …)" with a
+  new host, a connect/accept change, or `plan --rotate-psk`; the value is read at apply and is never in a plan.
+  Certificates stay in the UI.
+  `autoregistration: {accept, psk_identity, psk_secret}` is the same for agents that register themselves
+  (Administration → General → Autoregistration; admin token, `plan --admin`). Rollout: "Encrypt agents with PSK".
 - Secret values: `{secret: <name>}` (a kind env secret); compared never, `rotate: true` forces an update. Plans
   hold the name, never the value.
 - Network discovery ranges must lie inside `network.authorized_ranges`. Users are read and reported, not managed.
@@ -179,6 +190,37 @@ of `ansible.patch_serial`).
 - **Windows** (`-e target=windows`): the official MSI; set `zabbix_agent_windows_version` (x.y.z) and
   `zabbix_agent_windows_sha256` (from zabbix.com/download_agents) in `group_vars/windows.yml`.
 - **Afterwards**: add `zabbix-agent2` to `health_services`; `discover` shows the agents.
+
+## Encrypt agents with PSK
+
+Closes the audit's `zabbix-agent-unencrypted`. The role sets `TLSConnect=psk` and `TLSAccept=psk` on the agent,
+so the Zabbix host must already accept PSK (active checks) and must connect with PSK as soon as the agent is
+switched (passive checks). Each step is its own `plan`/`apply` or playbook run, with the user's yes; the PSK
+secret goes into every `with_secrets.py` call that writes it (`apply` prints the line).
+1. **PSK**: the user stores a random PSK (64 hex digits, e.g. `openssl rand -hex 32`) as a keychain item, never
+   in chat; a `secrets:` entry (kind env), then `zabbix.agent.psk_secret` and `psk_identity`. The identity is
+   sent in clear (no host or site detail in it), and Zabbix pairs each identity with exactly one PSK across hosts,
+   proxies and autoregistration.
+2. **Server accepts both**: `encryption: {accept: [unencrypted, psk]}` in the profile (or `defaults:`) of the
+   hosts → plan/apply. Nothing breaks: connect stays as it is (hosts already on PSK keep it).
+3. **Agents, host by host**: `zabbix-agent2.yml` with the PSK (`--check --diff`, then `-l <host>`), and right after
+   it `connect: psk` for that host (`hosts.<name>.encryption`) → plan/apply. Passive checks of that host fail
+   between the two, so keep them back to back (or a small batch with `-l`). Check: `discover` (the agent is
+   available, `encryption` in `discovery/zabbix.json`), `problems --host <name>`.
+4. **Server connects with PSK**: when every host is done, the profile gets `{connect: psk, accept: [psk]}` and
+   the per-host `encryption` entries go → plan/apply: this also drops the unencrypted accept.
+5. **Autoregistration**: `autoregistration: {accept: [unencrypted, psk]}` (plan `--admin`; the apply line it
+   prints names the admin token and the PSK secret) before new agents come with the PSK; `accept: [psk]` once
+   none registers unencrypted. Check a newly registered host's encryption in `discover`.
+6. **Verify**: `audit`, then `security_audit.py`: the finding is gone for every host done.
+- **Another tool owns the agent**: a config manager (e.g. Rudder, Puppet) that writes the classic agent's
+  `zabbix_agentd.conf` may put its own TLS settings back. Agree first who owns the agent: the role (switch with
+  `-e zabbix_agent_migrate=true`, remove the agent from that tool) or that tool (set the PSK there, then steps 3-4
+  for the Zabbix host only).
+- **OPNsense** firewalls get the PSK with `opnsense_api.py zabbix-agent set` (references/windows-appliances.md).
+- **Rotate**: a new secret and a new `psk_identity` (an identity never takes a second PSK), then the playbook and
+  `plan --rotate-psk` → apply back to back: agents and server disagree in between (a maintenance window keeps
+  that quiet).
 
 ## Audit and upkeep
 

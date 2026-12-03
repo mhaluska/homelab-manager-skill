@@ -136,8 +136,8 @@ default one included: whether `Admin` still has it is the user's check. What the
 "Not checked". `security-audit.yml` adds each host's agent config (`Server`, `ServerActive`, `AllowKey`/`DenyKey`,
 `EnableRemoteCommands`, `AllowRoot`, `TLSConnect`/`TLSAccept`, the number of `UserParameter`s; never a PSK file):
 `system.run` allowed is high when `Server=` admits a whole network, else medium. Accept the server's findings in
-`security_audit.zabbix_accept` (a list), a host's in its `security_audit_accept`. Fixes: PSK via
-`playbooks/zabbix-agent2.yml`; upgrades and patching: references/monitoring.md, "Audit and upkeep".
+`security_audit.zabbix_accept` (a list), a host's in its `security_audit_accept`. Fixes: PSK on agent and Zabbix
+host in references/monitoring.md, "Encrypt agents with PSK"; upgrades and patching: "Audit and upkeep" there.
 
 Summarise the high-severity findings in your reply, offer to fix them, and commit the report. The report is the
 record: findings are not tracked anywhere else, and never sent to GitHub — if the homelab repo is public
