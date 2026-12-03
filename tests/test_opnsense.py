@@ -93,6 +93,16 @@ def base_routes(pf="Disabled for 3 days", plugins=("os-haproxy",)):
     }
 
 
+def pf_info_267(searches):
+    """pf_statistics/info as OPNsense 26.7 answers it: pfctl -vvsinfo sections, no `uptime` (its Status line is read as
+    a heading)."""
+    return {"info": {"state-table": {"current-entries": {"total": 42}, "searches": {"total": searches, "rate": 12.5},
+                                     "inserts": {"total": 900, "rate": 0.1}},
+                     "source-tracking-table": {"current-entries": {"total": 0}},
+                     "counters": {"match": {"total": 950, "rate": 0.1}, "bad-offset": {"total": 0, "rate": 0.0}},
+                     "limit-counters": {"max-states-per-rule": {"total": 0, "rate": 0.0}}}}
+
+
 def audit_routes(plugins=("os-haproxy", "os-acme-client", "os-zabbix7-agent"), **kw):
     r = base_routes(plugins=plugins, **kw)
     r.update({
@@ -215,6 +225,11 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(o.ApiError, "never called"):
                     c.get(path)
             self.assertEqual(fake.calls, [])
+            for path in ("haproxy/maintenance/searchServer", "HAProxy/Maintenance/search-server?x=1",
+                         "trust/cert/rawDump/abc"):          # the router camelizes and ignores case
+                with self.assertRaisesRegex(o.ApiError, "never called"):
+                    c.get(path)
+            self.assertEqual(fake.calls, [])
 
     def test_http_errors_name_the_cause(self):
         c, _ = client({("GET", "core/firmware/status"): 403, ("GET", "core/system/status"): 401})
@@ -254,6 +269,45 @@ class AuditTests(unittest.TestCase):
         routes[("GET", "diagnostics/firewall/pf_statistics/info")] = 403
         rec, _ = self.collect(routes)
         self.assertEqual(rec["role"], "unknown")
+
+    def test_26_7_counters_decide_the_role(self):
+        """26.7 sends no `Status:` line (GitHub #242): the state-table searches between two reads decide."""
+        for plugins, grows, role in ((("os-haproxy",), True, "firewall+haproxy"), (("os-haproxy",), False, "haproxy"),
+                                     ((), True, "firewall"), ((), False, "router")):
+            routes = base_routes(plugins=plugins)
+            routes[("GET", o.PF_INFO)] = Seq(pf_info_267(1000), pf_info_267(1040 if grows else 1000))
+            c, fake = client(routes)
+            rec = o.collect(c, False, NOW)
+            self.assertEqual((rec["role"], rec["pf"]["source"]), (role, "counter"), (plugins, grows))
+            self.assertNotIn("packet filter", rec["unread"])
+            self.assertEqual([p for _, p, _ in fake.calls].count(o.PF_INFO), 2)
+            self.assertNotIn(("GET", o.PF_RULES), [(m, p) for m, p, _ in fake.calls])
+
+    def test_26_7_audit_counts_loaded_rules(self):
+        routes = audit_routes(plugins=("os-acme-client",))
+        routes[("GET", o.PF_INFO)] = Seq(pf_info_267(10), pf_info_267(25))
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {"pass in quick on lo0 all": {}, "block in all": {}},
+                                                 "nat rules": {}}}
+        routes[("POST", "firewall/filter/search_rule")] = {"total": 7, "rows": []}
+        rec, _ = self.collect(routes)
+        self.assertEqual((rec["role"], rec["pf"]["loaded_rules"], rec["pf"]["visible_rules"]), ("firewall", 2, 7))
+
+    def test_26_7_without_counters_falls_back_to_the_loaded_rules(self):
+        routes = base_routes()
+        routes[("GET", o.PF_INFO)] = {"info": {"counters": {"match": {"total": 5, "rate": 0.0}}}}
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {}, "nat rules": {}}}
+        rec = o.collect(client(routes)[0], False, NOW)
+        self.assertEqual((rec["role"], rec["pf"]), ("haproxy", {"enabled": False, "source": "no rules", "loaded_rules": 0}))
+        routes[("GET", o.PF_RULES)] = {"rules": {"filter rules": {"block in all": {}}}}
+        rec = o.collect(client(routes)[0], True, NOW)
+        self.assertEqual((rec["role"], rec["pf"]["enabled"], rec["pf"]["loaded_rules"]), ("unknown", None, 1))
+        self.assertIn("neither the filter status nor the state-table counters", rec["unread"]["packet filter"])
+        self.assertNotIn("opnsense-filter-disabled", keys(o.findings(rec, NOW)))
+        routes[("GET", o.PF_RULES)] = 403
+        rec = o.collect(client(routes)[0], False, NOW)
+        self.assertEqual(rec["role"], "unknown")
+        self.assertIn("could not be read", rec["unread"]["packet filter"])
+        self.assertIn("Diagnostics: Firewall statistics", rec["unread"]["pf rules"])
 
     def test_findings(self):
         rec, _ = self.collect(audit_routes())
@@ -414,6 +468,40 @@ class CommandTests(unittest.TestCase):
         rc, out, _ = self.run_cmd(routes, "haproxy-state", "fw1", "--server", "192.0.2.1", "--state", "ready")
         self.assertEqual(rc, 1)
 
+    def test_haproxy_state_match(self):
+        """--match (#243): lists every match, --apply acts on all; never empties a backend."""
+        live = [{"pxname": "bk_web", "svname": "web1", "addr": "192.0.2.11:443", "status": "UP"},
+                {"pxname": "bk_web", "svname": "web2", "addr": "192.0.2.12:443", "status": "UP"},
+                {"pxname": "bk_web", "svname": "web3", "addr": "192.0.2.13:443", "status": "MAINT"},
+                {"pxname": "bk_api", "svname": "api-web1", "addr": "192.0.2.21:8080", "status": "UP"},
+                {"pxname": "bk_api", "svname": "api2", "addr": "192.0.2.22:8080", "status": "UP"}]
+        drained = [dict(r, status="DRAIN") if r["svname"] in ("web1", "api-web1") else r for r in live]
+        routes = lambda: {("GET", "haproxy/statistics/counters"): Seq(live, drained),  # noqa: E731
+                          ("POST", "haproxy/maintenance/server_state"): {"status": "ok"}}
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "WEB1", "--state", "drain")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("2 server(s) match 'WEB1'", out)
+        self.assertIn("bk_web/web1", out)
+        self.assertIn("bk_api/api-web1", out)
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "web1", "--state", "drain", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([b["server"] for m, p, b in fake.calls if p == "haproxy/maintenance/server_state"],
+                         ["web1", "api-web1"])
+        # web1 + web2 with web3 already in MAINT: bk_web would have no server left
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "192.0.2.1", "--state", "maint",
+                                     "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("refused", out)
+        self.assertIn("bk_web", out)
+        rc, out, fake = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "192.0.2.1", "--state", "ready",
+                                     "--apply")
+        self.assertNotIn("refused", out)                   # ready never empties a backend
+        self.assertEqual(len(self.writes(fake)), 3)
+        rc, out, _ = self.run_cmd(routes, "haproxy-state", "fw1", "--match", "nothing", "--state", "drain")
+        self.assertEqual(rc, 1)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            o.parser().parse_args(["haproxy-state", "fw1", "--server", "a", "--match", "b", "--state", "drain"])
+
     def test_package_install_needs_an_up_to_date_base(self):
         info = {"plugin": [{"name": "os-zabbix7-agent", "installed": "1"}, {"name": "os-zabbix8-agent", "installed": "0"}]}
         routes = {("GET", "core/firmware/info"): info, ("GET", "core/firmware/status"): fw_status("update", 2)}
@@ -445,6 +533,56 @@ class CommandTests(unittest.TestCase):
                                              "zabbixagent/service/reconfigure"])
         self.assertNotIn("remove", " ".join(p for _, p, _ in fake.calls))
         self.assertIn("service zabbixagent: running", out)
+
+    def remove_routes(self, plugins=("os-haproxy", "os-zabbix8-agent", "os-acme-client"), gone=None):
+        before = {"plugin": [{"name": p, "installed": "1"} for p in plugins]}
+        after = {"plugin": [{"name": p, "installed": "0" if p == gone else "1"} for p in plugins]}
+        return lambda: {  # noqa: E731
+            ("GET", "core/firmware/info"): Seq(before, after),
+            ("GET", o.PF_INFO): Seq(pf_info_267(500), pf_info_267(500)),          # filter off: a HAProxy box
+            ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1"
+                                                  b"700000000.5</time></revision></opnsense>\n",
+            (("POST", f"core/firmware/remove/{gone}") if gone else ("POST", "none")): {"status": "ok"},
+            ("GET", "core/firmware/upgradestatus"): {"status": "done", "log": "removed\n***DONE***"},
+            ("GET", "haproxy/service/status"): {"status": "running"},
+            ("GET", "zabbixagent/service/status"): {"status": "running"}}
+
+    def test_package_remove_refuses_role_critical_plugins(self):
+        """#243: os-haproxy on a HAProxy box and the Zabbix agent of a Zabbix host need --critical-ok."""
+        for argv in ([], ["--apply"]):
+            rc, out, fake = self.run_cmd(self.remove_routes(gone="os-haproxy"), "package", "remove", "fw1",
+                                         "os-haproxy", *argv)
+            self.assertEqual((rc, self.writes(fake)), (1, []), out)
+            self.assertIn("role is haproxy", out)
+            self.assertIn("--critical-ok", out)
+        (self.root / "discovery").mkdir()
+        zbx = self.root / "discovery" / "zabbix.json"
+        zbx.write_text(json.dumps({"hosts": {"fw1": {"host": "fw1.example.test", "name": "fw1.example.test"}}}))
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-zabbix8-agent"), "package", "remove", "fw1",
+                                     "os-zabbix8-agent", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("host in Zabbix", out)
+        zbx.write_text(json.dumps({"hosts": {"web1": {"host": "web1.example.test"}}, "unmatched_in_scope": []}))
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-zabbix8-agent"), "package", "remove", "fw1",
+                                     "os-zabbix8-agent")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("plan:", out)
+        self.assertNotIn("critical", out)
+
+    def test_package_remove_apply_backs_up_and_verifies(self):
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-haproxy"), "package", "remove", "fw1", "os-haproxy",
+                                     "--critical-ok", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), ["core/firmware/remove/os-haproxy"])
+        self.assertIn("DESTRUCTIVE".lower(), out.lower())
+        self.assertIn("os-haproxy removed", out)
+        self.assertIn("service zabbixagent: running", out)
+        self.assertEqual(len(list(self.backups.glob("fw1-config-*.xml"))), 1)
+        rc, out, fake = self.run_cmd(self.remove_routes(gone=None), "package", "remove", "fw1", "os-telegraf", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        self.assertIn("not installed", out)
+        rc, out, fake = self.run_cmd({}, "package", "remove", "fw1", "pkg;rm", "--apply")
+        self.assertEqual((rc, fake.calls), (1, []))
 
     def test_package_install_out_of_date_log(self):
         routes = {("GET", "core/firmware/info"): {"plugin": [{"name": "os-haproxy", "installed": "0"}]},
@@ -502,6 +640,100 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(o.wait_job(c, say=lambda *_: None)["status"], "error")
         c, _ = client({("GET", "core/firmware/upgradestatus"): {"status": "running"}}, "rw")
         self.assertEqual(o.wait_job(c, timeout=60, say=lambda *_: None)["status"], "timeout")
+
+    def test_get_reads_one_path_masked_and_capped(self):
+        """`get` (GitHub #244): GET only, with the read-only key, secrets masked, output capped."""
+        routes = {("GET", "zabbixagent/settings/get"): zbx_doc("1", "ab" * 16, "psk-id"),
+                  ("GET", "core/firmware/info"): {"plugin": [{"name": f"os-p{i}", "installed": "1"} for i in range(400)]},
+                  ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?><opnsense/>",
+                  ("GET", "diagnostics/system/raw"): b"not json"}
+        rc, out, fake = self.run_cmd(routes, "get", "fw1", "/api/zabbixagent/settings/get")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ab" * 16, out)
+        self.assertIn('"encryptionpsk": "***"', out)
+        self.assertIn('"encryptionidentity": "psk-id"', out)
+        self.assertEqual(fake.calls, [("GET", "zabbixagent/settings/get", None)])
+        rc, out, _ = self.run_cmd(routes, "get", "fw1", "core/firmware/info", "--max-chars", "1000")
+        self.assertEqual(rc, 0)
+        self.assertIn("truncated", out)
+        self.assertLess(len(out), 1400)
+        for path in ("core/backup/download/this", "haproxy/maintenance/searchServer", "core/service/restart/haproxy",
+                     "zabbixagent/service/reconfigure", "firewall/filter/toggleRule/x", "core/firmware/upgrade"):
+            rc, out, fake = self.run_cmd(routes, "get", "fw1", path)
+            self.assertEqual((rc, fake.calls), (1, []), path)
+            self.assertIn("refused", out)
+        rc, out, _ = self.run_cmd(routes, "get", "fw1", "diagnostics/system/raw")
+        self.assertEqual(rc, 1)
+        self.assertIn("not JSON", out)
+        for bad in ("../etc/passwd", "core//firmware", "https://other.example/api/x", "core"):
+            with self.assertRaises(hmlib.ConfigError):
+                self.run_cmd(routes, "get", "fw1", bad)
+        rc, out, _ = self.run_cmd({("GET", "core/system/status"): 403}, "get", "fw1", "core/system/status")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        self.assertIn("System: Status", out)
+
+    def test_audit_prints_the_missing_privileges_and_where_to_add_them(self):
+        """#243 part 4: print the exact privileges and the UI path; nothing changes the API users."""
+        routes = audit_routes()
+        routes[("GET", "zabbixagent/settings/get")] = 403
+        routes[("GET", "core/backup/backups/this")] = 403
+        rc, out, fake = self.run_cmd(routes, "audit", "fw1", "--no-write")
+        self.assertEqual(self.writes(fake), [])
+        fix = next(x for x in out.splitlines() if x.startswith("- fix:"))
+        for want in ("Status: Interfaces (page-status-interfaces)", "Services: Zabbix Agent (page-services-zabbixagent)",
+                     "Diagnostics: Configuration History (page-diagnostics-configurationhistory)",
+                     "System → Access → Users → (the user of opnsense-fw1-ro) → Effective privileges"):
+            self.assertIn(want, fix)
+        self.assertNotIn("Status: Services", fix)       # the broad-key probes are meant to be denied
+        self.assertNotIn("auth/user", " ".join(p for _, p, _ in fake.calls))
+        rec = o.collect(client(base_routes())[0], False, NOW)
+        self.assertEqual(rec["missing_privileges"], [{"id": "page-status-interfaces", "name": "Status: Interfaces",
+                                                      "sections": ["interfaces"]}])
+        rec = o.collect(client({**base_routes(), ("GET", "interfaces/overview/interfaces_info"): {"rows": []}})[0],
+                        False, NOW)
+        self.assertEqual((rec["missing_privileges"], o.privilege_fix(rec, "x")), ([], ""))
+
+    def test_rules_stores_names_and_counts_only(self):
+        """`rules` (#243): searches only, with the read-only key; no rule contents land in the repo."""
+        routes = {
+            ("POST", "firewall/filter/search_rule"): {"total": 3, "rows": [
+                {"uuid": "u1", "enabled": "1", "action": "pass", "interface": "lan", "description": "LAN out",
+                 "source_net": "198.51.100.0/24"},
+                {"uuid": "u2", "enabled": "0", "action": "block", "interface": "wan", "description": "old"},
+                {"uuid": "automatic_x", "enabled": "1", "action": "pass", "interface": "", "description": "anti-lockout"}]},
+            ("POST", "firewall/alias/search_item"): {"rows": [
+                {"uuid": "a1", "name": "web_hosts", "type": "host", "enabled": "1", "description": "web",
+                 "content": "192.0.2.11\n192.0.2.12"}]},
+            ("POST", "firewall/d_nat/search_rule"): {"rows": [
+                {"uuid": "d1", "disabled": "0", "%interface": "WAN", "descr": "https to haproxy",
+                 "target": "192.0.2.11"}]},
+            ("POST", "firewall/source_nat/search_rule"): 403,
+            ("POST", "firewall/one_to_one/search_rule"): {"rows": []}}
+        rc, out, fake = self.run_cmd(routes, "rules", "fw1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), [])
+        self.assertEqual({p for _, p, _ in fake.calls}, {p for _, p in o.RULE_SOURCES})
+        self.assertIn("filter 3 (2 on)", out)
+        self.assertIn("Firewall: NAT: Source NAT (page-filter-snat-api)", out)
+        self.assertIn("not read: nat npt: HTTP 404", out)
+        doc = json.loads((self.root / "discovery" / "opnsense.json").read_text())
+        r = doc["firewalls"]["fw1"]["rules"]
+        self.assertEqual(r["filter"]["items"][0], {"description": "LAN out", "interface": "lan", "action": "pass",
+                                                   "enabled": True})
+        self.assertTrue(r["filter"]["items"][2]["automatic"])
+        self.assertEqual(r["aliases"]["items"], [{"name": "web_hosts", "type": "host", "description": "web",
+                                                  "enabled": True}])
+        self.assertEqual((r["nat destination"]["total"], r["nat destination"]["items"][0]["enabled"]), (1, True))
+        self.assertEqual(r["nat 1:1"]["total"], 0)
+        text = json.dumps(doc)
+        for secret_ish in ("198.51.100.0/24", "192.0.2.12", "192.0.2.11"):    # no sources, targets or alias contents
+            self.assertNotIn(secret_ish, text)
+        self.assertEqual(r["missing_privileges"][0]["id"], "page-filter-snat-api")
+        self.run_cmd(base_routes(), "info")                  # info keeps the rules section (merged per key)
+        doc = json.loads((self.root / "discovery" / "opnsense.json").read_text())
+        self.assertIn("rules", doc["firewalls"]["fw1"])
+        rc, out, _ = self.run_cmd({}, "rules", "fw1", "--no-write")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
 
     def test_read_commands_need_the_ro_secret(self):
         with unittest.mock.patch.dict(os.environ, {"OPN_FW1_RO": ""}):

@@ -235,11 +235,17 @@ Two API users per firewall (System › Access › Users, each with an API key; i
   | Diagnostics: Configuration History | page-diagnostics-configurationhistory | config.xml backup |
   | System: Trust: Certificates | page-system-certmanager | certificate expiry |
   | Services: HAProxy / ACME Client / Zabbix Agent | page-services-haproxy / -acmeclient / -zabbixagent | the plugins, when installed |
-  | Firewall: Rules (26.x may show "Firewall: Rules [new]") | page-filter-api | optional: rule count |
+  | Firewall: Rules (26.x may show "Firewall: Rules [new]") | page-filter-api | optional: rule count, `rules` |
+  | Firewall: Aliases | page-firewall-aliases | optional, `rules`: alias names (a read-only page) |
+  | Firewall: NAT: Destination NAT / Source NAT / 1:1 / NPTv6 | page-firewall-nat-portforward-edit / page-filter-snat-api / page-firewall-nat-1-1-edit / page-firewall-nat-npt | optional, `rules`: NAT rule names |
 
-  A missing privilege is reported by name (HTTP 403) and that part is listed as unread, never as healthy. The audit
+  A missing privilege is reported by name (HTTP 403) and that part is listed as unread, never as healthy; `info`,
+  `audit` and `rules` then print one `fix:` line with the exact names and ids and where to add them (System › Access
+  › Users › the key's user › Effective privileges). The skill never edits API users: that needs the user manager
+  privilege, which lets a key grant itself anything. The audit
   probes two harmless pages outside the list (Status: Services, Diagnostics: ARP Table): when they answer, the key
-  can do more than documented (`opnsense-api-key-broad`, medium): remove the extra privileges.
+  can do more than documented (`opnsense-api-key-broad`, medium): remove the extra privileges. The NAT pages, like
+  most, carry their writes too: the key stays read-only because the script only searches with it.
 - **write** (`opnsense-<fw>-rw`): the read privileges above plus the pages of the writes the user wants (Services:
   Zabbix Agent, Services: HAProxy, System: Firmware). Never an admin.
 
@@ -255,6 +261,10 @@ with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw
 - `info`: version, update status as last checked, plugins, interfaces, gateways, CARP, whether the packet filter is
   on, and the role: `firewall`, `firewall+haproxy`, `haproxy` (filter off with the HAProxy plugin: a reverse-proxy
   box, so no rule findings) or `router` (filter off without HAProxy: `opnsense-filter-disabled`, low).
+  The filter state (`pf.source` in the record): the `Status:` line where an older release sends it; on 26.x, which
+  doesn't, Firewall statistics is read twice and the state-table `searches` counter decides (pf counts every packet,
+  so it grows while filtering runs and stands still while it is disabled); else no loaded filter rule means
+  disabled. When nothing decides, the role is `unknown` and "not read: packet filter" says why.
 - `audit`: the same plus findings; `security_audit.py` lists them in the site's report and OVERVIEW.md counts them
   on the firewall's row. Firmware: `opnsense-firmware-update` (medium), `-major-<v>` (low), `-check-failed`,
   `-check-stale` (info; the audit never triggers an update check itself). ACME: `opnsense-acme-expired-<cert>`,
@@ -270,6 +280,13 @@ with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw
   OPNsense 26.x has no rollback for rule changes, so the skill never writes rules.
 - `backup`: config.xml (it holds password hashes and keys) into `backup_dir`, never inside the Git repo, mode 0600,
   the newest `backup_keep` per firewall; an unchanged config is not saved twice. Offer it before any change.
+- `rules [<fw> …]`: names and counts of filter rules, aliases and NAT rules (destination, source, 1:1, NPTv6) into
+  `rules` of discovery/opnsense.json: description, interface, action and on/off, alias name, type and description,
+  never sources, targets or alias contents. Sections without their optional privilege are listed as not read.
+- `get <fw> <api-path>`: one GET with the read-only key for a read no command covers (e.g.
+  `get fw1 core/firmware/info`), instead of a scratch script with the secret. JSON only, values of secret-like keys
+  (password, PSK, token, private key …) masked, capped at `--max-chars` (default 20000). It refuses write-like actions
+  (`set`, `reconfigure`, `restart` …), the config.xml download and the never-called endpoints, in any spelling.
 
 Writes use the write key and only show what they would do; `--apply` does it (the guard asks; the user's yes first):
 - `zabbix-agent set <fw>`: the os-zabbix*-agent plugin's Server, ServerActive, Hostname (`zabbix_host`, else the
@@ -279,7 +296,9 @@ Writes use the write key and only show what they would do; `--apply` does it (th
   autoregistration by metadata doesn't match it: create the host in Zabbix instead.
 - `haproxy-state <fw> --server <name|address> [--backend B] --state drain|ready|maint`: one server's runtime state,
   e.g. while the host behind it is patched; matched exactly, and the new state is read back. It is not saved: a
-  HAProxy reload sets every server back to its configured state.
+  HAProxy reload sets every server back to its configured state. `--match TEXT` instead takes every server whose
+  name or address contains the text: it lists them all first and `--apply` sets all of them; it refuses a drain or
+  maint that would leave a backend with no server outside DRAIN/MAINT (use `--server` for a deliberate one).
 - `firmware check <fw>`: asks the mirror for updates (a POST, so the write key) and shows the fresh status.
 - `firmware update <fw>`: minor updates only (a major release is done in the web UI). First a Proxmox snapshot when
   `pve_vm` is set (`pve_snapshot.py`, references/proxmox.md) and, in a CARP pair, the backup node; it refuses the
@@ -291,6 +310,12 @@ Writes use the write key and only show what they would do; `--apply` does it (th
   first), installed in place and never removed first; one that replaces another (os-zabbix7-agent →
   os-zabbix8-agent) installs over it. It waits for the job, starts the plugin's service and verifies; check the
   plugin's settings afterwards.
+- `package remove <fw> <os-plugin>`: destructive, so say so in the plan. A Proxmox snapshot first when `pve_vm` is
+  set, then config.xml is saved, the plugin removed, the job awaited, and it checks the plugin is gone and the other
+  plugins' services run (its settings normally stay in config.xml). It refuses, unless `--critical-ok` after the
+  user's explicit yes, `os-haproxy` on a firewall whose role is `haproxy`, `firewall+haproxy` or `unknown`, and the
+  Zabbix agent plugin of a firewall that is a Zabbix host (discovery/zabbix.json, else `zabbix_host` set): remove
+  the host from Zabbix first.
 
 SSH fallback, read-only: when the API can't be used, SSH as an admin user can read (`opnsense-version`, `pkg info`,
 `pfctl -s info`, `uname -r`). Root's shell is csh (`2>&1` and `$(…)` don't work): wrap commands in `sh -c '…'`;
