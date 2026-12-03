@@ -82,6 +82,8 @@ references/monitoring.md "Agent 2" (settings in `homelab.yaml` `zabbix.agent`, s
 ## Users, SSH keys, packages, services
 
 Same pattern: role or task file, check mode, one host, all hosts, verify, commit.
+The desired state of Linux hosts (users, packages, services, firewall, hardening, backup, …) as data with the
+`hm_*` roles, `ansible/ownership.yml`, `config_plan.py` and compliance: references/config-management.md.
 Changing `sshd_config`: validate with `validate: /usr/sbin/sshd -t -f %s` and keep the
 current session open until a new connection succeeds — locking yourself out of a headless
 homelab is a bad day.
