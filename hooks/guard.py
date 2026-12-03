@@ -19,6 +19,7 @@ import ast
 import glob
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -1424,7 +1425,9 @@ def same_file(a: str, b: Path, cwd: str) -> bool:
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(a))) == os.path.normpath(str(b))
 
 
-def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
+def evaluate(command: str, cwd: str, depth: int = 0, remote: bool = False) -> list[tuple[str, str]]:
+    """Findings for a command. remote: it runs on another system (the command ssh starts), where a path is no
+    file of this Mac: a RouterOS read (`/ip address print`) is no missing script then."""
     if depth == 0:
         _configs.clear()   # a new command: homelab.yaml may have changed since the last one
     sh = Shell(command)
@@ -1464,7 +1467,7 @@ def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
         findings += check_ssh_keys(in_ssh_dir(tok, cur)) + check_state_read(tok) + check_protected_writes(tok, here)
         inner = inner_command(tok)
         if inner and depth < 3:
-            findings += evaluate(inner, here, depth + 1)
+            findings += evaluate(inner, here, depth + 1, remote=name == "ssh")
         code = interpreter_code(tok)
         if code and code[0] == "python" and depth < 3:
             findings += [(d, f"python3 -c: {r}") for d, r in evaluate_python(code[1], here, depth + 1)]
@@ -1522,8 +1525,8 @@ def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
             if written and depth < 2:
                 for body in written:
                     findings += check_script_content(script, body, tok, depth)
-            elif not written and script_name not in SCAN_SCRIPTS and (script_name not in PLUGIN_SCRIPT_NAMES
-                                                                      or script_name in produced):
+            elif not written and script_name not in SCAN_SCRIPTS and not (remote and routeros_read(tok)) \
+                    and (script_name not in PLUGIN_SCRIPT_NAMES or script_name in produced):
                 findings.append((ASK, f"runs {script_name}, which does not exist yet (written by this same command?) "
                                       f"or not at {script}; this hook cannot check it."))
         elif state == "file" and script_name not in SCAN_SCRIPTS and depth < 2:
@@ -1827,6 +1830,12 @@ class ReadContext:
             return self.path(word).resolve()
         except (OSError, RuntimeError):
             return Path(os.path.abspath(self.path(word)))
+
+    def inventory_host(self, host: str) -> bool:
+        """A host of the managed Ansible inventory, by name or ansible_host (read once per command)."""
+        if self._managed is None:
+            self._managed, _ = hmlib.load_ansible(self.repo, timeout=time_left(INVENTORY_TIMEOUT))
+        return bool(host) and hmlib.inventory_host(self._managed, host) is not None
 
     def cd(self, args: list[str]) -> bool:
         """`cd DIR` to a directory that exists: later commands run there."""
@@ -2353,6 +2362,264 @@ def check_safe_playbook(playbook: Path, repo: Path) -> bool:
     return True
 
 
+# --- remote reads (phase 4): ssh <inventory host> CMD, ansible -m command|shell|ping|setup, kubectl ----------------
+SSH_FLAG_LETTERS = set("qTn46xCv")
+SSH_VALUE_FLAGS = {"-p", "-l", "-i", "-o"}
+SSH_OPTIONS_OK = {"batchmode", "connecttimeout", "stricthostkeychecking", "loglevel", "serveraliveinterval",
+                  "serveralivecountmax", "connectionattempts", "identitiesonly", "identityfile", "port", "user"}
+
+
+def _ssh_option(value: str) -> bool:
+    """`-o Key=value` that only tunes the connection (no ProxyCommand, LocalCommand, forwarding)."""
+    key = re.split(r"[=\s]", value.strip(), maxsplit=1)[0].lower()
+    return key in SSH_OPTIONS_OK
+
+
+def _ssh(args: list[str], ctx: ReadContext) -> bool:
+    """ssh [connection options] <managed-inventory host> <command>, where the command only reads (remote_readonly)."""
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        a = args[k]
+        if a in SSH_VALUE_FLAGS:
+            if k + 1 >= len(args) or (a == "-o" and not _ssh_option(args[k + 1])):
+                return False
+            k += 2
+            continue
+        if a.startswith("-o") and len(a) > 2:
+            if not _ssh_option(a[2:]):
+                return False
+        elif len(a) < 2 or not set(a[1:]) <= SSH_FLAG_LETTERS:
+            return False
+        k += 1
+    if k + 1 >= len(args) or not ctx.inventory_host(args[k].rsplit("@", 1)[-1]):
+        return False
+    return remote_readonly(" ".join(args[k + 1:]), ctx)
+
+
+ANSIBLE_VALUES = {"-m", "--module-name", "-a", "--args", "-i", "--inventory", "-l", "--limit", "-f", "--forks",
+                  "-u", "--user", "-T", "--timeout"}
+
+
+def _ansible(args: list[str], ctx: ReadContext) -> bool:
+    """ansible <pattern> -m ping|setup, or -m command|shell (the default: command) -a <command that only reads>."""
+    module, margs, pattern, k = "command", None, None, 0
+    while k < len(args):
+        a = args[k]
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        if name in ANSIBLE_VALUES:
+            if not eq:
+                if k + 1 >= len(args):
+                    return False
+                value, k = args[k + 1], k + 1
+            if name in ("-m", "--module-name"):
+                module = value
+            elif name in ("-a", "--args"):
+                margs = value
+            elif name in ("-i", "--inventory") and not ctx.readable(value):
+                return False
+        elif a in ("-b", "--become", "-o", "--one-line") or re.fullmatch(r"-v+", a):
+            pass
+        elif a.startswith("-") or pattern is not None:
+            return False
+        else:
+            pattern = a
+        k += 1
+    module = module.removeprefix("ansible.builtin.")
+    if pattern is None:
+        return False
+    if module in ("ping", "setup"):
+        return True
+    return module in ("command", "shell") and bool(margs) and remote_readonly(margs, ctx)
+
+
+KUBECTL_READS = {"get", "describe", "logs", "top", "version", "api-resources", "api-versions"}
+KUBECTL_GLOBAL_VALUES = {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server",
+                         "--request-timeout"}
+
+
+def _kubectl(args: list[str], ctx: ReadContext) -> bool:
+    """kubectl get|describe|logs|top|version|api-resources: never secrets, no --raw API path, no credentials on the
+    command line."""
+    if any(re.search(r"(?i)secret", a) for a in args) or not _options_ok(
+            args, ("--raw", "--token", "--password", "--username", "--as", "--client-key", "--output-directory")):
+        return False
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in KUBECTL_GLOBAL_VALUES else 1
+    return k < len(args) and args[k] in KUBECTL_READS
+
+
+# files a remote read may print: logs, kernel state and a few system files; never keys, passwords or the environment
+REMOTE_FILES_OK = ("/var/log/", "/proc/", "/sys/", "/etc/pve/", "/etc/apt/sources.list", "/etc/os-release",
+                   "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/fstab", "/etc/network/interfaces",
+                   "/etc/debian_version", "/etc/redhat-release", "/etc/timezone")
+REMOTE_FILES_DENY_RE = re.compile(r"(?i)priv|secret|passw|token|credential|key|\.pem|\.psk|shadow|environ|auth|"
+                                  r"/proc/(kcore|kmem|mem)\b|\.ssh")
+
+
+def remote_file_ok(path: str, glob_: bool) -> bool:
+    p = posixpath.normpath(path)
+    return path.startswith("/") and p.startswith(REMOTE_FILES_OK) and not REMOTE_FILES_DENY_RE.search(p) \
+        and (not glob_ or p.startswith("/var/log/"))
+
+
+REMOTE_READ_VALUE_OPTS = {"-n", "-c", "-A", "-B", "-C", "-m", "--max-count", "-e", "--regexp", "--lines", "--bytes"}
+
+
+def _remote_reads(pattern_first: bool):
+    """cat/head/tail/grep on a remote system: only the files REMOTE_FILES_OK allows (grep's pattern excepted)."""
+    def test(words: list[str], globs: list[bool]) -> bool:
+        if not _options_ok(words, ("-f", "--file", "-r", "-R", "--recursive", "--include", "--exclude-from")):
+            return False
+        files, k, need_pattern = [], 0, pattern_first
+        while k < len(words):
+            a = words[k]
+            if a in REMOTE_READ_VALUE_OPTS:
+                need_pattern = need_pattern and a not in ("-e", "--regexp")
+                k += 2
+                continue
+            if not a.startswith("-"):
+                if need_pattern:
+                    need_pattern = False
+                else:
+                    files.append((a, globs[k]))
+            k += 1
+        return all(remote_file_ok(f, g) for f, g in files)
+    return test
+
+
+def _verbs(*allowed: str, first: int = 0):
+    """A program whose word after `first` options/words is one of these read verbs (`qm list`, `zpool status`)."""
+    def test(words: list[str], globs: list[bool]) -> bool:
+        pos = [w for w in words if not w.startswith("-")]
+        return len(pos) > first and pos[first] in allowed
+    return test
+
+
+def _ip(words: list[str], globs: list[bool]) -> bool:
+    """ip [options] address|route|link|neigh|rule [show|list|get …]: nothing that adds, deletes or flushes."""
+    pos = [w for w in words if not w.startswith("-")]
+    objects = {"a", "addr", "address", "r", "ro", "route", "l", "link", "n", "neigh", "neighbor", "rule", "ru"}
+    changes = {"add", "del", "delete", "change", "replace", "set", "flush", "append", "prepend", "save", "restore",
+               "exec", "netns"}
+    return bool(pos) and pos[0] in objects and not set(pos) & changes
+
+
+def _systemctl(words: list[str], globs: list[bool]) -> bool:
+    return _verbs("status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-unit-files",
+                  "list-sockets", "list-dependencies")(words, globs)
+
+
+def _journalctl(words: list[str], globs: list[bool]) -> bool:
+    return _options_ok(words, ("--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush", "--sync",
+                               "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"))
+
+
+def _pvesh(words: list[str], globs: list[bool]) -> bool:
+    """pvesh get <api-path> [--output-format F] [--noborder] [--noheader] [--human-readable] [--KEY VALUE]: the
+    parameters of a GET only filter it."""
+    if len(words) < 2 or words[0] != "get" or not _pve_api_path(words[1:2]):
+        return False
+    rest = words[2:]
+    k = 0
+    while k < len(rest):
+        if rest[k] in ("--noborder", "--noheader", "--human-readable"):
+            k += 1
+        elif re.fullmatch(r"--[a-z][a-z0-9-]*", rest[k]) and k + 1 < len(rest) and not rest[k + 1].startswith("-"):
+            k += 2
+        else:
+            return False
+    return True
+
+
+def _smartctl(words: list[str], globs: list[bool]) -> bool:
+    return all(not w.startswith("-") or w in ("-a", "-H", "-i", "-A", "-x", "--all", "--health", "--info", "--json",
+                                               "-j", "--scan") for w in words)
+
+
+def _ps(words: list[str], globs: list[bool]) -> bool:
+    """ps, not BSD-style `e` (it adds each process's environment)."""
+    return not any(not a.startswith("-") and "e" in a for a in words)
+
+
+def _remote_any(words: list[str], globs: list[bool]) -> bool:
+    return True
+
+
+def _remote_none(words: list[str], globs: list[bool]) -> bool:
+    return not words
+
+
+def _local(check):
+    """A local read rule that looks only at options (find, sort, date, …) applied remotely."""
+    return lambda words, globs: check(words, None)
+
+
+ROUTEROS_DENY_RE = re.compile(r"(?i)file|show-sensitive|secret|passw|key|security|interval|follow")
+
+
+def routeros_read(words: list[str]) -> bool:
+    """A RouterOS console command that only reads: `/ip address print …`, `/ip/route/print detail`, `/export terse`:
+    a menu path of plain names, then print or export; no file=, show-sensitive, secrets or a repeating print
+    (interval=, follow)."""
+    text = " ".join(words)
+    if not words[0].startswith("/") or ROUTEROS_DENY_RE.search(text) or any(c in text for c in "[]$;{}"):
+        return False
+    head = []
+    for w in words:
+        if "=" in w:
+            break
+        head += [p for p in w.split("/") if p]
+    verb = next((i for i, h in enumerate(head) if h in ("print", "export")), None)
+    return verb is not None and all(re.fullmatch(r"[a-z0-9-]+", h) for h in head[:verb])
+
+
+REMOTE_READS = {
+    "cat": _remote_reads(False), "head": _remote_reads(False), "tail": _remote_reads(False),
+    "zcat": _remote_reads(False), "grep": _remote_reads(True), "egrep": _remote_reads(True),
+    "zgrep": _remote_reads(True),
+    "ls": _remote_any, "stat": _remote_any, "df": _remote_any, "du": _remote_any, "find": _local(_find),
+    "wc": _remote_any, "sort": _local(_anywhere(("-o", "--output", "--compress-program"), values="ktST")),
+    "uniq": _local(_anywhere(max_pos=1)), "cut": _remote_any, "tr": _remote_any, "column": _remote_any,
+    "echo": _remote_any, "true": _remote_none, "pwd": _remote_none, "uname": _remote_any, "hostname": _remote_none,
+    "whoami": _remote_none, "id": _remote_any, "uptime": _remote_any, "date": _local(_date), "free": _remote_any,
+    "lsblk": _remote_any, "lscpu": _remote_any, "lspci": _remote_any, "lsusb": _remote_any, "nproc": _remote_any,
+    "ps": _ps, "w": _remote_any, "who": _remote_any, "last": _remote_any, "ss": _remote_any,
+    "netstat": _remote_any, "ip": _ip, "systemctl": _systemctl, "journalctl": _journalctl,
+    "qm": _verbs("list", "config", "status", "pending", "listsnapshot"),
+    "pct": _verbs("list", "config", "status", "pending", "listsnapshot", "df"),
+    "pvesh": _pvesh, "pvecm": _verbs("status", "nodes"), "pveversion": _remote_any,
+    "pvesm": _verbs("status", "list"), "ha-manager": _verbs("status", "config"),
+    "zpool": _verbs("status", "list", "iostat", "get"), "zfs": _verbs("list", "get"),
+    "docker": _verbs("ps", "images", "version"), "dpkg": lambda w, g: bool(w) and w[0] in ("-l", "--list", "-s", "-L"),
+    "apt": _verbs("list", "policy"), "apt-cache": _verbs("policy", "show", "search"),
+    "smartctl": _smartctl, "sensors": _remote_none, "timedatectl": _verbs("status", "show"),
+    "hostnamectl": lambda w, g: not w or w == ["status"], "kubectl": lambda w, g: _kubectl(w, None),
+}
+
+
+def remote_readonly(command: str, ctx: ReadContext) -> bool:
+    """A command run on a managed host (ssh, ansible -m command/shell) only reads: every simple command is a remote
+    read verb (REMOTE_READS) or a RouterOS print/export; redirection only to /dev/null or between streams."""
+    line = CommandLine(command)
+    if not line.ok or not line.cmds:
+        return False
+    for c in line.cmds:
+        if any(op != ">&" and target != "/dev/null" for _, op, target in c.redirs) or not c.words:
+            return False
+        if any(g and w[:1] in "-*?[" for w, g in zip(c.words, c.globs)):
+            return False
+        name = c.words[0]
+        if name.startswith("/") and Path(name).parent.as_posix() not in ("/bin", "/sbin", "/usr/bin", "/usr/sbin"):
+            if routeros_read(c.words):
+                continue
+            return False
+        check = REMOTE_READS.get(Path(name).name)
+        if check is None or not check(c.words[1:], c.globs[1:]):
+            return False
+    return True
+
+
 LOCAL_READS = {
     "cat": _reads(), "head": _reads(), "tail": _reads(), "grep": _reads(), "egrep": _reads(), "fgrep": _reads(),
     "rg": _reads(("--pre",)), "jq": _jq, "yq": _yq, "diff": _reads(), "nl": _reads(),
@@ -2365,6 +2632,7 @@ LOCAL_READS = {
     "sw_vers": _anywhere(),
     "git": _git, "tofu": _tofu, "terraform": _tofu, "packer": _packer,
     "ansible-inventory": _ansible_inventory, "ansible-lint": _ansible_lint, "ansible-playbook": _ansible_playbook,
+    "ssh": _ssh, "ansible": _ansible, "kubectl": _kubectl,
 }
 
 

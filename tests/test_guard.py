@@ -1472,6 +1472,64 @@ class ReadonlyTests(unittest.TestCase):
             [f"now check-safe: {n}" for n in sorted(safe - CHECK_SAFE_TEMPLATE_PLAYBOOKS)]
             + [f"no longer check-safe: {n}" for n in sorted(CHECK_SAFE_TEMPLATE_PLAYBOOKS - safe)]))
 
+    def test_remote_reads(self):  # GitHub issue #244, phase 4
+        managed = {"pve1": {"ansible_host": "10.0.10.5"}, "router1": {"ansible_host": "10.0.10.2"}}
+        allowed = [
+            "ssh pve1 qm list", "ssh root@pve1 'qm config 101'", "ssh -o BatchMode=yes -o ConnectTimeout=5 pve1 uptime",
+            "ssh -q -p 22 -l root pve1 'pct list; pvecm status'", "ssh 10.0.10.5 'zpool status -x'",
+            "ssh pve1 'pvesh get /cluster/resources --output-format json'", "ssh pve1 systemctl status pveproxy",
+            "ssh pve1 'systemctl list-units --failed'", "ssh pve1 'journalctl -u pveproxy -n 50 --no-pager'",
+            "ssh pve1 'df -h && free -m'", "ssh pve1 'ip -br a'", "ssh pve1 ip route show", "ssh pve1 'ss -tlnp'",
+            "ssh pve1 'tail -n 100 /var/log/syslog'", "ssh pve1 'grep -i error /var/log/syslog | tail -5'",
+            "ssh pve1 'cat /etc/os-release'", "ssh pve1 'cat /etc/pve/storage.cfg'", "ssh pve1 'ls -la /etc/pve'",
+            "ssh pve1 'zfs list -o name,used'", "ssh pve1 'ps aux | sort -k3 -rn | head'", "ssh pve1 'uptime 2>&1'",
+            "ssh pve1 'smartctl -H /dev/sda'", "ssh pve1 'kubectl get pods -A'", "ssh pve1 'cat /var/log/*.log'",
+            "ssh router1 /system resource print", "ssh router1 '/ip address print detail without-paging'",
+            "ssh router1 /ip/route/print", "ssh router1 '/export terse'", "ssh router1 '/interface print where running'",
+            "ansible all -m ping", "ansible pve -m setup -a 'filter=ansible_distribution*'",
+            "ansible pve -m ansible.builtin.ping -i ansible/inventory",
+            "ansible pve -b -m shell -a 'zpool status | head'", "ansible web -a 'systemctl is-active nginx'",
+            "ansible web -m command -a uptime -o", "ansible 'site_home:&linux' -m command -a 'df -h'",
+            "kubectl get pods -A", "kubectl -n kube-system get deploy -o wide", "kubectl describe node n1",
+            "kubectl logs -n app deploy/web --tail 50", "kubectl top nodes", "kubectl version"]
+        refused = [
+            "ssh pve1", "ssh other.example.com uptime", "ssh 192.0.2.9 uptime", "ssh pve1 'qm stop 101'",
+            "ssh pve1 'qm set 101 --memory 4096'", "ssh pve1 reboot", "ssh pve1 'rm -rf /tmp/x'",
+            "ssh pve1 'cat /etc/shadow'", "ssh pve1 'cat /etc/pve/priv/token.cfg'", "ssh pve1 'cat /root/.ssh/id_rsa'",
+            "ssh pve1 'cat /proc/1/environ'", "ssh pve1 'cat /etc/zabbix/zabbix_agent2.psk'", "ssh pve1 'cat ~/.bashrc'",
+            "ssh pve1 'cat /etc/../etc/shadow'", "ssh pve1 'cat /etc/pve/*/x'", "ssh pve1 'grep -r pass /etc'",
+            "ssh pve1 'grep x -f /etc/shadow'", "ssh pve1 'echo x > /etc/motd'", "ssh pve1 'uptime | sh'",
+            "ssh pve1 'systemctl restart pveproxy'", "ssh pve1 'systemctl show pveproxy'",
+            "ssh pve1 'journalctl --vacuum-time=1d'", "ssh pve1 'ip addr add 10.0.10.9/24 dev vmbr0'",
+            "ssh pve1 'ip route flush all'", "ssh pve1 'pvesh set /nodes/pve1/config'",
+            "ssh pve1 'pvesh get /nodes/pve1/qemu/101/agent/file-read'", "ssh pve1 'zpool scrub tank'",
+            "ssh pve1 'zfs destroy tank/x'", "ssh pve1 'apt-get upgrade -y'", "ssh pve1 'sudo qm list'",
+            "ssh pve1 'ps auxe'", "ssh pve1 'smartctl -t long /dev/sda'", "ssh pve1 'curl https://example.com'",
+            "ssh pve1 'find / -delete'", "ssh pve1 'docker exec c id'", "ssh pve1 'kubectl get secret -A'",
+            "ssh pve1 'X=1 uptime'", "ssh -o ProxyCommand='sh -c x' pve1 uptime", "ssh -L 80:x:80 pve1 uptime",
+            "ssh -F /tmp/cfg pve1 uptime", "ssh -oLocalCommand=x pve1 uptime",
+            "ssh router1 '/system reboot'", "ssh router1 '/export show-sensitive'", "ssh router1 '/export file=x'",
+            "ssh router1 '/ppp secret print'", "ssh router1 '/interface wireless security-profiles print'",
+            "ssh router1 '/interface print interval=1'", "ssh router1 '/tool fetch url=http://x/print'",
+            "ssh router1 '/ip address remove [find]'", "ssh router1 '/system script run x'",
+            "ansible all -m reboot", "ansible all -m shell -a 'rm -rf /tmp/x'", "ansible all -m copy -a 'src=x dest=y'",
+            "ansible all -a 'cat /etc/shadow'", "ansible all -m shell", "ansible all", "ansible all -m ping -K",
+            "ansible all -m ping -e x=1", "ansible all -m raw -a uptime", "ansible all -m ping -i /etc/inv",
+            "kubectl get secret -A", "kubectl get secrets,pods", "kubectl describe secrets/x", "kubectl delete pod x",
+            "kubectl exec -it x -- sh", "kubectl get --raw /api/v1/namespaces/x/secrets", "kubectl apply -f x.yml",
+            "kubectl get pods --token=abc", "kubectl cp x:/etc/shadow .", "kubectl cluster-info dump"]
+        with unittest.mock.patch.object(guard.hmlib, "load_ansible", return_value=(managed, "test")):
+            self.check(allowed=allowed, refused=refused)
+        with unittest.mock.patch.object(guard.hmlib, "load_ansible", return_value=({}, "no inventory")):
+            self.check(refused=["ssh pve1 uptime"])   # no managed inventory: no host is known
+
+    def test_routeros_reads_over_ssh_are_no_missing_script(self):  # GitHub issue #244: evaluate, any setting
+        for c in ("ssh router1 '/ip address print'", "ssh router1 /system/resource/print", "ssh r '/export terse'"):
+            self.assertIsNone(decision(c, self.r), c)
+        for c in ("ssh router1 '/tool fetch url=http://x/print'", "ssh router1 /tmp/x.sh", "ssh router1 '/export file=x'",
+                  "/ip address print", "bash -c '/ip address print'"):
+            self.assertEqual(decision(c, self.r), "ask", c)
+
     def test_command_line_parser(self):
         line = guard.CommandLine("a 'b c' \"d e\" f\\ g 2>&1 >out.txt | h && i; j || k\nl")
         self.assertTrue(line.ok)
