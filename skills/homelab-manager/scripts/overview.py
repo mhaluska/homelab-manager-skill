@@ -54,7 +54,7 @@ SOURCES = [  # (discovery file, what writes it)
     ("unifi.json", "unifi-info.yml"), ("routeros.json", "routeros_audit.py"), ("bmc.json", "bmc-info.yml"),
     ("containers.json", "docker-containers.yml"), ("qnap-containers.json", "qnap-containers.yml"),
     ("updates.json", "check-updates.yml"), ("security.json", "security-audit.yml, then security_audit.py"),
-    ("zabbix.json", "zabbix_api.py discover"),
+    ("zabbix.json", "zabbix_api.py discover"), ("opnsense.json", "opnsense_api.py audit"),
 ]
 # inventory groups whose hosts are network devices / appliances, first match names the kind
 DEVICE_KINDS = [("routeros", "RouterOS"), ("unifi", "UniFi"), ("bmc", "BMC"), ("qnap", "QNAP NAS"),
@@ -565,6 +565,7 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
                      "address": host, "firmware": res.get("version") or "",
                      "state": f"{ros_state(d)}, not in inventory",
                      "seen": stamp((scanned.get(host) or {}).get("last_seen"))})
+    rows += opnsense_rows(cfg, st, docs, rows, scanned)
     inventory = {str(v.get("ansible_host") or "") for v in managed.values()}
     for e in hmlib.known_devices(cfg):   # named in discovery.ignore_unmanaged (GitHub issue #100)
         if e["site"] != st["name"] or e["ip"] in inventory:
@@ -576,6 +577,37 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
                      "state": "not managed" + (f", MAC {e['mac']}" if e["mac"] else "")
                      + (f", seen at {moved}" if moved else ""), "seen": stamp(h.get("last_seen"))})
     return rows
+
+
+def opnsense_state(d: dict) -> str:
+    """State of an OPNsense firewall from opnsense.json: role, update status, open findings (GitHub issue #235)."""
+    fw = d.get("firmware") or {}
+    upd = {"current": "up to date", "update": f"{fw.get('updates')} update(s) pending", "major": "major release offered",
+           "unchecked": "update status never checked", "error": "update check failed"}.get(fw.get("state"), "")
+    role = {"haproxy": "load balancer (HAProxy, packet filter off)", "router": "packet filter off",
+            "firewall+haproxy": "firewall + HAProxy"}.get(d.get("role"), d.get("role") or "")
+    n = sum(1 for f in d.get("findings") or [] if f.get("severity") in ("high", "medium", "low"))
+    parts = [x for x in (role if role != "unknown" else "", upd,
+                         f"{n} audit finding(s) (security_audit.py)" if n else "") if x]
+    return ", ".join(parts) + f" ({stamp(d.get('audited_at') or d.get('collected_at'))})"
+
+
+def opnsense_rows(cfg: dict, st: dict, docs: dict, rows: list[dict], scanned: dict) -> list[dict]:
+    """OPNsense firewalls of the site from opnsense.json (opnsense_api.py): an inventory row with the same name or
+    address gets the data, the others are added (they need not be in the inventory)."""
+    out = []
+    for name, d in sorted(((docs.get("opnsense.json") or {}).get("firewalls") or {}).items()):
+        if not isinstance(d, dict) or d.get("site", hmlib.DEFAULT_SITE_KEY) != hmlib.site_key(st):
+            continue
+        fw = d.get("firmware") or {}
+        r = next((x for x in rows if x["name"] == name or (d.get("address") and x["address"] == d.get("address"))), None)
+        data = {"kind": "OPNsense", "model": "OPNsense", "firmware": fw.get("version") or "", "state": opnsense_state(d)}
+        if r is not None:
+            r.update(data, model=r["model"] or data["model"])   # hm_model or what a probe read wins
+            continue
+        out.append({"name": name, "address": d.get("address") or "", **data,
+                    "seen": stamp((scanned.get(d.get("address")) or {}).get("last_seen"))})
+    return out
 
 
 # --------------------------------------------------------------------------- GitHub issue #89 helpers
@@ -914,6 +946,8 @@ def sources(root: Path, docs: dict, cfg: dict | None = None) -> list[str]:
     for name, cmd in SOURCES:
         f = root / "discovery" / name
         comp = SOURCE_COMPONENT.get(name)
+        if name == "opnsense.json" and not f.is_file() and not hmlib.get(cfg or {}, "appliances.opnsense.firewalls"):
+            continue   # only for repos with OPNsense firewalls (GitHub issue #235)
         if comp and not f.is_file() and not hmlib.get(cfg or {}, f"components.{comp}", comp != "monitoring"):
             rows.append([f"discovery/{name}", f"not used (components.{comp}: false)", ""])
             continue

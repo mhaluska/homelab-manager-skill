@@ -259,6 +259,39 @@ def check_zabbix(cfg, client=None):
     return out
 
 
+def check_opnsense(cfg, handshake=None):
+    """appliances.opnsense (GitHub issue #235): valid entries, each firewall's ro/rw secrets defined as kind env, the
+    ca_cert present, and its web UI certificate trusted for the configured address (a TLS handshake, no API call)."""
+    if not hmlib.get(cfg or {}, "appliances.opnsense.firewalls"):
+        return []
+    import opnsense_api
+    try:
+        fws = hmlib.opnsense_settings(cfg)["firewalls"]
+    except hmlib.ConfigError as e:
+        return [{"check": "opnsense", "ok": False, "detail": str(e)}]
+    out = []
+    for fw in fws:
+        bad, note = [], ""
+        for role in ("ro", "rw"):
+            entry = hmlib.get(cfg, f"secrets.{fw[role]}")
+            if not isinstance(entry, dict) or entry.get("kind", "env") != "env":
+                bad.append(f"secrets.{fw[role]} missing or not kind env (value KEY:SECRET)")
+        try:
+            err = (handshake or _handshake)(fw["address"], fw["port"], opnsense_api.ssl_context(cfg, fw), 5)
+        except hmlib.ConfigError as e:
+            err = e
+        if isinstance(err, ssl.SSLCertVerificationError):
+            bad.append(f"TLS: {err.verify_message or err}: set appliances.opnsense.ca_cert and use an address the "
+                       "certificate lists")
+        elif isinstance(err, hmlib.ConfigError):
+            bad.append(str(err))
+        elif err is not None:
+            note = f"{fw['address']}:{fw['port']} not reachable from here ({err})"
+        out.append({"check": f"opnsense:{fw['name']}", "ok": False if bad else None if note else True,
+                    "detail": "; ".join(x for x in bad + [note] if x) or f"TLS ok on {fw['address']}:{fw['port']}"})
+    return out
+
+
 KEYCHAINS = ["/Library/Keychains/System.keychain", str(Path.home() / "Library/Keychains/login.keychain-db")]
 
 
@@ -792,6 +825,7 @@ def main(argv):
                 + check_ansible_targets(cfg)
                 + check_site_ambiguity(cfg)
                 + check_zabbix(cfg)
+                + check_opnsense(cfg)
                 + check_git_upstream(cfg))
     if "--json" in argv:
         print(json.dumps(results, indent=2))

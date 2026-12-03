@@ -18,7 +18,8 @@ listening sockets, Samba shares, NFS exports, containers, tunnel clients). This 
   (listed, counted by routeros_audit.py); the Zabbix setup that `zabbix_api.py audit` read (zabbix-audit.json:
   frontend TLS, version, agent encryption and versions, proxies, server health, the Admin and guest accounts, MFA,
   API tokens; GitHub issue #173) and each host's Zabbix agent config from the playbook (system.run, remote
-  commands, a wide Server=, AllowRoot);
+  commands, a wide Server=, AllowRoot); the OPNsense firewalls' findings that `opnsense_api.py audit` wrote
+  (opnsense.json, GitHub issue #235: counted with the site's, accepted like them);
 - checks this Mac (FileVault, application firewall, SIP, Gatekeeper, SSH agent keys; `softwareupdate -l` only with
   --mac-updates, it is slow and asks Apple's servers).
 It prints a Markdown report and writes the findings back into discovery/security.json (unless --no-write), which
@@ -1321,6 +1322,24 @@ def site_accepts(cfg: dict) -> dict[str, set]:
     return {str(k): hmlib.accept_keys(v) for k, v in raw.items()}
 
 
+# --------------------------------------------------------------------------- OPNsense (GitHub issue #235)
+
+def opnsense_found(root: Path, scope_keys: set) -> tuple[dict, str]:
+    """({site key: [(key, severity, text, where)]}, date) of the OPNsense firewalls `opnsense_api.py audit` judged
+    (discovery/opnsense.json); where is the firewall's name, so an inventory host of that name can accept them too.
+    The date is that of the newest audit ('' when there is none)."""
+    doc = read_json(root / "discovery" / "opnsense.json")
+    out, when = {}, []
+    for name, rec in sorted((doc.get("firewalls") or {}).items()):
+        if not isinstance(rec, dict) or rec.get("site") not in scope_keys or not isinstance(rec.get("findings"), list):
+            continue
+        when.append(str(rec.get("audited_at") or "?")[:10])
+        out.setdefault(rec["site"], []).extend(
+            (clean(f["key"], 120), f["severity"], clean(f.get("text"), 500), clean(name, 80))
+            for f in rec["findings"] if isinstance(f, dict) and f.get("key") and f.get("severity") in ORDER)
+    return out, max(when, default="")
+
+
 # --------------------------------------------------------------------------- report
 
 def counts(findings: list[dict]) -> dict:
@@ -1404,7 +1423,7 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
     if pve_ok:
         parts.append("Proxmox" + (f" at {', '.join(sorted(pve_ok))}" if multi else "") + " (read-only token)")
     for what, src in (("routeros.json", "the routers' port forwards and findings"), ("network.json", "the nmap scan"),
-                      ("updates.json", "pending updates")):
+                      ("updates.json", "pending updates"), ("opnsense.json", "the OPNsense firewalls' audit")):
         if sources.get(what):
             parts.append(f"{src} (`{what}`, {sources[what]})")
     if sources.get("pbs"):
@@ -1772,6 +1791,9 @@ def main(argv=None):
     if any(k in keys_in_scope for k in nets):
         sources["network.json"] = max(str(n.get("updated_at") or "?")[:10] for k, n in nets.items()
                                       if k in keys_in_scope)
+    opn, opn_when = ({}, "") if a.host else opnsense_found(root, keys_in_scope)
+    if opn_when:
+        sources["opnsense.json"] = opn_when
 
     # Proxmox: read each site's API (unless --no-proxmox), keep the last data when it can't be reached
     pve_db = dict(db.get("proxmox") or {})
@@ -1848,6 +1870,7 @@ def main(argv=None):
         found = forward_findings([x for x in fwds if x["site"] == k], names)
         if k in nets:
             found += network_findings(nets[k], audited, names)
+        found += opn.get(k, [])
         if k in pbs_sites and k in enc_keys:
             found += encryption_findings(cfg, st, snaps[k].get("storage"), enc_keys[k],
                                          f"Proxmox {k}" if multi else "Proxmox", host_ip)
@@ -1919,6 +1942,9 @@ def main(argv=None):
     if not a.host and pbs_sites and not pbs_hosts:
         todo.append("- Backups: PBS users and ACL (`DatastoreBackup`, not `DatastoreAdmin`): run `security-audit.yml` on "
                     "the Backup Server hosts (by hand for one outside the inventory: `proxmox-backup-manager acl list`).")
+    if not a.host and not opn_when and hmlib.get(cfg, "appliances.opnsense.firewalls"):
+        todo.append("- OPNsense: `with_secrets.py opnsense-<fw>-ro … -- python3 …/opnsense_api.py audit`, then this "
+                    "script again.")
     if zabbix_todo:
         todo.append("- Zabbix: `with_secrets.py zabbix-ro zabbix-admin -- python3 …/zabbix_api.py audit` (the admin "
                     "token is optional and only read with), then this script again.")
