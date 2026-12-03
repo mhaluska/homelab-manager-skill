@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Scaffold the repo template with every component into a temporary directory and validate it:
-# tofu fmt/validate/test (.github/tofu-tests), packer fmt/validate (each distro var file), ansible-playbook --syntax-check.
+# tofu fmt/validate/test (.github/tofu-tests), packer fmt/validate (each distro var file), ansible-playbook --syntax-check,
+# ansible-lint of config.yml and the hm_* roles (when ansible-lint is installed).
 #
 #     .github/validate_template.sh [--keep]
 #
@@ -65,6 +66,16 @@ for pb in playbooks/*.yml; do
     cat "$WORK/ansible.err" >&2; echo "FAILED: syntax check of $pb" >&2; fail=1
   fi
 done
+# configuration management (playbooks/config.yml and the hm_* roles, GitHub issue #249): ansible-lint's production
+# profile, where ansible-lint is installed (CI installs it)
+if command -v ansible-lint >/dev/null 2>&1; then
+  if ! ansible-lint --offline -q playbooks/config.yml playbooks/tasks/config-state.yml roles/hm_* \
+       >"$WORK/lint.out" 2>&1; then
+    cat "$WORK/lint.out" >&2; echo "FAILED: ansible-lint of config.yml and roles/hm_*" >&2; fail=1
+  fi
+else
+  echo "ansible-lint not installed: skipped"
+fi
 
 [ "$fail" = 0 ] && echo "template OK" || echo "template checks failed" >&2
 exit "$fail"
