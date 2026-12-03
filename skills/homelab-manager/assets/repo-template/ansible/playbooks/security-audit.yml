@@ -117,7 +117,7 @@
         for f in /etc/zabbix/zabbix_agent2.conf /etc/zabbix/zabbix_agentd.conf; do
           [ -f "$f" ] || continue
           case "$f" in *agent2*) a=agent2; u=zabbix-agent2 ;; *) a=agentd; u=zabbix-agent ;; esac
-          echo "agent|$a|$(systemctl is-active "$u" 2>/dev/null)"
+          echo "agent|$a|$(systemctl is-active "$u" 2>/dev/null)|$(systemctl is-enabled "$u" 2>/dev/null)"
           zc() { for g in "$f" "${f%.conf}.d"/*.conf; do [ -f "$g" ] && cat "$g"; done; }
           zc | grep -E '^[[:space:]]*(Server|ServerActive|AllowKey|DenyKey|EnableRemoteCommands|AllowRoot|TLSConnect|TLSAccept)[[:space:]]*=' | sed "s/^[[:space:]]*/key|$a|/" | head -n 100
           echo "userparams|$a|$(zc | grep -cE '^[[:space:]]*UserParameter[[:space:]]*=')"

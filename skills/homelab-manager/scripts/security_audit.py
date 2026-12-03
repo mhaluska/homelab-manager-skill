@@ -270,19 +270,21 @@ ZABBIX_AGENT_NAMES = {"agent2": "Agent 2", "agentd": "agent"}
 
 
 def parse_zabbix_agent(lines: list[str]) -> dict:
-    """{agents: {Agent 2 | agent: {state, server, server_active, rules [(allow|deny, pattern)], remote_commands,
-    allow_root, tls_connect, tls_accept, user_parameters}}} from security-audit.yml's @@zabbix-agent lines: only the
-    keys the playbook greps for (never a PSK file or value)."""
+    """{agents: {Agent 2 | agent: {state, enabled, server, server_active, rules [(allow|deny, pattern)],
+    remote_commands, allow_root, tls_connect, tls_accept, user_parameters}}} from security-audit.yml's @@zabbix-agent
+    lines: only the keys the playbook greps for (never a PSK file or value). `enabled` is None in audits taken before
+    the playbook recorded it."""
     agents: dict = {}
     for line in lines:
         kind, which, rest = fields(line, 3)
         name = ZABBIX_AGENT_NAMES.get(which)
         if not name:
             continue
-        ag = agents.setdefault(name, {"state": None, "server": [], "server_active": [], "rules": [],
+        ag = agents.setdefault(name, {"state": None, "enabled": None, "server": [], "server_active": [], "rules": [],
                                       "user_parameters": 0})
         if kind == "agent":
-            ag["state"] = rest or None
+            state, enabled = fields(rest, 2)
+            ag["state"], ag["enabled"] = state or None, enabled or None
         elif kind == "userparams":
             ag["user_parameters"] = int(rest) if rest.isdigit() else 0
         elif kind == "key" and "=" in rest:
@@ -1231,6 +1233,8 @@ def zabbix_agent_findings(za: dict | None) -> list[tuple[str, str, str]]:
         return []
     out = []
     for name, ag in sorted(za["agents"].items()):
+        if agent_off(ag, za["agents"]):
+            continue
         rules = ag.get("rules") or []
         test = "system.run[id]"
         decision = next((kind for kind, pat in rules if _key_match(test, pat)), "deny")
@@ -1255,6 +1259,17 @@ def zabbix_agent_findings(za: dict | None) -> list[tuple[str, str, str]]:
             out.append(("zabbix-agent-no-tls", "info", f"its Zabbix {name} accepts only unencrypted connections "
                         "(TLSAccept): see zabbix-agent-unencrypted"))
     return out
+
+
+def agent_off(ag: dict, agents: dict) -> bool:
+    """An agent that neither runs nor starts at boot, e.g. the classic agent after the switch to Agent 2: its leftover
+    config exposes nothing. Without the enabled state (an older audit), one that is stopped while the other agent
+    runs (GitHub issue #232)."""
+    if ag.get("state") in (None, "active", "activating", "reloading"):
+        return False
+    if ag.get("enabled") is not None:
+        return ag["enabled"] in ("disabled", "masked")
+    return any(o is not ag and o.get("state") == "active" for o in agents.values())
 
 
 def _wide(addr: str) -> bool:

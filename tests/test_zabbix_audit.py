@@ -252,6 +252,20 @@ class AgentConfigTests(unittest.TestCase):
         self.assertEqual(sa.zabbix_agent_findings(None), [])
         self.assertEqual(sa.zabbix_agent_findings({"agents": {}}), [])
 
+    def test_disabled_agent_is_not_audited(self):   # GitHub issue #232
+        classic = ["key|agentd|Server=0.0.0.0/0", "key|agentd|AllowRoot=1"]
+        a2 = ["agent|agent2|active|enabled", "key|agent2|Server=192.0.2.10", "key|agent2|TLSAccept=psk"]
+        audit = lambda lines: keys(sa.zabbix_agent_findings(sa.parse_zabbix_agent(lines)))   # noqa: E731
+        self.assertEqual(audit(["agent|agentd|inactive|disabled"] + classic + a2), {})
+        self.assertEqual(audit(["agent|agentd|inactive|masked"] + classic + a2), {})
+        self.assertEqual(audit(["agent|agentd|inactive"] + classic + a2), {})              # older audit, Agent 2 runs
+        stopped = {"zabbix-agent-server-wide": "medium", "zabbix-agent-allow-root": "medium", "zabbix-agent-no-tls": "info"}
+        self.assertEqual(audit(["agent|agentd|inactive|enabled"] + classic + a2), stopped)  # starts at the next boot
+        self.assertEqual(audit(["agent|agentd|inactive"] + classic), stopped)                 # nothing else runs
+        self.assertEqual(audit(["agent|agentd|active|disabled"] + classic), stopped)          # runs now
+        self.assertEqual(sa.parse_zabbix_agent(["agent|agentd|inactive|disabled"])["agents"]["agent"]["enabled"],
+                         "disabled")
+
     def test_wide(self):
         self.assertTrue(sa._wide("0.0.0.0/0"))
         self.assertTrue(sa._wide("::/0"))
