@@ -84,8 +84,9 @@ def _expand(entry) -> dict:
 
 
 def resolve(table, host: str, groups) -> dict:
-    """{owners: {class: owner}, owned: [classes the skill applies, in apply order], site: its site name (`default`
-    in no site group), errors: [...]} for one host.
+    """{owners: {class: owner}, owned: [classes the skill applies, in apply order], parity: [the classes a parity
+    check covers: the skill's and another tool's], site: its site name (`default` in no site group), errors: [...]}
+    for one host.
     groups: every group the host is in (group_names)."""
     table = table if isinstance(table, dict) else {}
     errors = validate(table)
@@ -110,8 +111,8 @@ def resolve(table, host: str, groups) -> dict:
     owners.update({c: v for c, (_, v) in layer.items()})
     htab = table.get("hosts") if isinstance(table.get("hosts"), dict) else {}
     owners.update(_expand(htab.get(host)))
-    return {"owners": owners, "owned": [c for c in CLASSES if owners[c] == SKILL], "site": mine[0],
-            "errors": errors}
+    return {"owners": owners, "owned": [c for c in CLASSES if owners[c] == SKILL],
+            "parity": [c for c in CLASSES if owners[c] != NONE], "site": mine[0], "errors": errors}
 
 
 def forced(ownership: dict, run_tags) -> list[str]:

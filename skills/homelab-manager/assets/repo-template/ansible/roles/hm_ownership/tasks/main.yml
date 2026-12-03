@@ -2,6 +2,8 @@
 # Resolve ansible/ownership.yml for this host into hm_owned_classes (references/config-management.md "Ownership").
 # Runs on the controller only (reads a local file); check-mode safe. playbooks/config.yml imports it with
 # tags: always, so it also runs with --tags <class>.
+# -e hm_parity_check=true (config_plan.py --parity, check mode only): the classes another tool owns are checked
+# too, so a migration can compare that tool's compliance with the skill's data before the handover.
 - name: Read the ownership table
   ansible.builtin.set_fact:
     hm_ownership_table: "{{ lookup('ansible.builtin.file', hm_ownership_file) | from_yaml or {} }}"
@@ -16,16 +18,23 @@
     fail_msg: "ownership.yml: {{ hm_ownership_resolved.errors | join('; ') }}"
     quiet: true
 
+- name: A parity check runs in check mode only
+  ansible.builtin.assert:
+    that: ansible_check_mode
+    fail_msg: "hm_parity_check=true checks the classes another tool owns: it needs --check."
+    quiet: true
+  when: hm_ownership_parity
+
 - name: Classes this repo applies on the host
   ansible.builtin.set_fact:
-    hm_owned_classes: "{{ hm_ownership_resolved.owned }}"  # noqa: var-naming[no-role-prefix]
+    hm_owned_classes: "{{ hm_ownership_expected }}"  # noqa: var-naming[no-role-prefix]
 
 - name: Refuse hm_owned_classes given on the command line
   ansible.builtin.assert:
-    that: hm_owned_classes == hm_ownership_resolved.owned
+    that: hm_owned_classes == hm_ownership_expected
     fail_msg: >-
-      hm_owned_classes comes from ownership.yml only (it is {{ hm_ownership_resolved.owned | join(', ') or 'empty' }} here):
-      don't pass it with -e. To take over a class, change ownership.yml and commit it.
+      hm_owned_classes comes from ownership.yml only (it is {{ hm_ownership_expected | join(', ') or 'empty' }}
+      here): don't pass it with -e. To take over a class, change ownership.yml and commit it.
     quiet: true
 
 - name: Refuse classes asked for by tag that the skill does not own here
@@ -37,3 +46,4 @@
     quiet: true
   vars:
     hm_ownership_refused: "{{ hm_ownership_resolved | hm_ownership_forced(ansible_run_tags) }}"
+  when: not hm_ownership_parity

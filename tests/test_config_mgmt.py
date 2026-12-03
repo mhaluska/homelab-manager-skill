@@ -209,6 +209,24 @@ class PlanTests(unittest.TestCase):
                       "added, 1 packages removed, 1 packages changed, 1 services changed", lines)
         self.assertIn("last backup", lines)
 
+    def test_parity_run_records_the_other_tools_classes(self):
+        fw = "/r/ansible/roles/hm_firewall/tasks/main.yml:3"
+        own = owners_result(["users"], firewall="rudder", mac="rudder")
+        own["ansible_facts"]["hm_owned_classes"] = ["users", "firewall", "mac"]   # --parity: theirs checked too
+        d = run_doc([task("hm_ownership : Resolve", OWN, {"h1": own}),
+                     task("hm_firewall : Rules", fw, {"h1": {"changed": True}})], {"h1": {"unreachable": 0}})
+        run_ = cp.parse_run(d)
+        lines, counts = cp.plan_lines(run_, list(R.CLASSES))
+        self.assertIn("| h1 | firewall | Rules | parity check only (owned by rudder) |", "\n".join(lines))
+        self.assertEqual(counts["risky"], {})
+        doc, _ = cp.update_compliance({}, run_, list(R.CLASSES), NOW, False, {}, 48)
+        cl = doc["hosts"]["h1"]["classes"]
+        self.assertEqual((cl["firewall"]["parity"], cl["mac"]["parity"]), ("drifted", "no data"))
+        self.assertNotIn("status", cl["firewall"])
+        self.assertEqual(doc["hosts"]["h1"]["status"], "compliant")   # the skill's own classes decide
+        self.assertEqual(R.resolve({"default": {"all": "rudder", "users": "skill", "time": "none"}}, "h", [])["parity"],
+                         [c for c in R.CLASSES if c != "time"])
+
     def test_scope(self):
         self.assertEqual(cp.parse_scope("time,users"), ["users", "time"])
         self.assertEqual(cp.parse_scope(None), list(R.CLASSES))

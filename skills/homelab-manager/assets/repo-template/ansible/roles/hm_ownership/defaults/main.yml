@@ -2,3 +2,7 @@
 # Where the ownership table lives (references/config-management.md "Ownership"): which tool manages which setting
 # class on which host. playbooks/config.yml applies a class only where it says `skill`.
 hm_ownership_file: "{{ playbook_dir }}/../ownership.yml"
+# config_plan.py --parity sets hm_parity_check=true: a check-mode run that also covers the classes another tool owns
+hm_ownership_parity: "{{ hm_parity_check | default(false) | bool }}"
+hm_ownership_expected: >-
+  {{ hm_ownership_resolved.parity if hm_ownership_parity else hm_ownership_resolved.owned }}
