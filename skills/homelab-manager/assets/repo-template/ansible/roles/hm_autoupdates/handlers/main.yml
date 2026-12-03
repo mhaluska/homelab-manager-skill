@@ -1,0 +1,2 @@
+# hm_autoupdates needs no handlers: systemd is reloaded in the tasks right after a unit or schedule change.
+[]

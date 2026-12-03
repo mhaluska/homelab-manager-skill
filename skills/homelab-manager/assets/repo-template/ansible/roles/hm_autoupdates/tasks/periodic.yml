@@ -1,0 +1,14 @@
+- name: Daily update job (busybox crond runs /etc/periodic/daily)
+  ansible.builtin.template:
+    src: hm-autoupdates.sh.j2
+    dest: /etc/periodic/daily/hm-autoupdates
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_autoupdates_enabled | bool
+
+- name: Daily update job removed
+  ansible.builtin.file:
+    path: /etc/periodic/daily/hm-autoupdates
+    state: absent
+  when: not hm_autoupdates_enabled | bool

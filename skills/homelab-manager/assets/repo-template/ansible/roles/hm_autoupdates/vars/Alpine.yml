@@ -1,0 +1,6 @@
+# hm_autoupdates on the Alpine family (internal values, not meant to be set from inventory)
+hm_autoupdates_os_method: periodic   # /etc/periodic/daily (busybox crond)
+hm_autoupdates_os_update_security: "apk upgrade --update-cache"   # Alpine has no separate security channel
+hm_autoupdates_os_update_all: "apk upgrade --update-cache"
+hm_autoupdates_os_ok_codes: [0]
+hm_autoupdates_os_reboot_needed: "[ ! -d /lib/modules/$(uname -r) ]"

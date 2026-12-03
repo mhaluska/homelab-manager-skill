@@ -1,0 +1,54 @@
+- name: Unattended-upgrades installed
+  ansible.builtin.apt:
+    name: unattended-upgrades
+    state: present
+  when: hm_autoupdates_enabled | bool
+
+- name: APT periodic runs (20auto-upgrades)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+      APT::Periodic::Update-Package-Lists "{{ 1 if hm_autoupdates_enabled | bool else 0 }}";
+      APT::Periodic::Unattended-Upgrade "{{ 1 if hm_autoupdates_enabled | bool else 0 }}";
+
+- name: Unattended-upgrades policy (replaces the origins of 50unattended-upgrades)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52homelab-manager-unattended-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+      #clear Unattended-Upgrade::Allowed-Origins;
+      #clear Unattended-Upgrade::Origins-Pattern;
+      Unattended-Upgrade::Origins-Pattern {
+      {% for o in hm_autoupdates_os_security_origins
+                  + ([] if hm_autoupdates_p.security_only | bool else hm_autoupdates_os_other_origins)
+                  + hm_autoupdates_p.origins %}
+              "{{ o }}";
+      {% endfor %}
+      };
+      Unattended-Upgrade::Automatic-Reboot "{{ hm_autoupdates_p.reboot | bool | lower }}";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ hm_autoupdates_p.reboot_time }}";
+      Unattended-Upgrade::Remove-Unused-Dependencies "{{ hm_autoupdates_p.remove_unused | bool | lower }}";
+      {% if hm_autoupdates_p.mail | length > 0 %}
+      Unattended-Upgrade::Mail "{{ hm_autoupdates_p.mail }}";
+      {% endif %}
+  when: hm_autoupdates_enabled | bool
+
+- name: Upgrade schedule
+  ansible.builtin.include_tasks: schedule.yml
+  vars:
+    hm_autoupdates_timer: apt-daily-upgrade.timer
+  when: ansible_facts.service_mgr == 'systemd'
+
+- name: Upgrade timer on
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+    state: started
+    enabled: true
+  when: ansible_facts.service_mgr == 'systemd' and hm_autoupdates_enabled | bool

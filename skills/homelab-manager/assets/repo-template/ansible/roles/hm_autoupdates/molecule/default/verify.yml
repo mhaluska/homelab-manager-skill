@@ -1,0 +1,31 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Effective APT configuration
+      ansible.builtin.command: apt-config dump
+      register: hm_autoupdates_verify_apt
+      changed_when: false
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Upgrade timer
+      ansible.builtin.systemd_service:
+        name: "{{ 'apt-daily-upgrade.timer' if ansible_facts.os_family == 'Debian' else 'dnf-automatic.timer' }}"
+      register: hm_autoupdates_verify_timer
+
+    - name: Expected state (Debian/Ubuntu)
+      ansible.builtin.assert:
+        that:
+          - "'APT::Periodic::Unattended-Upgrade \"1\";' in hm_autoupdates_verify_apt.stdout_lines"
+          - "'Unattended-Upgrade::Automatic-Reboot \"true\";' in hm_autoupdates_verify_apt.stdout_lines"
+          - "'Unattended-Upgrade::Automatic-Reboot-Time \"04:30\";' in hm_autoupdates_verify_apt.stdout_lines"
+          - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'Origins-Pattern:: \"origin=Docker\"') | list | length == 1"
+          - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'label=Debian\";') | list | length == 0"
+          - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'Allowed-Origins') | list | length == 0"
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Expected state (timer)
+      ansible.builtin.assert:
+        that:
+          - hm_autoupdates_verify_timer.status.UnitFileState == 'enabled'
+          - "'03:15' in hm_autoupdates_verify_timer.status.TimersCalendar | default('')"
