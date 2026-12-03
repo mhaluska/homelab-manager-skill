@@ -16,6 +16,7 @@ it asks.
 from __future__ import annotations
 
 import ast
+import glob
 import json
 import os
 import re
@@ -1557,84 +1558,516 @@ def opted_in(findings: list[tuple[str, str]], cwd: str) -> list[tuple[str, str]]
     return findings
 
 
-# --- permissions.auto_allow_readonly (GitHub issue #147) -----------------------------------
-# Read-only runs of this plugin's own scripts that need no prompt once the user opted in: {script: test of its
-# arguments}. Arguments are matched exactly, never by prefix: argparse accepts abbreviations (`--app` = `--apply`).
+# --- permissions.auto_allow_readonly (GitHub issues #147, #244) ------------------------------
+# Once the user opted in, a command that only reads runs without a prompt, whatever secret it uses. Read-only: nothing
+# changes on a managed system, in the keychain or on this Mac outside the repository and the scratchpad; data and
+# reports the skill writes into the repository (discovery/*.json, plans, exports, reports) count as read-only, since
+# Git reviews them. Any guard finding still wins (check_payload), and anything the guard cannot verify is no read.
+#
+# This plugin's scripts are read-only by their code in the running version, run with exact, tested arguments:
+# READONLY_SCRIPTS classifies every script, every subcommand and every option. tests/test_guard.py fails, naming
+# it, for a script, subcommand or option the table does not classify. Options are matched exactly, never by
+# prefix: argparse accepts abbreviations (`--app` = `--apply`).
 _SCRIPTS_DIR = PLUGIN_ROOT / "skills" / "homelab-manager" / "scripts"
-_ISSUES_READ = {"list", "show", "template"}   # subcommands without an option that writes
+_HOOKS_DIR = PLUGIN_ROOT / "hooks"
+FLAG, VALUE, VALUES, OUT = "flag", "value", "values", "out"   # store_true | one value | nargs +/* | a file it writes
+WRITE = "write"   # a script or subcommand that writes (or sends): never auto-allowed
 
 
-def _only(*allowed: str, need: tuple[str, ...] = ()):
-    return lambda args: set(args) <= set(allowed) and all(n in args for n in need)
+class Cmd:
+    """A plugin script or one of its subcommands, and the arguments that keep it read-only.
+
+    opts    options that keep it read-only: {name: FLAG | VALUE | VALUES | OUT}; an OUT value is a file the script
+            writes, read-only only inside the repository or the scratchpad (or `-`, stdout)
+    writes  options that make it write (or send): {name: kind}
+    sub     subcommands {name: Cmd | WRITE}; inline: they are the choices of the first positional argument of the
+            same parser (`pve_snapshot.py list g1`), so its options may come before them (opts then holds them all);
+            optional_sub: the command also runs without one
+    pos     positional arguments: None — the parser has none; True — any; False — they make it write; or a test of
+            the list
+    need    options without which it writes (`--dry-run`)
+    when    a further test of (options given, positional arguments)
+    """
+
+    def __init__(self, opts=None, writes=None, sub=None, inline=False, optional_sub=False, pos=None, need=(),
+                 when=None):
+        self.opts, self.writes, self.sub = dict(opts or {}), dict(writes or {}), sub
+        self.inline, self.optional_sub, self.pos, self.need, self.when = inline, optional_sub, pos, need, when
 
 
-def _issues_readonly(args: list[str]) -> bool:
-    if not args:
-        return False
-    sub, rest = args[0], args[1:]
-    if sub in _ISSUES_READ:
-        return True
-    if sub == "fixed":
-        return set(rest) <= {"--github"}
-    return sub == "report" and "--dry-run" in rest
+def _choices(shared: dict, read: dict, write=(), **kw) -> Cmd:
+    """A positional action argument with choices (`list`, `create`, …): read is {choice: extra Cmd keywords}."""
+    return Cmd(opts=shared, sub={**{c: Cmd(opts=shared, **{**kw, **extra}) for c, extra in read.items()},
+                                 **{c: WRITE for c in write}}, inline=True, **kw)
 
 
-def _with_values(*opts: str):
-    """Only these options, each with a value that is no option itself (tofu_import_plan.py without --write)."""
-    def test(args: list[str]) -> bool:
-        pairs = list(zip(args[::2], args[1::2]))
-        return len(args) % 2 == 0 and all(o in opts and not v.startswith("-") for o, v in pairs)
-    return test
+def _n(count: int):
+    return lambda p: len(p) == count
 
 
-def _forget_dry_run(args: list[str]) -> bool:
-    """forget_host.py --dry-run only lists (GitHub issue #240): names or addresses, --site NAME, nothing else."""
-    rest, i = [], 0
-    while i < len(args):
-        if args[i] == "--site" and i + 1 < len(args) and not args[i + 1].startswith("-"):
-            i += 2
-            continue
-        rest.append(args[i])
-        i += 1
-    return "--dry-run" in rest and all(a == "--dry-run" or not a.startswith("-") for a in rest) and len(rest) > 1
+F, V, M, O = FLAG, VALUE, VALUES, OUT
+_PVE_SNAP = {"--older-than": V, "--prefix": V, "--dry-run": F, "--name": V, "--description": V, "--json": F,
+             "--no-start": F, "--site": V}
+_LXD_SNAP = {"--name": V, "--older-than": V, "--prefix": V, "--dry-run": F, "--json": F}
+_DRY = {"need": ("--dry-run",)}
+_MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V}
+_APPLY = {"--apply": F}
 
 
-READONLY_SCRIPTS = {
-    (_SCRIPTS_DIR, "check_env.py"): _only("--json"),
-    (_SCRIPTS_DIR, "upgrade_notes.py"): _only("--all", "--json"),
-    (_SCRIPTS_DIR, "init_repo.py"): _only("--sync-managed", "--dry-run", need=("--sync-managed", "--dry-run")),
-    (_SCRIPTS_DIR, "issues.py"): _issues_readonly,
-    (_SCRIPTS_DIR, "overview.py"): _only("--check", "--no-ansible", need=("--check",)),
-    (_SCRIPTS_DIR, "drift_report.py"): _only("--stale", need=("--stale",)),
-    (_SCRIPTS_DIR, "tofu_import_plan.py"): _with_values("--site", "--guest"),
-    (_SCRIPTS_DIR, "forget_host.py"): _forget_dry_run,
-    (PLUGIN_ROOT / "hooks", "update_check.py"): _only("--force"),
+def _pve_api_path(p: list[str]) -> bool:
+    """`proxmox_inventory.py get` and `pvesh get`: one API path, no query string, no reads of guest or backup files."""
+    return len(p) == 1 and bool(PVE_PATH_RE.fullmatch(p[0])) and ".." not in p[0] \
+        and not PVE_PATH_DENY_RE.search(p[0])
+
+
+PVE_PATH_RE = re.compile(r"/[A-Za-z0-9_./:@-]*")
+PVE_PATH_DENY_RE = re.compile(r"(file-read|file-restore|exec-status|/agent/exec|vncwebsocket|termproxy|spiceproxy)")
+
+# Script → its classification. A new script, subcommand or option needs an entry here (the coverage test names it);
+# entries for subcommands a script does not have (yet) are harmless.
+READONLY_SCRIPTS: dict[str, Cmd | str] = {
+    "check_env.py": Cmd(opts={"--json": F}, writes={"--keychain": F, "--store": V}),   # no argparse
+    "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
+    "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
+    "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
+    "guest_map.py": Cmd(opts={"--site": V, "--out": O, "--no-ansible": F}),
+    "init_repo.py": Cmd(opts={"--list-components": F, "--sync-managed": F, "--dry-run": F},
+                        writes={"--components": V, "--add-components": V, "--add-site": V, "--name-default-site": V,
+                                "--steps": V}, pos=False,
+                        when=lambda s, p: s in ({"--list-components"}, {"--sync-managed", "--dry-run"})),
+    "issues.py": Cmd(sub={
+        "add": WRITE, "resolve": WRITE, "reopen": WRITE,
+        "list": Cmd(opts={"--status": V, "--ideas": F, "--problems": F}),
+        "show": Cmd(pos=_n(1)),
+        "fixed": Cmd(opts={"--github": F}, writes=_APPLY),
+        "compact": Cmd(opts={"--older-than": V}, writes=_APPLY),   # without --apply it only lists
+        "template": Cmd(opts={"--kind": V}),
+        "migrate": Cmd(opts={"--dry-run": F}, **_DRY),
+        "report": Cmd(opts={"--dry-run": F, "--match": V, "--new": V, "--keep": V, "--force": F}, pos=True, **_DRY)}),
+    "lxd_snapshot.py": _choices(_LXD_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "restore": _DRY,
+                                            "rollback": _DRY, "prune": _DRY}, pos=True),
+    "nmap_scan.py": Cmd(opts={"--profile": V, "--top-ports": V, "--ports": V, "--interface": V, "-e": V,
+                              "--only-live": F, "--no-ping": F, "--tcp": F, "--arp": F, "--site": V,
+                              "--host-timeout": V, "--forget-missing": V, "--dry-run": F}, pos=True),   # scope: guard
+    "opnsense_api.py": Cmd(opts={"--site": V}, sub={
+        "info": Cmd(opts={"--no-write": F}, pos=True),
+        "audit": Cmd(opts={"--warn-days": V, "--no-write": F}, pos=True),
+        "backup": Cmd(writes={"--dest": V}, pos=True),   # config.xml into appliances.opnsense.backup_dir
+        "zabbix-agent": Cmd(sub={
+            "get": Cmd(pos=True),
+            "set": Cmd(opts={"--server": V, "--server-active": V, "--hostname": V, "--metadata": V, "--no-psk": F},
+                       writes=_APPLY, pos=True)}),
+        "haproxy-state": Cmd(opts={"--server": V, "--backend": V, "--state": V}, writes=_APPLY, pos=True),
+        "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
+                             "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
+        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True), "remove": WRITE}),
+        "get": Cmd(pos=True), "rules": Cmd(pos=True)}),   # GitHub issues #243, #244
+    "overview.py": Cmd(opts={"--out": O, "--check": F, "--no-ansible": F}),
+    "packer_vars.py": Cmd(opts={"--site": V, "--all": F, "--check": F, "--stdout": F},
+                          when=lambda s, p: bool(s & {"--check", "--stdout"})),   # else writes the Packer var files
+    "proxmox_inventory.py": Cmd(opts={"--secret": V, "--out": O, "--details": F, "--jobs": V, "--summary": F,
+                                      "--next-vmid": V, "--site": V, "--all-sites": F, "--ip": V, "--vlan": V},
+                                sub={"get": Cmd(opts={"--site": V, "--secret": V, "--param": V}, pos=_pve_api_path)},
+                                optional_sub=True),
+    "proxmox_to_inventory.py": Cmd(opts={"--vlan": V, "--range": V, "--type": V, "--node": V, "--group": V,
+                                         "--all-status": F, "--site": V}, writes={"--out": V}),
+    "pve_guest.py": _choices({"--json": F, "--timeout": V, "--site": V}, {"status": {}},
+                             write=("start", "shutdown", "stop"), pos=True),
+    "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
+    "pve_snapshot.py": _choices(_PVE_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "rollback": _DRY,
+                                            "restore": _DRY, "prune": _DRY}, pos=True),
+    "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
+                                   "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
+                                   "--recompute": F}, pos=True),
+    "scheduled_check.py": Cmd(sub={"status": Cmd(), "run": Cmd(), "install": WRITE, "uninstall": WRITE}),
+    "security_audit.py": Cmd(opts={"--site": V, "--host": V, "--no-mac": F, "--mac-updates": F, "--no-proxmox": F,
+                                   "--no-write": F, "--report": F, "--force": F, "--refresh": F}),
+    "ssh_probe.py": Cmd(opts={"--user": V, "--port": V, "--timeout": V, "--jobs": V, "--include-managed": F,
+                              "--draft": F, "--no-write": F, "--site": V}, pos=True),   # scope: guard
+    "tofu_import_plan.py": Cmd(opts={"--site": V, "--guest": V}, writes={"--write": F}),
+    "tofu_init.py": Cmd(opts={"--env": V, "--site": V, "--print": F}, need=("--print",)),
+    "tofu_to_inventory.py": WRITE,   # writes the generated inventory file
+    "upgrade_notes.py": Cmd(opts={"--all": F, "--json": F}, writes={"--decline": M, "--done": M}),
+    "zabbix_api.py": Cmd(sub={
+        "probe": WRITE,   # sends requests to any URL it is given
+        "check": Cmd(),
+        "discover": Cmd(opts={"--no-write": F}),
+        "problems": Cmd(opts={"--host": V, "--min": V}),
+        "plan": Cmd(opts={"--out": O, "--admin": F, "--rotate-psk": F}),   # the admin token too (#244 decision)
+        "apply": WRITE,
+        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F}, **_DRY),
+        "export": Cmd(opts={"--no-write": F}),
+        "report": Cmd(opts={"--no-write": F}),
+        "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
+        "maintenance": _choices(_MAINTENANCE, {"list": {}}, write=("start", "stop")),
+        "gate": Cmd(opts={"--phase": V, "--hosts": M, "--min": V, "--since": V, "--settle": V}),
+        "ack": WRITE,
+        "audit": Cmd(opts={"--no-write": F}),
+        "templates": Cmd(opts={"--branch": V}, writes={"--upstream": F}),   # --upstream downloads from GitHub
+        "template-fetch": WRITE,
+        "template-import": Cmd(opts={"--compare": F, "--admin": F, "--keep-missing": F}, pos=_n(1),
+                               need=("--compare",)),
+        # GitHub issues #244, #247 (generic reads: zabbix_api.py get only takes <object>.get methods)
+        "get": Cmd(opts={"--params": V, "--admin": F},
+                   pos=lambda p: len(p) == 1 and re.fullmatch(r"[a-z]+\.get", p[0]) is not None),
+        "groups": Cmd(opts={"--admin": F}),
+        "history": Cmd(), "trends": Cmd(), "events": Cmd(), "alerts": Cmd(), "auditlog": Cmd()}),
 }
-# anything a shell would interpret: a command list, pipe, redirection, substitution, variable, glob or comment
-SHELL_META_RE = re.compile(r"[;&|<>`$(){}\[\]*?~!#\\\n\r]")
-AUTO_ALLOW_REASON = ("homelab-manager guard: a read-only script of this plugin "
-                     "(permissions.auto_allow_readonly in homelab.yaml)")
+HOOK_SCRIPTS: dict[str, Cmd | str] = {"update_check.py": Cmd(opts={"--force": F})}   # no argparse
+# files that are no command line of their own: the wrapper (with_secrets_readonly) and hooks Claude Code runs;
+# modules without `if __name__ == "__main__"` (hmlib, zbxlib, zabbix_api.py's zbx_* parts) are libraries
+NOT_COMMANDS = {"with_secrets.py", "guard.py", "guard_files.py", "skill_problem.py"}
 
 
-def readonly_run(command: str, cwd: str) -> bool:
-    """`python3 <script> <args>` as one simple command, where the script is in the running plugin version (not
-    another cached one) and the arguments keep it read-only (READONLY_SCRIPTS)."""
-    if SHELL_META_RE.search(command):
+def args_readonly(cmd: Cmd | str, args: list[str], ctx: "ReadContext") -> bool:
+    """These arguments keep this plugin script (or subcommand) read-only (READONLY_SCRIPTS)."""
+    if not isinstance(cmd, Cmd):
         return False
+    seen: set[str] = set()
+    pos: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return False
+        if a.startswith("-") and a != "-":
+            name, eq, val = a.partition("=") if a.startswith("--") else (a, "", "")
+            kind = cmd.opts.get(name)
+            if name in cmd.writes or kind is None:
+                return False
+            i += 1
+            if kind == FLAG:
+                if eq:
+                    return False
+            elif kind == VALUES and not eq:
+                while i < len(args) and not args[i].startswith("-"):
+                    i += 1
+            elif not eq:
+                if i >= len(args) or (args[i].startswith("-") and args[i] != "-"):
+                    return False
+                val, i = args[i], i + 1
+            if kind == OUT and not ctx.writable(val, dash=True):
+                return False
+            seen.add(name)
+            continue
+        if cmd.sub is not None and not pos:
+            return args_readonly(cmd.sub.get(a, WRITE), args[:i] + args[i + 1:] if cmd.inline else args[i + 1:], ctx)
+        pos.append(a)
+        i += 1
+    if cmd.sub is not None and not cmd.optional_sub:
+        return False
+    pos_ok = cmd.pos(pos) if callable(cmd.pos) else (cmd.pos is True or not pos)
+    return bool(pos_ok) and all(n in seen for n in cmd.need) and (cmd.when is None or bool(cmd.when(seen, pos)))
+
+
+def plugin_script(word: str, ctx: "ReadContext") -> tuple[str, Cmd | str] | None:
+    """(name, classification) of the plugin script a path names, only in the running plugin version (not another
+    cached one); None for anything else."""
     try:
-        argv = shlex.split(command)
-    except ValueError:
-        return False
-    if len(argv) < 2 or argv[0] != "python3":
-        return False
-    p = Path(argv[1])
-    p = p if p.is_absolute() else Path(cwd) / p
-    try:
-        script = p.resolve(strict=True)
+        script = ctx.path(word).resolve(strict=True)
     except (OSError, RuntimeError):
+        return None
+    if not script.is_file():
+        return None
+    if script.parent == _SCRIPTS_DIR and script.name in READONLY_SCRIPTS:
+        return script.name, READONLY_SCRIPTS[script.name]
+    if script.parent == _SCRIPTS_DIR and script.name == "with_secrets.py":
+        return script.name, WRITE
+    if script.parent == _HOOKS_DIR and script.name in HOOK_SCRIPTS:
+        return script.name, HOOK_SCRIPTS[script.name]
+    return None
+
+
+SECRET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def python_readonly(args: list[str], ctx: "ReadContext", wrapped: bool = False) -> bool:
+    """`python3 <plugin script> <args>`: the script and its arguments are read-only. `python3 …/with_secrets.py
+    <secrets> -- <command>` runs a read-only plugin script or OpenTofu/Packer/Ansible read with any secrets."""
+    if not args or args[0].startswith("-"):
+        return False   # interpreter options (-I, -c, -m): no plugin script
+    found = plugin_script(args[0], ctx)
+    if found is None:
         return False
-    test = READONLY_SCRIPTS.get((script.parent, script.name))
-    return bool(test) and script.is_file() and test(argv[2:])
+    name, cmd = found
+    if name != "with_secrets.py":
+        return args_readonly(cmd, args[1:], ctx)
+    if wrapped or "--" not in args:
+        return False
+    sep = args.index("--")
+    names, inner = args[1:sep], args[sep + 1:]
+    if not names or not all(SECRET_NAME_RE.fullmatch(n) for n in names) or not inner:
+        return False
+    if inner[0] == "python3":
+        return python_readonly(inner[1:], ctx, wrapped=True)
+    return inner[0] in SECRET_PROGRAMS and words_readonly(inner, ctx)
+
+
+def scratch_roots() -> list[Path]:
+    """Claude Code's scratchpad and temporary files (/tmp/claude-<uid>, /private/tmp on macOS)."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return list(dict.fromkeys(p for p in (Path(f"/tmp/claude-{uid}").resolve(), Path(f"/private/tmp/claude-{uid}"))))
+
+
+class ReadContext:
+    """Where a read-only command runs: its working directory (followed through `cd`), the repository and the
+    directories it may read (repository, scratchpad, plugin) and write (repository, scratchpad)."""
+
+    def __init__(self, cwd: str, repo: Path):
+        self.cwd = Path(cwd)
+        self.repo = Path(repo).resolve()
+        self.scratch = scratch_roots()
+        self._managed: dict | None = None
+
+    def path(self, word: str) -> Path:
+        return Path(self.cwd, os.path.expanduser(word))
+
+    def resolved(self, word: str) -> Path:
+        try:
+            return self.path(word).resolve()
+        except (OSError, RuntimeError):
+            return Path(os.path.abspath(self.path(word)))
+
+    def cd(self, args: list[str]) -> bool:
+        """`cd DIR` to a directory that exists: later commands run there."""
+        if len(args) != 1 or args[0].startswith("-") or not self.resolved(args[0]).is_dir():
+            return False
+        self.cwd = self.resolved(args[0])
+        return True
+
+    def readable(self, word: str) -> bool:
+        """A file a read-only command may print: in the repository (not .git), the scratchpad or the plugin."""
+        pattern = os.path.expanduser(word)
+        targets = [word] + (glob.glob(pattern if os.path.isabs(pattern) else os.path.join(self.cwd, pattern))
+                            if any(c in word for c in "*?[") else [])
+        for t in targets:
+            p = self.resolved(t)
+            if p.is_relative_to(self.repo):
+                if ".git" in p.relative_to(self.repo).parts:
+                    return False
+            elif not any(p.is_relative_to(r) for r in self.scratch + [PLUGIN_ROOT]):
+                return False
+        return True
+
+    def writable(self, word: str, dash: bool = False) -> bool:
+        """A file a read-only command may write: in the repository (not .git, .claude or homelab.yaml) or the
+        scratchpad; `-` (stdout) where dash, /dev/null."""
+        if (dash and word == "-") or word == "/dev/null":
+            return True
+        if any(c in word for c in "*?["):
+            return False
+        p = self.resolved(word)
+        if p.is_relative_to(self.repo):
+            rel = p.relative_to(self.repo).parts
+            return not (set(rel) & {".git", ".claude"}) and p.name != "homelab.yaml"
+        return any(p.is_relative_to(r) for r in self.scratch)
+
+
+class SimpleCommand:
+    def __init__(self, conn: str):
+        self.conn = conn                                  # what joins it to the one before: "", ";", "&&", "||", "|"
+        self.words: list[str] = []                        # without quotes
+        self.globs: list[bool] = []                       # the word has an unquoted *, ? or [
+        self.redirs: list[tuple[str, str, str]] = []      # (fd, op, target): op ">", ">>", "<" or ">&" (a dup)
+
+
+class CommandLine:
+    """A command line split the way the shell does, for the auto-allow: simple commands joined by `;`, newlines,
+    `&&`, `||` and `|`, their words without quotes, and redirections. ok is False for anything else, which is
+    never auto-allowed: substitutions, variables, subshells, groups, heredocs, process substitution, background
+    jobs, comments, brace expansion, `~user`."""
+
+    def __init__(self, text: str):
+        self.cmds: list[SimpleCommand] = []
+        self.ok = self.parse(text)
+
+    def parse(self, s: str) -> bool:
+        n, i = len(s), 0
+        cur = SimpleCommand("")
+        word: list[str] = []
+        in_word = quoted = glob_ = False
+        redir: tuple[str, str] | None = None
+
+        def end_word() -> bool:
+            nonlocal word, in_word, quoted, glob_, redir
+            if in_word:
+                w = "".join(word)
+                if redir:
+                    if glob_:
+                        return False
+                    cur.redirs.append((redir[0], redir[1], w))
+                    redir = None
+                else:
+                    cur.words.append(w)
+                    cur.globs.append(glob_)
+            word, in_word, quoted, glob_ = [], False, False, False
+            return True
+
+        def end_cmd(conn: str) -> bool:
+            nonlocal cur
+            if not end_word() or redir:
+                return False
+            if not (cur.words or cur.redirs):   # nothing before this separator
+                return conn == ";" and cur.conn not in ("&&", "||", "|")
+            self.cmds.append(cur)
+            cur = SimpleCommand(conn)
+            return True
+
+        while i < n:
+            c = s[i]
+            if c == "\\":
+                if s.startswith("\\\n", i):
+                    i += 2
+                    continue
+                if i + 1 >= n:
+                    return False
+                word.append(s[i + 1])
+                in_word = quoted = True
+                i += 2
+            elif c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    return False
+                word.append(s[i + 1:j])
+                in_word = quoted = True
+                i = j + 1
+            elif c == '"':
+                j = i + 1
+                while j < n and s[j] != '"':
+                    if s[j] in "$`":
+                        return False
+                    if s[j] == "\\" and j + 1 < n and s[j + 1] in '"\\\n':
+                        word.append(s[j + 1] if s[j + 1] != "\n" else "")
+                        j += 2
+                        continue
+                    word.append(s[j])
+                    j += 1
+                if j >= n:
+                    return False
+                in_word = quoted = True
+                i = j + 1
+            elif c in " \t":
+                if not end_word():
+                    return False
+                i += 1
+            elif c in ";\n":
+                if s.startswith(";;", i) or not end_cmd(";"):
+                    return False
+                i += 1
+            elif c == "&":
+                if s.startswith("&&", i):
+                    if not end_cmd("&&"):
+                        return False
+                    i += 2
+                elif s.startswith("&>", i) and not redir:   # &> file, &>> file: stdout and stderr
+                    if not end_word():
+                        return False
+                    op = ">>" if s.startswith("&>>", i) else ">"
+                    redir, i = ("&", op), i + 1 + len(op)
+                else:
+                    return False   # a background job
+            elif c == "|":
+                if s.startswith("||", i):
+                    if not end_cmd("||"):
+                        return False
+                    i += 2
+                elif s.startswith("|&", i):
+                    return False
+                else:
+                    if not end_cmd("|"):
+                        return False
+                    i += 1
+            elif c in "<>":
+                if redir:
+                    return False
+                if in_word and not quoted and not glob_ and "".join(word).isdigit():
+                    fd = "".join(word)
+                    word, in_word = [], False
+                else:
+                    if not end_word():
+                        return False
+                    fd = "0" if c == "<" else "1"
+                if s.startswith(("<<", "<>", "<&", "<(", ">(", "<|"), i):
+                    return False
+                if s.startswith(">&", i):
+                    m = re.match(r"\d+|-", s[i + 2:])
+                    if not m:
+                        return False
+                    cur.redirs.append((fd, ">&", m.group(0)))
+                    i += 2 + len(m.group(0))
+                    continue
+                op = ">>" if s.startswith(">>", i) else c
+                i += 2 if s.startswith((">>", ">|"), i) else 1
+                redir = (fd, op)
+            elif c in "()`${}":
+                return False
+            elif c == "#" and not in_word:
+                return False
+            elif c == "~" and not in_word:
+                if i + 1 < n and s[i + 1] not in "/ \t\n;|&<>":
+                    return False   # ~user, ~+
+                word.append(os.path.expanduser("~"))
+                in_word = True
+                i += 1
+            elif c == "!" and not in_word and (i + 1 >= n or s[i + 1] in " \t\n"):
+                return False
+            else:
+                if c in "*?[":
+                    glob_ = True
+                word.append(c)
+                in_word = True
+                i += 1
+        return end_cmd(";")
+
+
+def readonly_command(command: str, cwd: str) -> bool:
+    """Every simple command of the command line only reads (permissions.auto_allow_readonly): a plugin script in a
+    read-only mode (READONLY_SCRIPTS), also under with_secrets.py, a common local read, a remote read on an inventory
+    host; redirection only into the repository or the scratchpad. Anything this cannot verify is no read."""
+    line = CommandLine(command)
+    root = hmlib.find_repo_root(cwd)
+    if not line.ok or not line.cmds or not root:
+        return False
+    ctx = ReadContext(cwd, root)
+    for k, c in enumerate(line.cmds):
+        for fd, op, target in c.redirs:
+            if op == ">&" or (op == "<" and ctx.readable(target)) or (op != "<" and ctx.writable(target)):
+                continue
+            return False
+        if any(g and w[:1] in "-*?[" for w, g in zip(c.words, c.globs)):
+            return False   # a glob that can expand into options
+        if not c.words:
+            continue
+        if c.words[0] == "cd":
+            piped = c.conn == "|" or (k + 1 < len(line.cmds) and line.cmds[k + 1].conn == "|")
+            if piped or c.redirs or not ctx.cd(c.words[1:]):
+                return False
+            continue
+        if not words_readonly(c.words, ctx):
+            return False
+    return True
+
+
+def words_readonly(words: list[str], ctx: ReadContext) -> bool:
+    """One simple command (its words, without wrappers or variable assignments) only reads."""
+    if not words or ASSIGNMENT_RE.match(words[0]):
+        return False
+    if words[0] == "python3":
+        return python_readonly(words[1:], ctx)
+    return False
+
+
+AUTO_ALLOW_REASON = ("homelab-manager guard: a read-only command (permissions.auto_allow_readonly in homelab.yaml)")
+
+
+def is_readonly(command: str, cwd: str) -> bool:
+    """readonly_command, where an error means no (normal permission handling), not the guard's fail-closed ask."""
+    try:
+        return readonly_command(command, cwd)
+    except OutOfTime:
+        return False
+    except Exception:   # noqa: BLE001 — a bug in the auto-allow must never allow
+        return False
 
 
 def auto_allow_readonly(cwd: str) -> bool:
@@ -1670,7 +2103,7 @@ def check_payload(payload) -> dict | None:
         raise ValueError("command is not a string")
     cwd = payload.get("cwd") or os.getcwd()
     out = decide(opted_in(evaluate(command, cwd), cwd))
-    if out is None and readonly_run(command, cwd) and auto_allow_readonly(cwd):   # a finding always wins
+    if out is None and auto_allow_readonly(cwd) and is_readonly(command, cwd):   # a finding always wins
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                        "permissionDecisionReason": AUTO_ALLOW_REASON}}
     return out

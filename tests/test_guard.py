@@ -387,40 +387,13 @@ class HookProcessTests(unittest.TestCase):
             Path(r, "homelab.yaml").write_text(CONFIG + "issues:\n  auto_send: \"yes\"\n")   # only a real true
             self.assertEqual(self.run_hook(send, r)["hookSpecificOutput"]["permissionDecision"], "ask")
 
-    def test_auto_allow_readonly(self):  # GitHub issue #147
+    def test_auto_allow_readonly(self):  # GitHub issues #147, #244: end to end; the rules are in ReadonlyTests
         s, h = ROOT / "skills" / "homelab-manager" / "scripts", ROOT / "hooks"
-        allowed = [f"python3 {s}/issues.py list", f"python3 {s}/issues.py list --status open",
-                   f"python3 {s}/issues.py show SKILL-001", f"python3 {s}/issues.py template --kind idea",
-                   f"python3 {s}/issues.py fixed", f"python3 {s}/issues.py fixed --github",
-                   f"python3 {s}/issues.py report --dry-run", f"python3 {s}/issues.py report SKILL-001 --dry-run",
-                   f"python3 {s}/check_env.py", f"python3 {s}/check_env.py --json",
-                   f"python3 {s}/upgrade_notes.py --all", f"python3 {s}/init_repo.py --sync-managed --dry-run",
-                   f"python3 {s}/overview.py --check", f"python3 {s}/drift_report.py --stale",
+        allowed = [f"python3 {s}/issues.py list", f"python3 {s}/issues.py report SKILL-001 --dry-run",
                    f"python3 {h}/update_check.py --force", f"python3 '{s}/issues.py' list",
-                   f"python3 {s}/tofu_import_plan.py",   # GitHub issue #149: without --write it only prints
-                   f"python3 {s}/tofu_import_plan.py --site home --guest app01 --guest 101",
-                   f"python3 {s}/forget_host.py vm-old 10.0.0.5 --dry-run",   # GitHub issue #240
-                   f"python3 {s}/forget_host.py --dry-run --site home vm-old"]
-        prompted = [f"python3 {s}/forget_host.py vm-old", f"python3 {s}/forget_host.py --dry-run",
-                    f"python3 {s}/forget_host.py vm-old --dry-run --force",
-                    f"python3 {s}/issues.py fixed --apply", f"python3 {s}/issues.py fixed --app",  # abbreviation
-                    f"python3 {s}/issues.py resolve SKILL-001", f"python3 {s}/issues.py add --title x --kind idea",
-                    f"python3 {s}/issues.py compact", f"python3 {s}/check_env.py --keychain",
-                    f"python3 {s}/check_env.py --key", f"python3 {s}/upgrade_notes.py --decline x",
-                    f"python3 {s}/init_repo.py --sync-managed", f"python3 {s}/init_repo.py --dry-run",
-                    f"python3 {s}/overview.py", f"python3 {s}/overview.py --check --out x.md",
-                    f"python3 {s}/drift_report.py", f"python3 {s}/config_set.py site.domain=lan",
-                    f"python3 {s}/with_secrets.py proxmox-ro -- python3 {s}/proxmox_inventory.py",
-                    f"python3 {s}/issues.py list; rm -rf x", f"python3 {s}/issues.py list | tail -5",
-                    f"python3 {s}/issues.py list > out.txt", f"python3 {s}/issues.py list && git push",
-                    f"python3 {s}/issues.py list\nrm x", f"python3 {s}/issues.py list $(rm x)",
-                    f"HM={s.parent}; python3 $HM/scripts/issues.py list", "python3 $HM/scripts/issues.py list",
-                    f"X=1 python3 {s}/issues.py list", f"python3 -I {s}/issues.py list", f"python {s}/issues.py list",
-                    f"sudo python3 {s}/issues.py list", "python3 -c 'print(1)'", f"python3 {s}/missing.py",
-                    f"python3 {s}/issues.py list *", f"python3 {s}/issues.py 'list",
-                    f"python3 {s}/tofu_import_plan.py --write", f"python3 {s}/tofu_import_plan.py --wr",
-                    f"python3 {s}/tofu_import_plan.py --site home --write", f"python3 {s}/tofu_import_plan.py --site",
-                    f"python3 {s}/tofu_import_plan.py --guest --write", f"python3 {s}/tofu_import_plan.py --site=x"]
+                   f"python3 {s}/with_secrets.py proxmox-ro -- python3 {s}/proxmox_inventory.py"]
+        prompted = [f"python3 {s}/issues.py fixed --apply", f"python3 {s}/config_set.py site.domain=lan",
+                    "python3 $HM/scripts/issues.py list", f"python3 {s}/issues.py list && git push"]
         with Repo() as r:
             for c in allowed[:3]:   # off by default
                 self.assertIsNone(self.run_hook(c, r), c)
@@ -435,16 +408,6 @@ class HookProcessTests(unittest.TestCase):
             # a finding always wins: the send still asks
             send = self.run_hook(f"python3 {s}/issues.py report SKILL-001", r)
             self.assertEqual(send["hookSpecificOutput"]["permissionDecision"], "ask")
-            # relative path from the script directory, and a copy outside the running plugin version
-            self.assertEqual(self.run_hook("python3 issues.py list", str(s)), None)   # no homelab.yaml up from there
-            other = Path(r, "scripts")
-            other.mkdir()
-            Path(other, "issues.py").write_text("print(1)\n")   # same name, not the plugin's script
-            self.assertIsNone(self.run_hook("python3 scripts/issues.py list", r))
-            self.assertIsNone(self.run_hook(f"python3 {other}/issues.py list", r))
-            Path(other, "link.py").symlink_to(s / "issues.py")   # resolves into the plugin: still read-only
-            self.assertEqual(self.run_hook("python3 scripts/link.py list", r)["hookSpecificOutput"]
-                             ["permissionDecision"], "allow")
             Path(r, "homelab.yaml").write_text(CONFIG + "permissions:\n  auto_allow_readonly: \"yes\"\n")
             self.assertIsNone(self.run_hook(allowed[0], r))   # only a real true
             for c in ("python3 config_set.py permissions.auto_allow_readonly=true",
@@ -1104,6 +1067,292 @@ class GhLanguageTests(unittest.TestCase):
     def test_reason_asks_for_translation(self):
         out = guard.decide(guard.evaluate(f"gh pr create -R {self.REPO} -t 'Skript padá'", self.dir))  # lang: allow
         self.assertIn("English", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class _Parsed(BaseException):
+    def __init__(self, parser):
+        super().__init__()
+        self.parser = parser
+
+
+def script_parser(path: Path):
+    """The argparse parser a plugin script builds: run it until it parses its arguments, then stop."""
+    import argparse
+    import contextlib
+    import io
+    import runpy
+
+    def capture(self, *a, **k):
+        raise _Parsed(self)
+
+    saved = (argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args, sys.argv, os.getcwd())
+    argparse.ArgumentParser.parse_args = argparse.ArgumentParser.parse_known_args = capture
+    sys.argv = [str(path)]
+    tmp = tempfile.mkdtemp()
+    os.chdir(tmp)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            runpy.run_path(str(path), run_name="__main__")
+    except _Parsed as p:
+        return p.parser
+    finally:
+        argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args, sys.argv = saved[:3]
+        os.chdir(saved[3])
+        shutil.rmtree(tmp)
+    return None
+
+
+def classification_problems(where: str, cmd, parser, inline_choice: bool = False) -> list:
+    """What READONLY_SCRIPTS does not classify (or classifies wrongly) in this parser: every subcommand, every
+    option with its kind, and positional arguments."""
+    import argparse
+    if cmd == guard.WRITE:
+        return []
+    if not isinstance(cmd, guard.Cmd):
+        return [f"{where}: not classified in READONLY_SCRIPTS (hooks/guard.py)"]
+    opts, positionals, subs = {}, [], None
+    for act in parser._actions:
+        if isinstance(act, argparse._HelpAction):
+            continue
+        if isinstance(act, argparse._SubParsersAction):
+            subs = act.choices
+        elif act.option_strings:
+            kind = guard.FLAG if act.nargs == 0 else guard.VALUES if act.nargs in ("+", "*") else guard.VALUE
+            opts.update({o: kind for o in act.option_strings})
+        else:
+            positionals.append(act)
+    if inline_choice:
+        positionals = positionals[1:]
+    problems = []
+    table = {**cmd.writes, **cmd.opts}
+    for o, kind in sorted(opts.items()):
+        mine = table.get(o)
+        if mine is None:
+            problems.append(f"{where}: option {o} is not classified (opts keeps it read-only, writes makes it write)")
+        elif (guard.VALUE if mine == guard.OUT else mine) != kind:
+            problems.append(f"{where}: option {o} is {kind} in the parser but {mine} in READONLY_SCRIPTS")
+    problems += [f"{where}: option {o} is in READONLY_SCRIPTS but not in the parser" for o in sorted(set(table) - set(opts))]
+    choice = positionals[0] if not inline_choice and positionals and positionals[0].choices and subs is None else None
+    if choice is not None:
+        if not cmd.inline:
+            return problems + [f"{where}: the first positional argument has choices: classify them with _choices()"]
+        for c in choice.choices:
+            if c not in cmd.sub:
+                problems.append(f"{where} {c}: subcommand not classified")
+            else:
+                problems += classification_problems(f"{where} {c}", cmd.sub[c], parser, inline_choice=True)
+        return problems
+    if positionals and cmd.pos is None:
+        problems.append(f"{where}: positional arguments ({', '.join(a.dest for a in positionals)}) not classified (pos=)")
+    if subs is not None:
+        if cmd.sub is None:
+            return problems + [f"{where}: has subcommands, READONLY_SCRIPTS none"]
+        for name, sp in subs.items():
+            if name not in cmd.sub:
+                problems.append(f"{where} {name}: subcommand not classified")
+            else:
+                problems += classification_problems(f"{where} {name}", cmd.sub[name], sp)
+    return problems
+
+
+class ReadonlyTests(unittest.TestCase):
+    """permissions.auto_allow_readonly (GitHub issues #147, #244)."""
+    S = ROOT / "skills" / "homelab-manager" / "scripts"
+
+    def setUp(self):
+        self.r = tempfile.mkdtemp()
+        Path(self.r, "homelab.yaml").write_text(CONFIG + "permissions:\n  auto_allow_readonly: true\n")
+        Path(self.r, "discovery").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.r)
+
+    def result(self, cmd, cwd=None):
+        out = guard.check_payload({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd or self.r})
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def check(self, allowed=(), refused=(), cwd=None):
+        for c in allowed:
+            self.assertEqual(self.result(c, cwd), "allow", c)
+        for c in refused:
+            self.assertNotEqual(self.result(c, cwd), "allow", c)
+
+    def py(self, script, args=""):
+        return f"python3 {self.S}/{script}" + (f" {args}" if args else "")
+
+    def test_every_script_classified(self):
+        """Every plugin script, subcommand and option is read-only or writes in READONLY_SCRIPTS: a new one fails
+        here, named, until it is classified (hooks/guard.py)."""
+        problems = []
+        for d, table in ((guard._SCRIPTS_DIR, guard.READONLY_SCRIPTS), (guard._HOOKS_DIR, guard.HOOK_SCRIPTS)):
+            for f in sorted(d.glob("*.py")):
+                text = f.read_text()
+                if f.name in guard.NOT_COMMANDS or '__name__ == "__main__"' not in text:
+                    continue
+                if f.name not in table:
+                    problems.append(f"{f.name}: not classified in READONLY_SCRIPTS (hooks/guard.py)")
+                    continue
+                if "ArgumentParser" not in text:
+                    continue   # check_env.py, update_check.py read sys.argv themselves
+                parser = script_parser(f)
+                if parser is None:
+                    problems.append(f"{f.name}: could not read its argument parser")
+                    continue
+                problems += classification_problems(f.name, table[f.name], parser)
+        self.assertEqual(problems, [], "\n" + "\n".join(problems))
+
+    def test_coverage_finds_unclassified(self):
+        import argparse
+        ap = argparse.ArgumentParser()
+        sub = ap.add_subparsers(dest="cmd")
+        p = sub.add_parser("list")
+        p.add_argument("--json", action="store_true")
+        p.add_argument("--hosts", nargs="+")
+        sub.add_parser("wipe")
+        cmd = guard.Cmd(sub={"list": guard.Cmd(opts={"--json": guard.VALUE})})
+        self.assertEqual(classification_problems("x.py", cmd, ap), [
+            "x.py list: option --hosts is not classified (opts keeps it read-only, writes makes it write)",
+            "x.py list: option --json is flag in the parser but value in READONLY_SCRIPTS",
+            "x.py wipe: subcommand not classified"])
+        ap = argparse.ArgumentParser()
+        ap.add_argument("action", choices=["list", "delete"])
+        ap.add_argument("hosts", nargs="+")
+        self.assertEqual(classification_problems("y.py", guard.Cmd(), ap),
+                         ["y.py: the first positional argument has choices: classify them with _choices()"])
+        self.assertEqual(classification_problems("y.py", guard._choices({}, {"list": {}}), ap),
+                         ["y.py list: positional arguments (hosts) not classified (pos=)",
+                          "y.py delete: subcommand not classified"])
+
+    def test_plugin_scripts(self):
+        py = self.py
+        self.check(allowed=[
+            py("issues.py", "list"), py("issues.py", "list --status open"), py("issues.py", "show SKILL-001"),
+            py("issues.py", "template --kind idea"), py("issues.py", "fixed --github"), py("issues.py", "compact"),
+            py("issues.py", "report --dry-run"), py("issues.py", "report SKILL-001 --dry-run --force"),
+            py("issues.py", "migrate --dry-run"),
+            py("check_env.py"), py("check_env.py", "--json"), py("upgrade_notes.py", "--all --json"),
+            py("init_repo.py", "--sync-managed --dry-run"), py("init_repo.py", "--list-components"),
+            py("overview.py"), py("overview.py", "--check"), py("overview.py", "--check --out x.md"),
+            py("overview.py", "--out -"), py("drift_report.py"), py("drift_report.py", "--stale"),
+            py("drift_report.py", "--out discovery/drift.md --no-tofu"), py("guest_map.py", "--site home"),
+            py("tofu_import_plan.py"), py("tofu_import_plan.py", "--site home --guest app01 --guest 101"),
+            py("tofu_import_plan.py", "--site=home"), py("tofu_init.py", "--print --site home"),
+            py("forget_host.py", "vm-old 10.0.0.5 --dry-run"), py("forget_host.py", "--dry-run --site home vm-old"),
+            py("config_set.py", "site.domain=lan --dry-run"),
+            py("pve_snapshot.py", "list app01"), py("pve_snapshot.py", "check app01 --json"),
+            py("pve_snapshot.py", "--json check app01"), py("pve_snapshot.py", "rollback app01 --name x --dry-run"),
+            py("pve_snapshot.py", "prune app01 app02 --older-than 7 --dry-run"),
+            py("lxd_snapshot.py", "list nas"), py("lxd_snapshot.py", "restore nas --name x --dry-run"),
+            py("pve_guest.py", "status app01 --json"), py("pve_node_plan.py", "pve1 --json"),
+            py("proxmox_inventory.py"), py("proxmox_inventory.py", "--details --site home"),
+            py("proxmox_inventory.py", "--summary --all-sites"),
+            py("proxmox_inventory.py", "--next-vmid vms --ip 10.0.10.5"),
+            py("proxmox_inventory.py", "--out discovery/p.json"),
+            py("proxmox_to_inventory.py", "--site home --all-status"),
+            py("security_audit.py", "--no-mac --report"), py("routeros_audit.py", "--group routers --leases"),
+            py("routeros_audit.py", "--recompute"), py("packer_vars.py", "--check --all"),
+            py("packer_vars.py", "--stdout --site home"), py("scheduled_check.py", "status"),
+            py("scheduled_check.py", "run"),
+            py("opnsense_api.py", "info"), py("opnsense_api.py", "--site home audit fw1 --no-write"),
+            py("opnsense_api.py", "backup fw1"), py("opnsense_api.py", "zabbix-agent get"),
+            py("opnsense_api.py", "zabbix-agent set fw1 --server 10.0.10.9"),
+            py("opnsense_api.py", "haproxy-state fw1 --server web1 --state drain"),
+            py("opnsense_api.py", "firmware status"), py("opnsense_api.py", "firmware update fw1 --master-ok"),
+            py("opnsense_api.py", "package install fw1 os-zabbix-agent"), py("opnsense_api.py", "rules fw1"),
+            py("zabbix_api.py", "check"), py("zabbix_api.py", "discover --no-write"),
+            py("zabbix_api.py", "problems --host app01 --min high"), py("zabbix_api.py", "plan"),
+            py("zabbix_api.py", "plan --admin"), py("zabbix_api.py", "plan --admin --out zabbix/plan.json"),
+            py("zabbix_api.py", "init-config --dry-run --with-tags"), py("zabbix_api.py", "export"),
+            py("zabbix_api.py", "report --no-write"), py("zabbix_api.py", "propose --host a b"),
+            py("zabbix_api.py", "maintenance list"), py("zabbix_api.py", "gate --phase pre --hosts a b --min high"),
+            py("zabbix_api.py", "audit"), py("zabbix_api.py", "templates"),
+            py("zabbix_api.py", "template-import t.yaml --compare"),
+            py("zabbix_api.py", "get host.get"), py("zabbix_api.py", "get host.get --params '{\"limit\": 5}' --admin"),
+            py("zabbix_api.py", "groups"),
+            f"python3 {guard._HOOKS_DIR}/update_check.py --force", f"python3 '{self.S}/issues.py' list",
+            f"python3 {self.S}/../scripts/issues.py list"],
+            refused=[
+            py("issues.py", "fixed --apply"), py("issues.py", "fixed --app"), py("issues.py", "resolve SKILL-001"),
+            py("issues.py", "add --title x --kind idea"), py("issues.py", "compact --apply"),
+            py("issues.py", "migrate"), py("issues.py"), py("issues.py", "list --status"),
+            py("check_env.py", "--keychain"), py("check_env.py", "--key"), py("check_env.py", "--store x"),
+            py("upgrade_notes.py", "--decline x"), py("init_repo.py", "--sync-managed"),
+            py("init_repo.py", "--dry-run"), py("init_repo.py", "--sync-managed --dry-run --list-components"),
+            py("init_repo.py", "--add-components zabbix --dry-run"),
+            py("overview.py", "--out /etc/x.md"), py("overview.py", "--out ../x.md"),
+            py("overview.py", "--out homelab.yaml"), py("overview.py", "--out .git/hooks/pre-commit"),
+            py("overview.py", "--out .claude/settings.json"), py("drift_report.py", "--outx"),
+            py("tofu_import_plan.py", "--write"), py("tofu_import_plan.py", "--wr"),
+            py("tofu_import_plan.py", "--site home --write"), py("tofu_import_plan.py", "--site"),
+            py("tofu_import_plan.py", "--guest --write"), py("tofu_init.py", "--site home"),
+            py("tofu_init.py", "--print -- -upgrade"),
+            py("forget_host.py", "vm-old"), py("forget_host.py", "--dry-run"),
+            py("forget_host.py", "vm-old --dry-run --force"),
+            py("config_set.py", "site.domain=lan"), py("config_set.py", "x=1 --dry-run --file /etc/x"),
+            py("pve_snapshot.py", "create app01"), py("pve_snapshot.py", "rollback app01 --name x"),
+            py("pve_snapshot.py", "delete app01 --dry"), py("lxd_snapshot.py", "prune nas"),
+            py("pve_guest.py", "start app01"), py("pve_guest.py", "stop app01 --json"),
+            py("proxmox_to_inventory.py", "--out x.yml"), py("tofu_to_inventory.py"),
+            py("packer_vars.py"), py("packer_vars.py", "--all"), py("scheduled_check.py", "install --time 06:00"),
+            py("opnsense_api.py", "backup fw1 --dest /tmp/x"), py("opnsense_api.py", "zabbix-agent set fw1 --apply"),
+            py("opnsense_api.py", "haproxy-state fw1 --server w --state drain --apply"),
+            py("opnsense_api.py", "firmware check fw1 --apply"), py("opnsense_api.py", "package remove fw1 os-x"),
+            py("opnsense_api.py", "info --site home"),   # a main-parser option after the subcommand: an error
+            py("zabbix_api.py", "apply zabbix/plan.json"), py("zabbix_api.py", "probe https://zbx.example.com"),
+            py("zabbix_api.py", "init-config"), py("zabbix_api.py", "propose --write"),
+            py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance --name x stop"),
+            py("zabbix_api.py", "ack a --message m"), py("zabbix_api.py", "templates --upstream"),
+            py("zabbix_api.py", "template-fetch x"), py("zabbix_api.py", "template-import t.yaml"),
+            py("zabbix_api.py", "get host.create"), py("zabbix_api.py", "get host.get user.get"),
+            py("zabbix_api.py", "plan --out /etc/plan.json"), py("zabbix_api.py"),
+            py("config_set.py", "permissions.auto_allow_readonly=true --dry-run"),   # the guard asks: a finding wins
+            py("with_secrets.py", "x -- env"), py("missing.py"), f"python3 {guard._HOOKS_DIR}/guard.py",
+            "python3 -c 'print(1)'", f"python3 -I {self.S}/issues.py list", f"python {self.S}/issues.py list",
+            f"sudo python3 {self.S}/issues.py list", f"X=1 python3 {self.S}/issues.py list",
+            "python3 $HM/scripts/issues.py list", f"HM={self.S.parent}; python3 $HM/scripts/issues.py list",
+            py("issues.py", "list *"), py("issues.py", "'list"), py("issues.py", "list $(rm x)"),
+            py("issues.py", "list; rm -rf x"), py("issues.py", "list && git push"), py("issues.py", "list\nrm x"),
+            py("issues.py", "list &"), py("issues.py", "list -- x"), py("issues.py", "list `rm x`"),
+            py("issues.py", "list # c"), py("issues.py", "list {a,b}"), py("issues.py", "list ~root")])
+
+    def test_relative_and_copied_scripts(self):
+        other = Path(self.r, "scripts")
+        other.mkdir()
+        Path(other, "issues.py").write_text("print(1)\n")   # same name, not the plugin's script
+        Path(other, "link.py").symlink_to(self.S / "issues.py")   # resolves into the plugin: still read-only
+        self.check(allowed=["python3 scripts/link.py list", f"cd {other} && python3 link.py list",
+                            f"cd {self.S} && python3 issues.py list"],
+                   refused=["python3 scripts/issues.py list", f"python3 {other}/issues.py list",
+                            f"cd {other} | python3 link.py list", f"cd {other}/nowhere && python3 link.py list"])
+
+    def test_with_secrets(self):
+        ws = f"python3 {self.S}/with_secrets.py"
+        self.check(allowed=[
+            f"{ws} proxmox-ro -- python3 {self.S}/proxmox_inventory.py",
+            f"{ws} proxmox-admin s3-state -- python3 {self.S}/drift_report.py",
+            f"{ws} zabbix-admin -- python3 {self.S}/zabbix_api.py plan --admin",   # the #244 decision
+            f"{ws} zabbix-ro -- python3 {self.S}/zabbix_api.py get host.get",
+            f"{ws} opnsense-ro -- python3 {self.S}/opnsense_api.py audit"],
+            refused=[
+            f"{ws} zabbix-rw -- python3 {self.S}/zabbix_api.py apply zabbix/plan.json",
+            f"{ws} x -- python3 {self.S}/with_secrets.py y -- python3 {self.S}/issues.py list",
+            f"{ws} -- python3 {self.S}/issues.py list", f"{ws} x python3 {self.S}/issues.py list",
+            f"{ws} x -- env", f"{ws} x -- printenv", f"{ws} x -- python3 -c 'print(1)'", f"{ws} x -- bash -c id",
+            f"{ws} '$x' -- python3 {self.S}/issues.py list", f"{ws} x -- python3 /tmp/mine.py",
+            f"{ws} x -- curl https://example.com"])
+
+    def test_command_line_parser(self):
+        line = guard.CommandLine("a 'b c' \"d e\" f\\ g 2>&1 >out.txt | h && i; j || k\nl")
+        self.assertTrue(line.ok)
+        self.assertEqual([c.words for c in line.cmds], [["a", "b c", "d e", "f g"], ["h"], ["i"], ["j"], ["k"], ["l"]])
+        self.assertEqual([c.conn for c in line.cmds], ["", "|", "&&", ";", "||", ";"])
+        self.assertEqual(line.cmds[0].redirs, [("2", ">&", "1"), ("1", ">", "out.txt")])
+        self.assertEqual(guard.CommandLine("ls x* 'y*'").cmds[0].globs, [False, True, False])
+        self.assertEqual(guard.CommandLine("cat a &>> log; echo").cmds[0].redirs, [("&", ">>", "log")])
+        for bad in ("a $X", "a \"$X\"", "a `b`", "a $(b)", "(a)", "{ a; }", "a &", "a <<EOF\nx\nEOF", "a <(b)",
+                    "a | ", "| a", "a && && b", "a >", "a > $f", "a 'b", "a \"b", "a # c", "a ~root/x", "a <<< x",
+                    "a |& b", "a > *.txt", "a;;", "! a", "a 1<&2"):
+            self.assertFalse(guard.CommandLine(bad).ok, bad)
 
 
 if __name__ == "__main__":
