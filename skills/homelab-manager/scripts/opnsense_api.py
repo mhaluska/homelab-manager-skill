@@ -20,6 +20,9 @@ Writes (the read-write key, secret opnsense-<fw>-rw): each only shows what it wo
     opnsense_api.py firmware check FW ... [--apply]          refresh the update status from the mirror
     opnsense_api.py firmware update FW [--master-ok] [--apply]   config backup, update, wait for the reboot, verify
     opnsense_api.py package install FW PKG [--apply]         a plugin (os-…) on an up-to-date base; never a removal
+    opnsense_api.py package remove FW PKG [--critical-ok] [--apply]   DESTRUCTIVE: config backup, remove, verify;
+                                                             refuses os-haproxy on a HAProxy box and the Zabbix agent of
+                                                             a Zabbix host without --critical-ok (#243)
 
 FW: names from appliances.opnsense.firewalls in homelab.yaml (default: every firewall, or those of --site).
 Secrets come only from the environment with_secrets.py fills (kind env, value KEY:SECRET), e.g.
@@ -1625,6 +1628,99 @@ def cmd_package_install(cfg, a) -> int:
     return 0 if verify_services(c, [a.package], start=True) else 1
 
 
+def in_zabbix(cfg: dict, fw: dict) -> str:
+    """Why the firewall counts as a Zabbix host ("" when it doesn't): its name or zabbix_host in discovery/zabbix.json
+    (zabbix_api.py discover), else zabbix_host set in homelab.yaml when there is no such file."""
+    want = {fw["name"], str(fw.get("zabbix_host") or "")} - {""}
+    path = hmlib.discovery_file(cfg["_root"], "zabbix")
+    try:
+        doc = json.loads(path.read_text()) if path.is_file() else None
+    except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict):
+        return f"zabbix_host {fw['zabbix_host']} is set in homelab.yaml" if fw.get("zabbix_host") else ""
+    hosts = doc.get("hosts") if isinstance(doc.get("hosts"), dict) else {}
+    others = doc.get("unmatched_in_scope") if isinstance(doc.get("unmatched_in_scope"), list) else []
+    for key, h in [*hosts.items(), *(("", h) for h in others)]:
+        names = {key} | ({str(h.get("host") or ""), str(h.get("name") or "")} if isinstance(h, dict) else set())
+        if want & names:
+            return f"it is a host in Zabbix ({path.name})"
+    return ""
+
+
+def critical_reason(cfg: dict, fw: dict, pkg: str, role: str) -> str:
+    """Why removing this plugin breaks what the firewall is for ("" when it doesn't)."""
+    if pkg.startswith("os-haproxy") and role in ("haproxy", "firewall+haproxy", "unknown"):
+        return (f"its role is {role}: HAProxy is what it serves (every frontend stops)" if role != "unknown" else
+                "its role could not be read, and HAProxy may be what it serves")
+    if ZBX_PLUGIN_RE.match(pkg):
+        why = in_zabbix(cfg, fw)
+        if why:
+            return f"{why}: removing the agent makes it unavailable there (remove the host from Zabbix first)"
+    return ""
+
+
+def cmd_package_remove(cfg, a) -> int:
+    s = settings(cfg)
+    fw = pick(s, [a.firewall], None)[0]
+    if not PKG_RE.match(a.package):
+        print(f"{a.package!r} is not a plugin name (os-…)")
+        return 1
+    c = client(cfg, fw, credentials(cfg, [fw], "rw")[fw["name"]], "rw")
+    unread: dict = {}
+
+    def read(section, fn):
+        try:
+            return fn()
+        except ApiError as e:
+            unread[section] = str(e)
+            return None
+    try:
+        info = c.get("core/firmware/info")
+    except ApiError as e:
+        print(f"{fw['name']}: {e}")
+        return 1
+    installed = [p.get("name") for p in info.get("plugin") or [] if isinstance(p, dict) and str(p.get("installed")) == "1"]
+    if a.package not in installed:
+        print(f"{fw['name']}: {a.package} is not installed, nothing to remove")
+        return 0
+    role = role_of({"plugins": installed, "pf": read_pf(c, read, unread)})
+    why = critical_reason(cfg, fw, a.package, role)
+    print(f"{fw['name']}: REMOVE {a.package} (destructive: the plugin and its service go away; its settings normally "
+          "stay in config.xml, so a reinstall brings them back)" + (f" · role {role}" if role else ""))
+    if why and not a.critical_ok:
+        print(f"  refused: {a.package} is critical here: {why}. If the user really wants it gone, run again with "
+              "--critical-ok")
+        return 1
+    if why:
+        print(f"  critical, removed on purpose (--critical-ok): {why}")
+    if not a.apply:
+        print("  plan: " + (f"Proxmox snapshot first (`pve_snapshot.py create {fw['pve_vm']}`) · " if fw.get("pve_vm")
+                            else "a snapshot first if it is a VM · ")
+              + "config backup · remove · wait for the job · verify it is gone and the other plugins' services run. "
+              "Dry run: --apply does it")
+        return 0
+    try:
+        data = download_config(c)
+        f, _, _ = save_backup(backup_dir(cfg, s, None), fw["name"], data, s["backup_keep"])
+        print(f"  config backup: {f}")
+        r = c.post(f"core/firmware/remove/{a.package}")
+        if r.get("status") != "ok":
+            raise ApiError(f"remove refused: {clean(json.dumps(r), 200)}")
+        job = wait_job(c)
+        print(f"  job: {job['status']}\n{tail(job['log'])}")
+        left = [p.get("name") for p in c.get("core/firmware/info").get("plugin") or []
+                if isinstance(p, dict) and str(p.get("installed")) == "1"]
+    except ApiError as e:
+        print(f"  failed: {e}")
+        return 1
+    if a.package in left:
+        print(f"  {a.package} is still installed after the job")
+        return 1
+    print(f"  {a.package} removed")
+    return 0 if verify_services(c, left) else 1
+
+
 # --------------------------------------------------------------------------- CLI
 
 def parser() -> argparse.ArgumentParser:
@@ -1680,11 +1776,17 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("firewall")
     f.add_argument("--master-ok", action="store_true", help="this CARP MASTER has been failed over on purpose")
     f.add_argument("--apply", action="store_true")
-    p = sp("package", help="install a plugin")
+    p = sp("package", help="install or remove a plugin")
     ps = p.add_subparsers(dest="action", required=True)
     i = ps.add_parser("install", allow_abbrev=False)
     i.add_argument("firewall")
     i.add_argument("package")
+    i.add_argument("--apply", action="store_true")
+    i = ps.add_parser("remove", allow_abbrev=False)
+    i.add_argument("firewall")
+    i.add_argument("package")
+    i.add_argument("--critical-ok", action="store_true",
+                   help="the user wants a plugin the firewall's role depends on removed (os-haproxy, the Zabbix agent)")
     i.add_argument("--apply", action="store_true")
     return ap
 
@@ -1694,7 +1796,7 @@ COMMANDS = {("info", None): cmd_info, ("audit", None): cmd_audit, ("backup", Non
             ("zabbix-agent", "get"): cmd_zabbix_get, ("zabbix-agent", "set"): cmd_zabbix_set,
             ("haproxy-state", None): cmd_haproxy_state, ("firmware", "status"): cmd_firmware_status,
             ("firmware", "check"): cmd_firmware_check, ("firmware", "update"): cmd_firmware_update,
-            ("package", "install"): cmd_package_install}
+            ("package", "install"): cmd_package_install, ("package", "remove"): cmd_package_remove}
 
 
 def main(argv=None) -> int:

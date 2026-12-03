@@ -500,6 +500,56 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("remove", " ".join(p for _, p, _ in fake.calls))
         self.assertIn("service zabbixagent: running", out)
 
+    def remove_routes(self, plugins=("os-haproxy", "os-zabbix8-agent", "os-acme-client"), gone=None):
+        before = {"plugin": [{"name": p, "installed": "1"} for p in plugins]}
+        after = {"plugin": [{"name": p, "installed": "0" if p == gone else "1"} for p in plugins]}
+        return lambda: {  # noqa: E731
+            ("GET", "core/firmware/info"): Seq(before, after),
+            ("GET", o.PF_INFO): Seq(pf_info_267(500), pf_info_267(500)),          # filter off: a HAProxy box
+            ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1"
+                                                  b"700000000.5</time></revision></opnsense>\n",
+            (("POST", f"core/firmware/remove/{gone}") if gone else ("POST", "none")): {"status": "ok"},
+            ("GET", "core/firmware/upgradestatus"): {"status": "done", "log": "removed\n***DONE***"},
+            ("GET", "haproxy/service/status"): {"status": "running"},
+            ("GET", "zabbixagent/service/status"): {"status": "running"}}
+
+    def test_package_remove_refuses_role_critical_plugins(self):
+        """#243: os-haproxy on a HAProxy box and the Zabbix agent of a Zabbix host need --critical-ok."""
+        for argv in ([], ["--apply"]):
+            rc, out, fake = self.run_cmd(self.remove_routes(gone="os-haproxy"), "package", "remove", "fw1",
+                                         "os-haproxy", *argv)
+            self.assertEqual((rc, self.writes(fake)), (1, []), out)
+            self.assertIn("role is haproxy", out)
+            self.assertIn("--critical-ok", out)
+        (self.root / "discovery").mkdir()
+        zbx = self.root / "discovery" / "zabbix.json"
+        zbx.write_text(json.dumps({"hosts": {"fw1": {"host": "fw1.example.test", "name": "fw1.example.test"}}}))
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-zabbix8-agent"), "package", "remove", "fw1",
+                                     "os-zabbix8-agent", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("host in Zabbix", out)
+        zbx.write_text(json.dumps({"hosts": {"web1": {"host": "web1.example.test"}}, "unmatched_in_scope": []}))
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-zabbix8-agent"), "package", "remove", "fw1",
+                                     "os-zabbix8-agent")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("plan:", out)
+        self.assertNotIn("critical", out)
+
+    def test_package_remove_apply_backs_up_and_verifies(self):
+        rc, out, fake = self.run_cmd(self.remove_routes(gone="os-haproxy"), "package", "remove", "fw1", "os-haproxy",
+                                     "--critical-ok", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), ["core/firmware/remove/os-haproxy"])
+        self.assertIn("DESTRUCTIVE".lower(), out.lower())
+        self.assertIn("os-haproxy removed", out)
+        self.assertIn("service zabbixagent: running", out)
+        self.assertEqual(len(list(self.backups.glob("fw1-config-*.xml"))), 1)
+        rc, out, fake = self.run_cmd(self.remove_routes(gone=None), "package", "remove", "fw1", "os-telegraf", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (0, []))
+        self.assertIn("not installed", out)
+        rc, out, fake = self.run_cmd({}, "package", "remove", "fw1", "pkg;rm", "--apply")
+        self.assertEqual((rc, fake.calls), (1, []))
+
     def test_package_install_out_of_date_log(self):
         routes = {("GET", "core/firmware/info"): {"plugin": [{"name": "os-haproxy", "installed": "0"}]},
                   ("GET", "core/firmware/status"): fw_status(),
