@@ -6,6 +6,8 @@ even if Claude gets it wrong. It returns one of:
   deny  — never allowed (scan outside authorized ranges, -auto-approve, printing secrets,
           non-English issues or pull requests on the plugin's own GitHub repository)
   ask   — the user must approve in the Claude app (destroy, replace, reboot, patching, …)
+  allow — a command that only reads, when the repository opted in (permissions.auto_allow_readonly) and nothing
+          above applies
   (no output) — normal Claude Code permission handling
 
 It also scans the contents of scripts that a command executes, so wrapping a
@@ -16,8 +18,10 @@ it asks.
 from __future__ import annotations
 
 import ast
+import glob
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -186,6 +190,10 @@ RULES: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"(config_set\.py|\byq\b[^\n;&|]*\s-i\b)[^\n;&|]*permissions\.auto_allow_readonly\s*=(?!=)"), ASK,
      "Lets this plugin's read-only scripts run without a permission prompt (permissions.auto_allow_readonly): "
      "only on the user's own request."),
+    (re.compile(r"(config_set\.py|\byq\b[^\n;&|]*\s-i\b)[^\n;&|]*zabbix\.manage_access\s*=(?!=)"
+                r"(?!\s*['\"]?(false|no|off|0)\b)"), ASK,
+     "Lets the skill manage Zabbix users, roles, API tokens and authentication (zabbix.manage_access): only on the "
+     "user's own request."),
     # --- templates / git / misc -------------------------------------------------------
     (re.compile(r"\bpacker\s+build\b[^\n;&|]*\s-force\b"), ASK, "packer build -force overwrites an existing template."),
     (re.compile(r"\bgit\b[^\n;&|]*\spush\b[^\n;&|]*\s(--force(-with-lease|-if-includes)?|-f|--mirror|--delete|-d|--prune|\+\S+|:\S+)(?=\s|$)"),
@@ -1423,7 +1431,9 @@ def same_file(a: str, b: Path, cwd: str) -> bool:
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(a))) == os.path.normpath(str(b))
 
 
-def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
+def evaluate(command: str, cwd: str, depth: int = 0, remote: bool = False) -> list[tuple[str, str]]:
+    """Findings for a command. remote: it runs on another system (the command ssh starts), where a path is no
+    file of this Mac: a RouterOS read (`/ip address print`) is no missing script then."""
     if depth == 0:
         _configs.clear()   # a new command: homelab.yaml may have changed since the last one
     sh = Shell(command)
@@ -1463,7 +1473,7 @@ def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
         findings += check_ssh_keys(in_ssh_dir(tok, cur)) + check_state_read(tok) + check_protected_writes(tok, here)
         inner = inner_command(tok)
         if inner and depth < 3:
-            findings += evaluate(inner, here, depth + 1)
+            findings += evaluate(inner, here, depth + 1, remote=name == "ssh")
         code = interpreter_code(tok)
         if code and code[0] == "python" and depth < 3:
             findings += [(d, f"python3 -c: {r}") for d, r in evaluate_python(code[1], here, depth + 1)]
@@ -1521,8 +1531,8 @@ def evaluate(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str]]:
             if written and depth < 2:
                 for body in written:
                     findings += check_script_content(script, body, tok, depth)
-            elif not written and script_name not in SCAN_SCRIPTS and (script_name not in PLUGIN_SCRIPT_NAMES
-                                                                      or script_name in produced):
+            elif not written and script_name not in SCAN_SCRIPTS and not (remote and routeros_read(tok)) \
+                    and (script_name not in PLUGIN_SCRIPT_NAMES or script_name in produced):
                 findings.append((ASK, f"runs {script_name}, which does not exist yet (written by this same command?) "
                                       f"or not at {script}; this hook cannot check it."))
         elif state == "file" and script_name not in SCAN_SCRIPTS and depth < 2:
@@ -1557,84 +1567,1095 @@ def opted_in(findings: list[tuple[str, str]], cwd: str) -> list[tuple[str, str]]
     return findings
 
 
-# --- permissions.auto_allow_readonly (GitHub issue #147) -----------------------------------
-# Read-only runs of this plugin's own scripts that need no prompt once the user opted in: {script: test of its
-# arguments}. Arguments are matched exactly, never by prefix: argparse accepts abbreviations (`--app` = `--apply`).
+# --- permissions.auto_allow_readonly (GitHub issues #147, #244) ------------------------------
+# Once the user opted in, a command that only reads runs without a prompt, whatever secret it uses. Read-only: nothing
+# changes on a managed system, in the keychain or on this Mac outside the repository and the scratchpad; data and
+# reports the skill writes into the repository (discovery/*.json, plans, exports, reports) count as read-only, since
+# Git reviews them. Any guard finding still wins (check_payload), and anything the guard cannot verify is no read.
+#
+# This plugin's scripts are read-only by their code in the running version, run with exact, tested arguments:
+# READONLY_SCRIPTS classifies every script, every subcommand and every option. tests/test_guard.py fails, naming
+# it, for a script, subcommand or option the table does not classify. Options are matched exactly, never by
+# prefix: argparse accepts abbreviations (`--app` = `--apply`).
 _SCRIPTS_DIR = PLUGIN_ROOT / "skills" / "homelab-manager" / "scripts"
-_ISSUES_READ = {"list", "show", "template"}   # subcommands without an option that writes
+_HOOKS_DIR = PLUGIN_ROOT / "hooks"
+FLAG, VALUE, VALUES, OUT = "flag", "value", "values", "out"   # store_true | one value | nargs +/* | a file it writes
+WRITE = "write"   # a script or subcommand that writes (or sends): never auto-allowed
 
 
-def _only(*allowed: str, need: tuple[str, ...] = ()):
-    return lambda args: set(args) <= set(allowed) and all(n in args for n in need)
+class Cmd:
+    """A plugin script or one of its subcommands, and the arguments that keep it read-only.
+
+    opts    options that keep it read-only: {name: FLAG | VALUE | VALUES | OUT}; an OUT value is a file the script
+            writes, read-only only inside the repository or the scratchpad (or `-`, stdout)
+    writes  options that make it write (or send): {name: kind}
+    sub     subcommands {name: Cmd | WRITE}; inline: they are the choices of the first positional argument of the
+            same parser (`pve_snapshot.py list g1`), so its options may come before them (opts then holds them all);
+            optional_sub: the command also runs without one
+    pos     positional arguments: None — the parser has none; True — any; False — they make it write; or a test of
+            the list
+    need    options without which it writes (`--dry-run`)
+    when    a further test of (options given, positional arguments)
+    """
+
+    def __init__(self, opts=None, writes=None, sub=None, inline=False, optional_sub=False, pos=None, need=(),
+                 when=None):
+        self.opts, self.writes, self.sub = dict(opts or {}), dict(writes or {}), sub
+        self.inline, self.optional_sub, self.pos, self.need, self.when = inline, optional_sub, pos, need, when
 
 
-def _issues_readonly(args: list[str]) -> bool:
-    if not args:
+def _choices(shared: dict, read: dict, write=(), **kw) -> Cmd:
+    """A positional action argument with choices (`list`, `create`, …): read is {choice: extra Cmd keywords}."""
+    return Cmd(opts=shared, sub={**{c: Cmd(opts=shared, **{**kw, **extra}) for c, extra in read.items()},
+                                 **{c: WRITE for c in write}}, inline=True, **kw)
+
+
+def _n(count: int):
+    return lambda p: len(p) == count
+
+
+F, V, M, O = FLAG, VALUE, VALUES, OUT
+_PVE_SNAP = {"--older-than": V, "--prefix": V, "--dry-run": F, "--name": V, "--description": V, "--json": F,
+             "--no-start": F, "--site": V}
+_LXD_SNAP = {"--name": V, "--older-than": V, "--prefix": V, "--dry-run": F, "--json": F}
+_DRY = {"need": ("--dry-run",)}
+_MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V}
+_APPLY = {"--apply": F}
+
+
+def _pve_api_path(p: list[str]) -> bool:
+    """`proxmox_inventory.py get` and `pvesh get`: one API path, no query string, no reads of guest or backup files."""
+    return len(p) == 1 and bool(PVE_PATH_RE.fullmatch(p[0])) and ".." not in p[0] \
+        and not PVE_PATH_DENY_RE.search(p[0])
+
+
+PVE_PATH_RE = re.compile(r"/[A-Za-z0-9_./:@-]*")
+PVE_PATH_DENY_RE = re.compile(r"(file-read|file-restore|exec-status|/agent/exec|vncwebsocket|termproxy|spiceproxy)")
+
+# Script → its classification. A new script, subcommand or option needs an entry here (the coverage test names it);
+# entries for subcommands a script does not have (yet) are harmless.
+READONLY_SCRIPTS: dict[str, Cmd | str] = {
+    "check_env.py": Cmd(opts={"--json": F}, writes={"--keychain": F, "--store": V}),   # no argparse
+    "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
+    "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
+    "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
+    "guest_map.py": Cmd(opts={"--site": V, "--out": O, "--no-ansible": F}),
+    "init_repo.py": Cmd(opts={"--list-components": F, "--sync-managed": F, "--dry-run": F},
+                        writes={"--components": V, "--add-components": V, "--add-site": V, "--name-default-site": V,
+                                "--steps": V}, pos=False,
+                        when=lambda s, p: s in ({"--list-components"}, {"--sync-managed", "--dry-run"})),
+    "issues.py": Cmd(sub={
+        "add": WRITE, "resolve": WRITE, "reopen": WRITE,
+        "list": Cmd(opts={"--status": V, "--ideas": F, "--problems": F}),
+        "show": Cmd(pos=_n(1)),
+        "fixed": Cmd(opts={"--github": F}, writes=_APPLY),
+        "compact": Cmd(opts={"--older-than": V}, writes=_APPLY),   # without --apply it only lists
+        "template": Cmd(opts={"--kind": V}),
+        "migrate": Cmd(opts={"--dry-run": F}, **_DRY),
+        "report": Cmd(opts={"--dry-run": F, "--match": V, "--new": V, "--keep": V, "--force": F}, pos=True, **_DRY)}),
+    "lxd_snapshot.py": _choices(_LXD_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "restore": _DRY,
+                                            "rollback": _DRY, "prune": _DRY}, pos=True),
+    "nmap_scan.py": Cmd(opts={"--profile": V, "--top-ports": V, "--ports": V, "--interface": V, "-e": V,
+                              "--only-live": F, "--no-ping": F, "--tcp": F, "--arp": F, "--site": V,
+                              "--host-timeout": V, "--forget-missing": V, "--dry-run": F}, pos=True),   # scope: guard
+    "opnsense_api.py": Cmd(opts={"--site": V}, sub={
+        "info": Cmd(opts={"--no-write": F}, pos=True),
+        "audit": Cmd(opts={"--warn-days": V, "--no-write": F}, pos=True),
+        "backup": Cmd(writes={"--dest": V}, pos=True),   # config.xml into appliances.opnsense.backup_dir
+        "zabbix-agent": Cmd(sub={
+            "get": Cmd(pos=True),
+            "set": Cmd(opts={"--server": V, "--server-active": V, "--hostname": V, "--metadata": V, "--no-psk": F},
+                       writes=_APPLY, pos=True)}),
+        "haproxy-state": Cmd(opts={"--server": V, "--backend": V, "--state": V}, writes=_APPLY, pos=True),
+        "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
+                             "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
+        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True), "remove": WRITE}),
+        "get": Cmd(pos=True), "rules": Cmd(pos=True)}),   # GitHub issues #243, #244
+    "overview.py": Cmd(opts={"--out": O, "--check": F, "--no-ansible": F}),
+    "packer_vars.py": Cmd(opts={"--site": V, "--all": F, "--check": F, "--stdout": F},
+                          when=lambda s, p: bool(s & {"--check", "--stdout"})),   # else writes the Packer var files
+    "proxmox_inventory.py": Cmd(opts={"--secret": V, "--out": O, "--details": F, "--jobs": V, "--summary": F,
+                                      "--next-vmid": V, "--site": V, "--all-sites": F, "--ip": V, "--vlan": V},
+                                sub={"get": Cmd(opts={"--site": V, "--secret": V, "--param": V}, pos=_pve_api_path)},
+                                optional_sub=True),
+    "proxmox_to_inventory.py": Cmd(opts={"--vlan": V, "--range": V, "--type": V, "--node": V, "--group": V,
+                                         "--all-status": F, "--site": V}, writes={"--out": V}),
+    "pve_guest.py": _choices({"--json": F, "--timeout": V, "--site": V}, {"status": {}},
+                             write=("start", "shutdown", "stop"), pos=True),
+    "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
+    "pve_snapshot.py": _choices(_PVE_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "rollback": _DRY,
+                                            "restore": _DRY, "prune": _DRY}, pos=True),
+    "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
+                                   "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
+                                   "--recompute": F}, pos=True),
+    "scheduled_check.py": Cmd(sub={"status": Cmd(), "run": Cmd(), "install": WRITE, "uninstall": WRITE}),
+    "security_audit.py": Cmd(opts={"--site": V, "--host": V, "--no-mac": F, "--mac-updates": F, "--no-proxmox": F,
+                                   "--no-write": F, "--report": F, "--force": F, "--refresh": F}),
+    "ssh_probe.py": Cmd(opts={"--user": V, "--port": V, "--timeout": V, "--jobs": V, "--include-managed": F,
+                              "--draft": F, "--no-write": F, "--site": V}, pos=True),   # scope: guard
+    "tofu_import_plan.py": Cmd(opts={"--site": V, "--guest": V}, writes={"--write": F}),
+    "tofu_init.py": Cmd(opts={"--env": V, "--site": V, "--print": F}, need=("--print",)),
+    "tofu_to_inventory.py": WRITE,   # writes the generated inventory file
+    "upgrade_notes.py": Cmd(opts={"--all": F, "--json": F}, writes={"--decline": M, "--done": M}),
+    "zabbix_api.py": Cmd(sub={
+        "probe": WRITE,   # sends requests to any URL it is given
+        "check": Cmd(),
+        "discover": Cmd(opts={"--no-write": F}),
+        "problems": Cmd(opts={"--host": V, "--min": V}),
+        "plan": Cmd(opts={"--out": O, "--admin": F, "--rotate-psk": F}),   # the admin token too (#244 decision)
+        "apply": WRITE,
+        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F}, **_DRY),
+        "export": Cmd(opts={"--no-write": F}),
+        "report": Cmd(opts={"--no-write": F}),
+        "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
+        "maintenance": _choices(_MAINTENANCE, {"list": {}}, write=("start", "stop")),
+        "gate": Cmd(opts={"--phase": V, "--hosts": M, "--min": V, "--since": V, "--settle": V}),
+        "ack": WRITE,
+        "audit": Cmd(opts={"--no-write": F}),
+        "templates": Cmd(opts={"--branch": V}, writes={"--upstream": F}),   # --upstream downloads from GitHub
+        "template-fetch": WRITE,
+        "template-import": Cmd(opts={"--compare": F, "--admin": F, "--keep-missing": F}, pos=_n(1),
+                               need=("--compare",)),
+        # GitHub issues #244, #247 (generic reads: zabbix_api.py get only takes <object>.get methods)
+        "get": Cmd(opts={"--params": V, "--admin": F},
+                   pos=lambda p: len(p) == 1 and re.fullmatch(r"[a-z]+\.get", p[0]) is not None),
+        "groups": Cmd(opts={"--admin": F}),
+        "history": Cmd(), "trends": Cmd(), "events": Cmd(), "alerts": Cmd(), "auditlog": Cmd()}),
+}
+HOOK_SCRIPTS: dict[str, Cmd | str] = {"update_check.py": Cmd(opts={"--force": F})}   # no argparse
+# files that are no command line of their own: the wrapper (with_secrets_readonly) and hooks Claude Code runs;
+# modules without `if __name__ == "__main__"` (hmlib, zbxlib, zabbix_api.py's zbx_* parts) are libraries
+NOT_COMMANDS = {"with_secrets.py", "guard.py", "guard_files.py", "skill_problem.py"}
+
+
+def args_readonly(cmd: Cmd | str, args: list[str], ctx: "ReadContext") -> bool:
+    """These arguments keep this plugin script (or subcommand) read-only (READONLY_SCRIPTS)."""
+    if not isinstance(cmd, Cmd):
         return False
-    sub, rest = args[0], args[1:]
-    if sub in _ISSUES_READ:
+    seen: set[str] = set()
+    pos: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return False
+        if a.startswith("-") and a != "-":
+            name, eq, val = a.partition("=") if a.startswith("--") else (a, "", "")
+            kind = cmd.opts.get(name)
+            if name in cmd.writes or kind is None:
+                return False
+            i += 1
+            if kind == FLAG:
+                if eq:
+                    return False
+            elif kind == VALUES and not eq:
+                while i < len(args) and not args[i].startswith("-"):
+                    i += 1
+            elif not eq:
+                if i >= len(args) or (args[i].startswith("-") and args[i] != "-"):
+                    return False
+                val, i = args[i], i + 1
+            if kind == OUT and not ctx.writable(val, dash=True):
+                return False
+            seen.add(name)
+            continue
+        if cmd.sub is not None and not pos:
+            return args_readonly(cmd.sub.get(a, WRITE), args[:i] + args[i + 1:] if cmd.inline else args[i + 1:], ctx)
+        pos.append(a)
+        i += 1
+    if cmd.sub is not None and not cmd.optional_sub:
+        return False
+    pos_ok = cmd.pos(pos) if callable(cmd.pos) else (cmd.pos is True or not pos)
+    return bool(pos_ok) and all(n in seen for n in cmd.need) and (cmd.when is None or bool(cmd.when(seen, pos)))
+
+
+def plugin_script(word: str, ctx: "ReadContext") -> tuple[str, Cmd | str] | None:
+    """(name, classification) of the plugin script a path names, only in the running plugin version (not another
+    cached one); None for anything else."""
+    try:
+        script = ctx.path(word).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not script.is_file():
+        return None
+    if script.parent == _SCRIPTS_DIR and script.name in READONLY_SCRIPTS:
+        return script.name, READONLY_SCRIPTS[script.name]
+    if script.parent == _SCRIPTS_DIR and script.name == "with_secrets.py":
+        return script.name, WRITE
+    if script.parent == _HOOKS_DIR and script.name in HOOK_SCRIPTS:
+        return script.name, HOOK_SCRIPTS[script.name]
+    return None
+
+
+SECRET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def python_readonly(args: list[str], ctx: "ReadContext", wrapped: bool = False) -> bool:
+    """`python3 <plugin script> <args>`: the script and its arguments are read-only. `python3 …/with_secrets.py
+    <secrets> -- <command>` runs a read-only plugin script or OpenTofu/Packer/Ansible read with any secrets."""
+    if not args or args[0].startswith("-"):
+        return False   # interpreter options (-I, -c, -m): no plugin script
+    found = plugin_script(args[0], ctx)
+    if found is None:
+        return False
+    name, cmd = found
+    if name != "with_secrets.py":
+        return args_readonly(cmd, args[1:], ctx)
+    if wrapped or "--" not in args:
+        return False
+    sep = args.index("--")
+    names, inner = args[1:sep], args[sep + 1:]
+    if not names or not all(SECRET_NAME_RE.fullmatch(n) for n in names) or not inner:
+        return False
+    if inner[0] == "python3":
+        return python_readonly(inner[1:], ctx, wrapped=True)
+    return inner[0] in SECRET_PROGRAMS and words_readonly(inner, ctx)
+
+
+def scratch_roots() -> list[Path]:
+    """Claude Code's scratchpad and temporary files (/tmp/claude-<uid>, /private/tmp on macOS)."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return list(dict.fromkeys(p for p in (Path(f"/tmp/claude-{uid}").resolve(), Path(f"/private/tmp/claude-{uid}"))))
+
+
+class ReadContext:
+    """Where a read-only command runs: its working directory (followed through `cd`), the repository and the
+    directories it may read (repository, scratchpad, plugin) and write (repository, scratchpad)."""
+
+    def __init__(self, cwd: str, repo: Path):
+        self.cwd = Path(cwd)
+        self.repo = Path(repo).resolve()
+        self.scratch = scratch_roots()
+        self._managed: dict | None = None
+
+    def path(self, word: str) -> Path:
+        return Path(self.cwd, os.path.expanduser(word))
+
+    def resolved(self, word: str) -> Path:
+        try:
+            return self.path(word).resolve()
+        except (OSError, RuntimeError):
+            return Path(os.path.abspath(self.path(word)))
+
+    def inventory_host(self, host: str) -> bool:
+        """A host of the managed Ansible inventory, by name or ansible_host (read once per command)."""
+        if self._managed is None:
+            self._managed, _ = hmlib.load_ansible(self.repo, timeout=time_left(INVENTORY_TIMEOUT))
+        return bool(host) and hmlib.inventory_host(self._managed, host) is not None
+
+    def cd(self, args: list[str]) -> bool:
+        """`cd DIR` to a directory that exists: later commands run there."""
+        if len(args) != 1 or args[0].startswith("-") or not self.resolved(args[0]).is_dir():
+            return False
+        self.cwd = self.resolved(args[0])
         return True
-    if sub == "fixed":
-        return set(rest) <= {"--github"}
-    return sub == "report" and "--dry-run" in rest
+
+    def readable(self, word: str) -> bool:
+        """A file a read-only command may print: in the repository (not .git), the scratchpad or the plugin."""
+        pattern = os.path.expanduser(word)
+        targets = [word] + (glob.glob(pattern if os.path.isabs(pattern) else os.path.join(self.cwd, pattern))
+                            if any(c in word for c in "*?[") else [])
+        for t in targets:
+            p = self.resolved(t)
+            if p.is_relative_to(self.repo):
+                if ".git" in p.relative_to(self.repo).parts:
+                    return False
+            elif not any(p.is_relative_to(r) for r in self.scratch + [PLUGIN_ROOT]):
+                return False
+        return True
+
+    def writable(self, word: str, dash: bool = False) -> bool:
+        """A file a read-only command may write: in the repository (not .git, .claude or homelab.yaml) or the
+        scratchpad; `-` (stdout) where dash, /dev/null."""
+        if (dash and word == "-") or word == "/dev/null":
+            return True
+        if any(c in word for c in "*?["):
+            return False
+        p = self.resolved(word)
+        if p.is_relative_to(self.repo):
+            rel = p.relative_to(self.repo).parts
+            return not (set(rel) & {".git", ".claude"}) and p.name != "homelab.yaml"
+        return any(p.is_relative_to(r) for r in self.scratch)
 
 
-def _with_values(*opts: str):
-    """Only these options, each with a value that is no option itself (tofu_import_plan.py without --write)."""
-    def test(args: list[str]) -> bool:
-        pairs = list(zip(args[::2], args[1::2]))
-        return len(args) % 2 == 0 and all(o in opts and not v.startswith("-") for o, v in pairs)
+class SimpleCommand:
+    def __init__(self, conn: str):
+        self.conn = conn                                  # what joins it to the one before: "", ";", "&&", "||", "|"
+        self.words: list[str] = []                        # without quotes
+        self.globs: list[bool] = []                       # the word has an unquoted *, ? or [
+        self.redirs: list[tuple[str, str, str]] = []      # (fd, op, target): op ">", ">>", "<" or ">&" (a dup)
+
+
+class CommandLine:
+    """A command line split the way the shell does, for the auto-allow: simple commands joined by `;`, newlines,
+    `&&`, `||` and `|`, their words without quotes, and redirections. ok is False for anything else, which is
+    never auto-allowed: substitutions, variables, subshells, groups, heredocs, process substitution, background
+    jobs, comments, brace expansion, `~user`."""
+
+    def __init__(self, text: str):
+        self.cmds: list[SimpleCommand] = []
+        self.ok = self.parse(text)
+
+    def parse(self, s: str) -> bool:
+        n, i = len(s), 0
+        cur = SimpleCommand("")
+        word: list[str] = []
+        in_word = quoted = glob_ = False
+        redir: tuple[str, str] | None = None
+
+        def end_word() -> bool:
+            nonlocal word, in_word, quoted, glob_, redir
+            if in_word:
+                w = "".join(word)
+                if redir:
+                    if glob_:
+                        return False
+                    cur.redirs.append((redir[0], redir[1], w))
+                    redir = None
+                else:
+                    cur.words.append(w)
+                    cur.globs.append(glob_)
+            word, in_word, quoted, glob_ = [], False, False, False
+            return True
+
+        def end_cmd(conn: str) -> bool:
+            nonlocal cur
+            if not end_word() or redir:
+                return False
+            if not (cur.words or cur.redirs):   # nothing before this separator
+                return conn == ";" and cur.conn not in ("&&", "||", "|")
+            self.cmds.append(cur)
+            cur = SimpleCommand(conn)
+            return True
+
+        while i < n:
+            c = s[i]
+            if c == "\\":
+                if s.startswith("\\\n", i):
+                    i += 2
+                    continue
+                if i + 1 >= n:
+                    return False
+                word.append(s[i + 1])
+                in_word = quoted = True
+                i += 2
+            elif c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    return False
+                word.append(s[i + 1:j])
+                in_word = quoted = True
+                i = j + 1
+            elif c == '"':
+                j = i + 1
+                while j < n and s[j] != '"':
+                    if s[j] in "$`":
+                        return False
+                    if s[j] == "\\" and j + 1 < n and s[j + 1] in '"\\\n':
+                        word.append(s[j + 1] if s[j + 1] != "\n" else "")
+                        j += 2
+                        continue
+                    word.append(s[j])
+                    j += 1
+                if j >= n:
+                    return False
+                in_word = quoted = True
+                i = j + 1
+            elif c in " \t":
+                if not end_word():
+                    return False
+                i += 1
+            elif c in ";\n":
+                if s.startswith(";;", i) or not end_cmd(";"):
+                    return False
+                i += 1
+            elif c == "&":
+                if s.startswith("&&", i):
+                    if not end_cmd("&&"):
+                        return False
+                    i += 2
+                elif s.startswith("&>", i) and not redir:   # &> file, &>> file: stdout and stderr
+                    if not end_word():
+                        return False
+                    op = ">>" if s.startswith("&>>", i) else ">"
+                    redir, i = ("&", op), i + 1 + len(op)
+                else:
+                    return False   # a background job
+            elif c == "|":
+                if s.startswith("||", i):
+                    if not end_cmd("||"):
+                        return False
+                    i += 2
+                elif s.startswith("|&", i):
+                    return False
+                else:
+                    if not end_cmd("|"):
+                        return False
+                    i += 1
+            elif c in "<>":
+                if redir:
+                    return False
+                if in_word and not quoted and not glob_ and "".join(word).isdigit():
+                    fd = "".join(word)
+                    word, in_word = [], False
+                else:
+                    if not end_word():
+                        return False
+                    fd = "0" if c == "<" else "1"
+                if s.startswith(("<<", "<>", "<&", "<(", ">(", "<|"), i):
+                    return False
+                if s.startswith(">&", i):
+                    m = re.match(r"\d+|-", s[i + 2:])
+                    if not m:
+                        return False
+                    cur.redirs.append((fd, ">&", m.group(0)))
+                    i += 2 + len(m.group(0))
+                    continue
+                op = ">>" if s.startswith(">>", i) else c
+                i += 2 if s.startswith((">>", ">|"), i) else 1
+                redir = (fd, op)
+            elif c in "()`${}":
+                return False
+            elif c == "#" and not in_word:
+                return False
+            elif c == "~" and not in_word:
+                if i + 1 < n and s[i + 1] not in "/ \t\n;|&<>":
+                    return False   # ~user, ~+
+                word.append(os.path.expanduser("~"))
+                in_word = True
+                i += 1
+            elif c == "!" and not in_word and (i + 1 >= n or s[i + 1] in " \t\n"):
+                return False
+            else:
+                if c in "*?[":
+                    glob_ = True
+                word.append(c)
+                in_word = True
+                i += 1
+        return end_cmd(";")
+
+
+def readonly_command(command: str, cwd: str) -> bool:
+    """Every simple command of the command line only reads (permissions.auto_allow_readonly): a plugin script in a
+    read-only mode (READONLY_SCRIPTS), also under with_secrets.py, a common local read, a remote read on an inventory
+    host; redirection only into the repository or the scratchpad. Anything this cannot verify is no read."""
+    line = CommandLine(command)
+    root = hmlib.find_repo_root(cwd)
+    if not line.ok or not line.cmds or not root:
+        return False
+    ctx = ReadContext(cwd, root)
+    for k, c in enumerate(line.cmds):
+        for fd, op, target in c.redirs:
+            if op == ">&" or (op == "<" and ctx.readable(target)) or (op != "<" and ctx.writable(target)):
+                continue
+            return False
+        if any(g and w[:1] in "-*?[" for w, g in zip(c.words, c.globs)):
+            return False   # a glob that can expand into options
+        if not c.words:
+            continue
+        if c.words[0] == "cd":
+            piped = c.conn == "|" or (k + 1 < len(line.cmds) and line.cmds[k + 1].conn == "|")
+            if piped or c.redirs or not ctx.cd(c.words[1:]):
+                return False
+            continue
+        if not words_readonly(c.words, ctx):
+            return False
+    return True
+
+
+def words_readonly(words: list[str], ctx: ReadContext) -> bool:
+    """One simple command (its words, without wrappers or variable assignments) only reads."""
+    if not words or ASSIGNMENT_RE.match(words[0]):
+        return False
+    if words[0] == "python3":
+        return python_readonly(words[1:], ctx)
+    check = LOCAL_READS.get(words[0])
+    return check is not None and installed_program(words[0]) and check(words[1:], ctx)
+
+
+def installed_program(name: str) -> bool:
+    """The program a bare name runs is no script of the user's own outside the system and Homebrew directories (a
+    generated ~/bin/cat would read anything)."""
+    found = shutil.which(name)
+    return not found or found.startswith(SYSTEM_DIRS) or not is_text_file(Path(found))
+
+
+# --- common local reads (phase 3): {program: test of its arguments} -----------------------------------------------
+def _options_ok(args: list[str], bad: tuple[str, ...], values: str = "") -> bool:
+    """No argument is one of these options: `--opt`, `--opt=value`, `-x`, also inside a cluster of short options
+    (`-ri`) up to the first letter that takes a value (values: `-ojson` is -o with json)."""
+    long_bad = tuple(b for b in bad if b.startswith("--"))
+    for a in args:
+        if a in bad or (long_bad and a.startswith(long_bad)):
+            return False
+        if a.startswith("-") and not a.startswith("--"):
+            for c in a[1:]:
+                if f"-{c}" in bad:
+                    return False
+                if c in values:
+                    break
+    return True
+
+
+def _reads(bad: tuple[str, ...] = (), max_pos: int | None = None, values: str = ""):
+    """A program that prints files: every word that is no option is a file in the repository, the scratchpad or
+    the plugin (a pattern resolves there too); an `--opt=FILE` value as well; the working directory too (rg, grep
+    -r read it)."""
+    def test(args: list[str], ctx: ReadContext) -> bool:
+        if not ctx.readable(".") or not _options_ok(args, bad, values):
+            return False
+        words = [a for a in args if not a.startswith("-") or a == "-"]
+        attached = [a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a]
+        if max_pos is not None and len(words) > max_pos:
+            return False
+        return all(w == "-" or ctx.readable(w) for w in words + [v for v in attached if "/" in v or "~" in v])
     return test
 
 
-def _forget_dry_run(args: list[str]) -> bool:
-    """forget_host.py --dry-run only lists (GitHub issue #240): names or addresses, --site NAME, nothing else."""
-    rest, i = [], 0
-    while i < len(args):
-        if args[i] == "--site" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+def _anywhere(bad: tuple[str, ...] = (), max_pos: int | None = None, values: str = ""):
+    """A program that only shows names or metadata (ls, stat, du): any path."""
+    def test(args: list[str], ctx: ReadContext) -> bool:
+        words = [a for a in args if not a.startswith("-")]
+        return _options_ok(args, bad, values) and (max_pos is None or len(words) <= max_pos)
+    return test
+
+
+def _no_args(args: list[str], ctx: ReadContext) -> bool:
+    return not args
+
+
+def _jq(args: list[str], ctx: ReadContext) -> bool:
+    """jq: no `env` / `$ENV` (the environment), files like _reads."""
+    return not any(re.search(r"\benv\b|\$ENV|\$__loc__|input_filename", a) for a in args) \
+        and _reads()(args, ctx)
+
+
+def _yq(args: list[str], ctx: ReadContext) -> bool:
+    """yq: not in place (-i), no split files, no env()/strenv() (the environment) or load() (another file)."""
+    return not any(re.search(r"\b(env|strenv|envsubst|load\w*)\b", a) for a in args) \
+        and _reads(("-i", "--inplace", "-s", "--split-exp"), values="opI")(args, ctx)
+
+
+def _find(args: list[str], ctx: ReadContext) -> bool:
+    """find prints names: no actions that run, delete or write (-exec, -ok, -delete, -fprint, -fls)."""
+    return not any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls")
+                   for a in args)
+
+
+def _date(args: list[str], ctx: ReadContext) -> bool:
+    return all(a.startswith("+") or a in ("-u", "-R", "-I", "--utc", "--iso-8601") for a in args)
+
+
+GIT_READS = {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe",
+             "shortlog"}
+GIT_BRANCH_FLAGS = {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "-l", "--list", "--show-current",
+                    "--no-color", "--no-column", "-i", "--ignore-case", "--no-abbrev"}
+GIT_BRANCH_VALUES = {"--merged", "--no-merged", "--contains", "--no-contains", "--points-at"}
+
+
+def _git(args: list[str], ctx: ReadContext) -> bool:
+    """git status|log|diff|show|branch (listing)|remote [-v]|rev-parse|ls-files|blame|describe|shortlog: no
+    -c (config that can run programs), no --output, no files outside the repository (--no-index, --contents)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C" and i + 1 < len(args):
             i += 2
+        elif args[i] in ("--no-pager", "--no-optional-locks"):
+            i += 1
+        else:
+            return False
+    if i >= len(args) or args[i] not in GIT_READS:
+        return False
+    sub, rest = args[i], args[i + 1:]
+    if any(a.startswith(("--output", "--ext-diff", "--no-index", "--contents", "--exec", "--upload-pack"))
+           for a in rest):
+        return False
+    if sub == "remote":
+        return rest in ([], ["-v"], ["--verbose"])
+    if sub == "branch":
+        listing, k = "-l" in rest or "--list" in rest, 0
+        while k < len(rest):
+            a = rest[k]
+            if a in GIT_BRANCH_VALUES and k + 1 < len(rest):
+                k += 2
+                continue
+            if not (a in GIT_BRANCH_FLAGS or a.startswith(("--sort=", "--format=", "--color", "--column", "--abbrev=",
+                                                             "--merged=", "--contains=")) or (listing and a[:1] != "-")):
+                return False
+            k += 1
+    return True
+
+
+TOFU_PLAN_FLAGS = {"-input=false", "-no-color", "-detailed-exitcode", "-compact-warnings", "-concise",
+                   "-refresh=false", "-refresh=true", "-lock=false", "-lock=true"}
+TOFU_PLAN_VALUES = {"-var", "-var-file", "-target", "-exclude", "-out", "-parallelism", "-lock-timeout"}
+
+
+def _tofu(args: list[str], ctx: ReadContext) -> bool:
+    """tofu|terraform plan (-out into the repository or scratchpad), show <plan> (not -json: it has sensitive values
+    in clear), output (not -json/-raw), state list, validate, fmt -check, version, providers."""
+    i, chdir = 0, "."
+    while i < len(args) and args[i].startswith("-chdir="):
+        chdir, i = args[i].split("=", 1)[1], i + 1
+    if i >= len(args) or not ctx.readable(chdir):
+        return False
+    sub, rest = args[i], args[i + 1:]
+    opts = [a for a in rest if a.startswith("-")]
+    pos = [a for a in rest if not a.startswith("-")]
+    if sub == "version":
+        return set(opts) <= {"-json"} and not pos
+    if sub == "providers":
+        return not rest
+    if sub == "validate":
+        return set(opts) <= {"-json", "-no-color"} and not pos
+    if sub == "fmt":
+        return "-check" in opts and set(opts) <= {"-check", "-diff", "-recursive", "-no-color"}
+    if sub == "output":
+        return set(opts) <= {"-no-color"} and len(pos) <= 1
+    if sub == "show":
+        return set(opts) <= {"-no-color"} and len(pos) == 1 and ctx.readable(os.path.join(chdir, pos[0]))
+    if sub == "state":
+        return pos[:1] == ["list"] and all(o.startswith("-id=") for o in opts)
+    if sub != "plan":
+        return False
+    k = 0
+    while k < len(rest):
+        a = rest[k]
+        name, eq, value = a.partition("=")
+        if a in TOFU_PLAN_FLAGS:
+            k += 1
             continue
-        rest.append(args[i])
-        i += 1
-    return "--dry-run" in rest and all(a == "--dry-run" or not a.startswith("-") for a in rest) and len(rest) > 1
+        if name not in TOFU_PLAN_VALUES:
+            return False
+        if not eq:
+            if k + 1 >= len(rest):
+                return False
+            value, k = rest[k + 1], k + 1
+        path = os.path.join(chdir, os.path.expanduser(value))
+        if (name == "-out" and not ctx.writable(path)) or (name == "-var-file" and not ctx.readable(path)):
+            return False
+        k += 1
+    return True
 
 
-READONLY_SCRIPTS = {
-    (_SCRIPTS_DIR, "check_env.py"): _only("--json"),
-    (_SCRIPTS_DIR, "upgrade_notes.py"): _only("--all", "--json"),
-    (_SCRIPTS_DIR, "init_repo.py"): _only("--sync-managed", "--dry-run", need=("--sync-managed", "--dry-run")),
-    (_SCRIPTS_DIR, "issues.py"): _issues_readonly,
-    (_SCRIPTS_DIR, "overview.py"): _only("--check", "--no-ansible", need=("--check",)),
-    (_SCRIPTS_DIR, "drift_report.py"): _only("--stale", need=("--stale",)),
-    (_SCRIPTS_DIR, "tofu_import_plan.py"): _with_values("--site", "--guest"),
-    (_SCRIPTS_DIR, "forget_host.py"): _forget_dry_run,
-    (PLUGIN_ROOT / "hooks", "update_check.py"): _only("--force"),
+def _packer(args: list[str], ctx: ReadContext) -> bool:
+    """packer validate|inspect|fmt -check|version."""
+    if not args:
+        return False
+    sub, rest = args[0], args[1:]
+    opts = [a for a in rest if a.startswith("-")]
+    pos = [a for a in rest if not a.startswith("-")]
+    if sub == "version":
+        return not rest
+    if sub == "fmt":
+        return "-check" in opts and set(opts) <= {"-check", "-diff", "-recursive"}
+    if sub == "inspect":
+        return not opts and len(pos) == 1
+    return sub == "validate" and all(o in ("-syntax-only", "-no-warn-undeclared-var")
+                                     or o.startswith(("-var=", "-var-file=")) for o in opts) and len(pos) == 1
+
+
+ANSIBLE_INVENTORY_VALUES = {"-i", "--inventory", "-l", "--limit", "--playbook-dir"}
+
+
+def _ansible_inventory(args: list[str], ctx: ReadContext) -> bool:
+    """ansible-inventory --list|--graph [GROUP] (not --output, which writes a file)."""
+    mode, k = None, 0
+    while k < len(args):
+        a = args[k]
+        if a in ANSIBLE_INVENTORY_VALUES and k + 1 < len(args):
+            k += 2
+            continue
+        if a in ("--list", "--graph"):
+            mode = mode or a
+        elif not (a in ("-y", "--yaml", "--toml", "--vars", "--export") or re.fullmatch(r"-v+", a)
+                  or (mode == "--graph" and not a.startswith("-"))):
+            return False
+        k += 1
+    return mode is not None
+
+
+def _ansible_lint(args: list[str], ctx: ReadContext) -> bool:
+    return _options_ok(args, ("--fix", "--write", "--generate-ignore"))
+
+
+ANSIBLE_PLAYBOOK_VALUES = {"-i", "--inventory", "-l", "--limit", "-t", "--tags", "--skip-tags", "-e", "--extra-vars",
+                           "-f", "--forks", "-u", "--user"}
+
+
+def _ansible_playbook(args: list[str], ctx: ReadContext) -> bool:
+    """ansible-playbook --check (or --syntax-check, --list-*) of playbooks in the repository whose tasks, and those of
+    their local roles, all honour check mode: no `check_mode: false` task (it runs even in check mode), no pipe
+    lookup (it runs on this Mac while templating). Extra vars must not touch check mode or connection variables."""
+    check = listing = False
+    books, k = [], 0
+    while k < len(args):
+        a = args[k]
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        if a in ("--check", "-C"):
+            check = True
+        elif a in ("--syntax-check", "--list-hosts", "--list-tasks", "--list-tags"):
+            listing = True
+        elif a in ("--diff", "-D", "-b", "--become") or re.fullmatch(r"-v+", a):
+            pass
+        elif name in ANSIBLE_PLAYBOOK_VALUES:
+            if not eq:
+                if k + 1 >= len(args):
+                    return False
+                value, k = args[k + 1], k + 1
+            if name in ("-e", "--extra-vars") and (re.search(r"check_mode|ansible_", value)
+                                                    or (value.startswith("@") and not ctx.readable(value[1:]))):
+                return False
+            if name in ("-i", "--inventory") and not ctx.readable(value):
+                return False
+        elif a.startswith("-"):
+            return False
+        else:
+            books.append(a)
+        k += 1
+    if not books or not all(ctx.readable(b) and ctx.resolved(b).is_file() for b in books):
+        return False
+    if listing and not check:
+        return True
+    return check and all(check_safe_playbook(ctx.resolved(b), ctx.repo) for b in books)
+
+
+CHECK_MODE_OFF_RE = re.compile(r"^[\s-]*check_mode\s*:\s*(?!(true|yes|on)\s*(#.*)?$)\S", re.I | re.M)
+PIPE_LOOKUP_RE = re.compile(r"""\b(lookup|query|q)\s*\(\s*['"](ansible\.builtin\.)?pipe['"]""")
+INCLUDE_RE = re.compile(r"^[\s-]*(?:ansible\.builtin\.)?(import_playbook|include_tasks|import_tasks|include)\s*:"
+                        r"[ \t]*(.*)$", re.M)
+PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-safe
+
+
+def check_safe_playbook(playbook: Path, repo: Path) -> bool:
+    """The playbook, the files it imports or includes, and every local role whose name it (or a scanned file)
+    mentions, have no task that runs in check mode (`check_mode: false`) and no pipe lookup; an include whose file
+    can't be found, or is templated, makes it unsafe."""
+    roots = [d / "roles" for d in [playbook.parent, *playbook.parents] if d.is_relative_to(repo)]
+    roles = {r.name: r for d in roots if d.is_dir() for r in d.iterdir() if r.is_dir()}
+    todo, seen, scanned_roles = [playbook], set(), set()
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        if len(seen) > PLAYBOOK_SCAN_LIMIT:
+            return False
+        try:
+            text = read_regular(f, 2_000_000)
+        except OSError:
+            return False
+        if CHECK_MODE_OFF_RE.search(text) or PIPE_LOOKUP_RE.search(text):
+            return False
+        if f.suffix not in (".yml", ".yaml"):
+            continue
+        for m in INCLUDE_RE.finditer(text):
+            target = m.group(2).strip().strip("'\"")
+            if not target:   # the dict form: `include_tasks:` then `file: x.yml` on a following line
+                nxt = re.match(r"(?:\s*\n)*\s*file\s*:\s*(\S+)", text[m.end():])
+                target = nxt.group(1).strip("'\"") if nxt else ""
+            if not target or "{{" in target:
+                return False
+            found = next((c for c in (f.parent / target, playbook.parent / target, f.parent.parent / "tasks" / target)
+                          if c.is_file()), None)
+            if found is None:
+                return False
+            todo.append(found)
+        for name, d in roles.items():
+            if name not in scanned_roles and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text):
+                scanned_roles.add(name)
+                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")]
+    return True
+
+
+# --- remote reads (phase 4): ssh <inventory host> CMD, ansible -m command|shell|ping|setup, kubectl ----------------
+SSH_FLAG_LETTERS = set("qTn46xCv")
+SSH_VALUE_FLAGS = {"-p", "-l", "-i", "-o"}
+SSH_OPTIONS_OK = {"batchmode", "connecttimeout", "stricthostkeychecking", "loglevel", "serveraliveinterval",
+                  "serveralivecountmax", "connectionattempts", "identitiesonly", "identityfile", "port", "user"}
+
+
+def _ssh_option(value: str) -> bool:
+    """`-o Key=value` that only tunes the connection (no ProxyCommand, LocalCommand, forwarding)."""
+    key = re.split(r"[=\s]", value.strip(), maxsplit=1)[0].lower()
+    return key in SSH_OPTIONS_OK
+
+
+def _ssh(args: list[str], ctx: ReadContext) -> bool:
+    """ssh [connection options] <managed-inventory host> <command>, where the command only reads (remote_readonly)."""
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        a = args[k]
+        if a in SSH_VALUE_FLAGS:
+            if k + 1 >= len(args) or (a == "-o" and not _ssh_option(args[k + 1])):
+                return False
+            k += 2
+            continue
+        if a.startswith("-o") and len(a) > 2:
+            if not _ssh_option(a[2:]):
+                return False
+        elif len(a) < 2 or not set(a[1:]) <= SSH_FLAG_LETTERS:
+            return False
+        k += 1
+    if k + 1 >= len(args) or not ctx.inventory_host(args[k].rsplit("@", 1)[-1]):
+        return False
+    return remote_readonly(" ".join(args[k + 1:]), ctx)
+
+
+ANSIBLE_VALUES = {"-m", "--module-name", "-a", "--args", "-i", "--inventory", "-l", "--limit", "-f", "--forks",
+                  "-u", "--user", "-T", "--timeout"}
+
+
+def _ansible(args: list[str], ctx: ReadContext) -> bool:
+    """ansible <pattern> -m ping, -m setup [-a filter=…], or -m command|shell (the default: command) -a <command that
+    only reads>."""
+    module, margs, pattern, k = "command", None, None, 0
+    while k < len(args):
+        a = args[k]
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        if name in ANSIBLE_VALUES:
+            if not eq:
+                if k + 1 >= len(args):
+                    return False
+                value, k = args[k + 1], k + 1
+            if name in ("-m", "--module-name"):
+                module = value
+            elif name in ("-a", "--args"):
+                margs = value
+            elif name in ("-i", "--inventory") and not ctx.readable(value):
+                return False
+        elif a in ("-b", "--become", "-o", "--one-line") or re.fullmatch(r"-v+", a):
+            pass
+        elif a.startswith("-") or pattern is not None:
+            return False
+        else:
+            pattern = a
+        k += 1
+    module = module.removeprefix("ansible.builtin.")
+    if pattern is None:
+        return False
+    if module == "ping":
+        return margs is None
+    if module == "setup":   # filters only: fact_path runs the programs in that directory
+        return margs is None or re.fullmatch(r"((filter|gather_subset|gather_timeout)=[\w.*,!-]+\s*)+", margs) is not None
+    return module in ("command", "shell") and bool(margs) and remote_readonly(margs, ctx)
+
+
+KUBECTL_READS = {"get", "describe", "logs", "top", "version", "api-resources", "api-versions"}
+KUBECTL_GLOBAL_VALUES = {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server",
+                         "--request-timeout"}
+
+
+def _kubectl(args: list[str], ctx: ReadContext) -> bool:
+    """kubectl get|describe|logs|top|version|api-resources: never secrets, no --raw API path, no credentials on the
+    command line."""
+    if any(re.search(r"(?i)secret", a) for a in args) or not _options_ok(
+            args, ("--raw", "--token", "--password", "--username", "--as", "--client-key", "--output-directory")):
+        return False
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in KUBECTL_GLOBAL_VALUES else 1
+    return k < len(args) and args[k] in KUBECTL_READS
+
+
+# files a remote read may print: logs, kernel state and a few system files; never keys, passwords or the environment
+REMOTE_FILES_OK = ("/var/log/", "/proc/", "/sys/", "/etc/pve/", "/etc/apt/sources.list", "/etc/os-release",
+                   "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/fstab", "/etc/network/interfaces",
+                   "/etc/debian_version", "/etc/redhat-release", "/etc/timezone")
+REMOTE_FILES_DENY_RE = re.compile(r"(?i)priv|secret|passw|token|credential|key|\.pem|\.psk|shadow|environ|auth|"
+                                  r"/proc/(kcore|kmem|mem)\b|\.ssh")
+
+
+def remote_file_ok(path: str, glob_: bool) -> bool:
+    p = posixpath.normpath(path)
+    return path.startswith("/") and p.startswith(REMOTE_FILES_OK) and not REMOTE_FILES_DENY_RE.search(p) \
+        and (not glob_ or p.startswith("/var/log/"))
+
+
+REMOTE_READ_VALUE_OPTS = {"-n", "-c", "-A", "-B", "-C", "-m", "--max-count", "-e", "--regexp", "--lines", "--bytes"}
+
+
+def _remote_reads(pattern_first: bool):
+    """cat/head/tail/grep on a remote system: only the files REMOTE_FILES_OK allows (grep's pattern excepted)."""
+    def test(words: list[str], globs: list[bool]) -> bool:
+        if not _options_ok(words, ("-f", "--file", "-r", "-R", "--recursive", "--include", "--exclude-from")):
+            return False
+        files, k, need_pattern = [], 0, pattern_first
+        while k < len(words):
+            a = words[k]
+            if a in REMOTE_READ_VALUE_OPTS:
+                need_pattern = need_pattern and a not in ("-e", "--regexp")
+                k += 2
+                continue
+            if not a.startswith("-"):
+                if need_pattern:
+                    need_pattern = False
+                else:
+                    files.append((a, globs[k]))
+            k += 1
+        return all(remote_file_ok(f, g) for f, g in files)
+    return test
+
+
+def _verbs(*allowed: str, first: int = 0):
+    """A program whose word after `first` options/words is one of these read verbs (`qm list`, `zpool status`)."""
+    def test(words: list[str], globs: list[bool]) -> bool:
+        pos = [w for w in words if not w.startswith("-")]
+        return len(pos) > first and pos[first] in allowed
+    return test
+
+
+def _ip(words: list[str], globs: list[bool]) -> bool:
+    """ip [options] address|route|link|neigh|rule [show|list|get …]: nothing that adds, deletes or flushes."""
+    pos = [w for w in words if not w.startswith("-")]
+    objects = {"a", "addr", "address", "r", "ro", "route", "l", "link", "n", "neigh", "neighbor", "rule", "ru"}
+    changes = {"add", "del", "delete", "change", "replace", "set", "flush", "append", "prepend", "save", "restore",
+               "exec", "netns"}
+    return bool(pos) and pos[0] in objects and not set(pos) & changes
+
+
+def _systemctl(words: list[str], globs: list[bool]) -> bool:
+    return _verbs("status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-unit-files",
+                  "list-sockets", "list-dependencies")(words, globs)
+
+
+def _journalctl(words: list[str], globs: list[bool]) -> bool:
+    return _options_ok(words, ("--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush", "--sync",
+                               "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"))
+
+
+def _pvesh(words: list[str], globs: list[bool]) -> bool:
+    """pvesh get <api-path> [--output-format F] [--noborder] [--noheader] [--human-readable] [--KEY VALUE]: the
+    parameters of a GET only filter it."""
+    if len(words) < 2 or words[0] != "get" or not _pve_api_path(words[1:2]):
+        return False
+    rest = words[2:]
+    k = 0
+    while k < len(rest):
+        if rest[k] in ("--noborder", "--noheader", "--human-readable"):
+            k += 1
+        elif re.fullmatch(r"--[a-z][a-z0-9-]*", rest[k]) and k + 1 < len(rest) and not rest[k + 1].startswith("-"):
+            k += 2
+        else:
+            return False
+    return True
+
+
+def _smartctl(words: list[str], globs: list[bool]) -> bool:
+    return all(not w.startswith("-") or w in ("-a", "-H", "-i", "-A", "-x", "--all", "--health", "--info", "--json",
+                                               "-j", "--scan") for w in words)
+
+
+def _ps(words: list[str], globs: list[bool]) -> bool:
+    """ps, not BSD-style `e` (it adds each process's environment)."""
+    return not any(not a.startswith("-") and "e" in a for a in words)
+
+
+def _remote_any(words: list[str], globs: list[bool]) -> bool:
+    return True
+
+
+def _remote_none(words: list[str], globs: list[bool]) -> bool:
+    return not words
+
+
+def _local(check):
+    """A local read rule that looks only at options (find, sort, date, …) applied remotely."""
+    return lambda words, globs: check(words, None)
+
+
+ROUTEROS_DENY_RE = re.compile(r"(?i)file|show-sensitive|secret|passw|key|security|interval|follow")
+
+
+def routeros_read(words: list[str]) -> bool:
+    """A RouterOS console command that only reads: `/ip address print …`, `/ip/route/print detail`, `/export terse`:
+    a menu path of plain names, then print or export; no file=, show-sensitive, secrets or a repeating print
+    (interval=, follow)."""
+    text = " ".join(words)
+    if not words[0].startswith("/") or ROUTEROS_DENY_RE.search(text) or any(c in text for c in "[]$;{}"):
+        return False
+    head = []
+    for w in words:
+        if "=" in w:
+            break
+        head += [p for p in w.split("/") if p]
+    verb = next((i for i, h in enumerate(head) if h in ("print", "export")), None)
+    return verb is not None and all(re.fullmatch(r"[a-z0-9-]+", h) for h in head[:verb])
+
+
+REMOTE_READS = {
+    "cat": _remote_reads(False), "head": _remote_reads(False), "tail": _remote_reads(False),
+    "zcat": _remote_reads(False), "grep": _remote_reads(True), "egrep": _remote_reads(True),
+    "zgrep": _remote_reads(True),
+    "ls": _remote_any, "stat": _remote_any, "df": _remote_any, "du": _remote_any, "find": _local(_find),
+    "wc": _remote_any, "sort": _local(_anywhere(("-o", "--output", "--compress-program"), values="ktST")),
+    "uniq": _local(_anywhere(max_pos=1)), "cut": _remote_any, "tr": _remote_any, "column": _remote_any,
+    "echo": _remote_any, "true": _remote_none, "pwd": _remote_none, "uname": _remote_any, "hostname": _remote_none,
+    "whoami": _remote_none, "id": _remote_any, "uptime": _remote_any, "date": _local(_date), "free": _remote_any,
+    "lsblk": _remote_any, "lscpu": _remote_any, "lspci": _remote_any, "lsusb": _remote_any, "nproc": _remote_any,
+    "ps": _ps, "w": _remote_any, "who": _remote_any, "last": _remote_any, "ss": _remote_any,
+    "netstat": _remote_any, "ip": _ip, "systemctl": _systemctl, "journalctl": _journalctl,
+    "qm": _verbs("list", "config", "status", "pending", "listsnapshot"),
+    "pct": _verbs("list", "config", "status", "pending", "listsnapshot", "df"),
+    "pvesh": _pvesh, "pvecm": _verbs("status", "nodes"), "pveversion": _remote_any,
+    "pvesm": _verbs("status", "list"), "ha-manager": _verbs("status", "config"),
+    "zpool": _verbs("status", "list", "iostat", "get"), "zfs": _verbs("list", "get"),
+    "docker": _verbs("ps", "images", "version"), "dpkg": lambda w, g: bool(w) and w[0] in ("-l", "--list", "-s", "-L"),
+    "apt": _verbs("list", "policy"), "apt-cache": _verbs("policy", "show", "search"),
+    "smartctl": _smartctl, "sensors": _remote_none, "timedatectl": _verbs("status", "show"),
+    "hostnamectl": lambda w, g: not w or w == ["status"], "kubectl": lambda w, g: _kubectl(w, None),
 }
-# anything a shell would interpret: a command list, pipe, redirection, substitution, variable, glob or comment
-SHELL_META_RE = re.compile(r"[;&|<>`$(){}\[\]*?~!#\\\n\r]")
-AUTO_ALLOW_REASON = ("homelab-manager guard: a read-only script of this plugin "
-                     "(permissions.auto_allow_readonly in homelab.yaml)")
 
 
-def readonly_run(command: str, cwd: str) -> bool:
-    """`python3 <script> <args>` as one simple command, where the script is in the running plugin version (not
-    another cached one) and the arguments keep it read-only (READONLY_SCRIPTS)."""
-    if SHELL_META_RE.search(command):
+def remote_readonly(command: str, ctx: ReadContext) -> bool:
+    """A command run on a managed host (ssh, ansible -m command/shell) only reads: every simple command is a remote
+    read verb (REMOTE_READS) or a RouterOS print/export; redirection only to /dev/null or between streams."""
+    line = CommandLine(command)
+    if not line.ok or not line.cmds:
         return False
+    for c in line.cmds:
+        if any(op != ">&" and target != "/dev/null" for _, op, target in c.redirs) or not c.words:
+            return False
+        if any(g and w[:1] in "-*?[" for w, g in zip(c.words, c.globs)):
+            return False
+        name = c.words[0]
+        if name.startswith("/") and Path(name).parent.as_posix() not in ("/bin", "/sbin", "/usr/bin", "/usr/sbin"):
+            if routeros_read(c.words):
+                continue
+            return False
+        check = REMOTE_READS.get(Path(name).name)
+        if check is None or not check(c.words[1:], c.globs[1:]):
+            return False
+    return True
+
+
+LOCAL_READS = {
+    "cat": _reads(), "head": _reads(), "tail": _reads(), "grep": _reads(), "egrep": _reads(), "fgrep": _reads(),
+    "rg": _reads(("--pre",)), "jq": _jq, "yq": _yq, "diff": _reads(), "nl": _reads(),
+    "sort": _reads(("-o", "--output", "--compress-program"), values="ktST"), "uniq": _reads(max_pos=1), "cut": _reads(),
+    "tr": _anywhere(), "column": _reads(), "wc": _anywhere(),
+    "ls": _anywhere(), "stat": _anywhere(), "file": _anywhere(("-C",), values="mfFeP"), "du": _anywhere(), "df": _anywhere(),
+    "find": _find, "pwd": _anywhere(), "basename": _anywhere(), "dirname": _anywhere(), "realpath": _anywhere(),
+    "which": _anywhere(), "echo": _anywhere(), "printf": _anywhere(), "true": _anywhere(), "date": _date,
+    "uname": _anywhere(), "whoami": _no_args, "id": _anywhere(), "hostname": _no_args, "uptime": _no_args,
+    "sw_vers": _anywhere(),
+    "git": _git, "tofu": _tofu, "terraform": _tofu, "packer": _packer,
+    "ansible-inventory": _ansible_inventory, "ansible-lint": _ansible_lint, "ansible-playbook": _ansible_playbook,
+    "ssh": _ssh, "ansible": _ansible, "kubectl": _kubectl,
+}
+
+
+AUTO_ALLOW_REASON = ("homelab-manager guard: a read-only command (permissions.auto_allow_readonly in homelab.yaml)")
+
+
+def is_readonly(command: str, cwd: str) -> bool:
+    """readonly_command, where an error means no (normal permission handling), not the guard's fail-closed ask."""
     try:
-        argv = shlex.split(command)
-    except ValueError:
+        return readonly_command(command, cwd)
+    except OutOfTime:
         return False
-    if len(argv) < 2 or argv[0] != "python3":
+    except Exception:   # noqa: BLE001 — a bug in the auto-allow must never allow
         return False
-    p = Path(argv[1])
-    p = p if p.is_absolute() else Path(cwd) / p
-    try:
-        script = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    test = READONLY_SCRIPTS.get((script.parent, script.name))
-    return bool(test) and script.is_file() and test(argv[2:])
 
 
 def auto_allow_readonly(cwd: str) -> bool:
@@ -1670,7 +2691,7 @@ def check_payload(payload) -> dict | None:
         raise ValueError("command is not a string")
     cwd = payload.get("cwd") or os.getcwd()
     out = decide(opted_in(evaluate(command, cwd), cwd))
-    if out is None and readonly_run(command, cwd) and auto_allow_readonly(cwd):   # a finding always wins
+    if out is None and auto_allow_readonly(cwd) and is_readonly(command, cwd):   # a finding always wins
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                        "permissionDecisionReason": AUTO_ALLOW_REASON}}
     return out

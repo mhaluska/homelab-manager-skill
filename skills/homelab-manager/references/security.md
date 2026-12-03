@@ -149,23 +149,49 @@ open shares).
 Claude Code asks before each Bash command no rule allows; the guard only adds prompts. Two things keep the
 prompts to the steps that need a decision:
 - **`permissions.auto_allow_readonly: true`** in homelab.yaml (off by default; only on the user's own yes, and the
-  guard asks before it is set): the guard allows, without a prompt, read-only runs of this plugin's scripts:
-  `check_env.py [--json]`, `upgrade_notes.py [--all] [--json]`, `init_repo.py --sync-managed --dry-run`,
-  `issues.py list|show|template`, `issues.py fixed [--github]`, `issues.py report --dry-run`,
-  `overview.py --check`, `drift_report.py --stale`, `tofu_import_plan.py` without `--write`,
-  `update_check.py --force`. Only from the running plugin version, only as one simple command, and any guard
-  finding still wins. Offer it during setup and after the
-  upgrade that brings it.
+  guard asks before it is set): the guard allows, without a prompt, every command that only reads, whatever secret
+  it uses (GitHub issue #244). Read-only means nothing changes on a managed system, in the keychain or on this Mac
+  outside the repository and the scratchpad; data and reports the skill writes into the repository
+  (`discovery/*.json`, OVERVIEW.md, plans, exports, security reports) count, as Git reviews them. Offer it during
+  setup and after the upgrade that brings it. What it covers:
+  - **This plugin's scripts** in their read modes, also under `with_secrets.py <any secrets> --`: inventories,
+    audits, reports, plans (`zabbix_api.py plan --admin` too), `--dry-run` runs, `proxmox_inventory.py get`,
+    `zabbix_api.py get|groups|history|…`, `opnsense_api.py info|audit|get|rules|backup` (without `--dest`),
+    `nmap_scan.py`/`ssh_probe.py` inside the scan scope. `READONLY_SCRIPTS` in hooks/guard.py lists every script,
+    subcommand and option as read-only or writing; arguments are matched exactly (no abbreviations), an output
+    file (`--out`) only inside the repository or the scratchpad, and only from the running plugin version. Writes,
+    applies, `--apply`, `--write`, sends and code generation (Packer vars, inventory files, `init-config`) prompt.
+  - **Local reads**: `ls`, `cat`, `head`/`tail`, `grep`/`rg`, `find` (no `-exec`/`-delete`), `wc`, `sort`, `jq`,
+    `yq` (no `-i`, no `env()`), `git status|log|diff|show|branch|remote -v|rev-parse|ls-files|blame`,
+    `tofu|terraform plan|validate|output|state list|show <plan>|fmt -check` (not `show -json`, `output -json|-raw`
+    or `state show`: they print sensitive values), `packer validate|inspect`, `ansible-inventory --list|--graph`,
+    `ansible-lint`. Files they print must be in the repository (not `.git`), the scratchpad or the plugin;
+    names and metadata (`ls`, `find`, `stat`, `du`) anywhere.
+  - **`ansible-playbook --check`** (also `--syntax-check`, `--list-tasks`) when the playbook, the files it includes
+    and its local roles have no `check_mode: false` task (it runs even in check mode) and no pipe lookup. Most
+    template playbooks register read commands that way, so their `--check` runs still prompt.
+  - **Remote reads**: `ssh <managed-inventory host> <command>`, `ansible <pattern> -m command|shell -a <command>`
+    and `-m ping|setup`, where every part of the command is a read: `qm|pct list|config|status`, `pvesh get`,
+    `pvecm status`, `zpool|zfs list|status`, `systemctl status|is-active|list-units`, `journalctl`, `df`,
+    `free`, `ip a|r` (show only), `ss`, `ps`, `uptime`, RouterOS `… print` / `/export` (not `show-sensitive` or
+    `file=`). Remote file reads only from logs, `/proc`, `/sys`, `/etc/pve` (not `priv`) and a few system files,
+    never keys, passwords or a process environment. `kubectl get|describe|logs|top`, never secrets.
+  - Pipelines and `&&`/`;` lists when every part reads; redirection only into the repository or the scratchpad.
+  Still prompting: anything that writes or applies; any guard finding (it always wins); what the guard can't
+  verify (variables, `$(…)`, scratch scripts, programs read from a pipe, globs that could expand into options);
+  and anything that prints or sends a secret (`env`, `printenv` or other programs under `with_secrets.py`,
+  keychain reads, `tofu state pull`, `kubectl get secret`). `curl` and `wget` always prompt: a GET can carry
+  data out in its URL; the plugin's API scripts cover those reads.
 - The template's `.claude/settings.json` allows `git add` and `git commit` (local; the pre-commit hook still
   runs). `git push`, plugin updates and everything that writes elsewhere keep asking. A new repo gets these allow
   rules at setup; an existing one only on the user's yes (upgrade note `settings-allow-git`).
   `init_repo.py --sync-managed` and `--add-components` add only the template's `deny` and `ask` rules, never an
   `allow` rule, so one the user removed stays removed.
 
-Rules can only match simple commands, so write them that way: one script per Bash call, its absolute path written
-out (`$HM` expanded, never `HM=…;`), `git -C <repo> …`, and no `cd … &&`, pipes into `tail`/`head` or heredocs
-(change directory in a call of its own; scripts find the repo from the working directory; write a text such as an
-issue body to a scratchpad file with the file tool and pass `--body-file`).
+Write commands so both can match them: a plugin script with its absolute path written out (`$HM` expanded,
+never `HM=…;`: the guard can't verify a variable), `git -C <repo> …`, and no heredocs or `$(…)` (write a text such
+as an issue body to a scratchpad file with the file tool and pass `--body-file`). Settings rules match only simple
+commands; the auto-allow also takes read-only pipelines, lists and `cd <dir> && …`.
 
 ## Hard rules (also enforced by hooks/guard.py and hooks/guard_files.py)
 
@@ -178,7 +204,8 @@ issue body to a scratchpad file with the file tool and pass `--body-file`).
 - Scans: only `network.authorized_ranges`; no `-iR`, no decoys; NSE/OS detection with approval. Other scanners
   (`masscan`, `arp-scan`, `nc -z` over several ports or outside the ranges, …) ask.
 - The files that guard the guard ask before they change: homelab.yaml written by anything but `config_set.py`,
-  its scan scope, TLS checks, `issues.auto_send` and `permissions.auto_allow_readonly` changed with the file tools,
+  its scan scope, TLS checks, `issues.auto_send`, `permissions.auto_allow_readonly` and `zabbix.manage_access`
+  changed with the file tools (turning `zabbix.manage_access` on with `config_set.py` asks too),
   the installed plugin and `.claude/settings*.json`. Skipping the pre-commit hook (`--no-verify`,
   `core.hooksPath`) asks.
 - No `-auto-approve`; destructive tofu/Proxmox/ZFS commands and reboots prompt the user. Make a plan and apply it
