@@ -1,0 +1,18 @@
+# hm_logging — journald settings, syslog forwarding and logrotate rules (setting class `logging`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty = the role changes nothing.
+
+# journald.conf [Journal] settings in a drop-in (systemd hosts), e.g.
+#   {Storage: persistent, SystemMaxUse: 500M, MaxRetentionSec: 1month}
+hm_logging_journald: {}
+
+# Forward every log line to a central syslog server: rsyslog (Arch: syslog-ng) is installed and gets a drop-in.
+#   {host: logs.example.com, port: 514, protocol: tcp}   # protocol udp (default) | tcp
+# rsyslog only: `filter` (default "*.*") picks what is forwarded, e.g. "*.info;mail.none".
+hm_logging_forward: null
+
+# logrotate rules, one file /etc/logrotate.d/hm-<name> each:
+#   - name: myapp
+#     path: /var/log/myapp/*.log          # or a list of paths
+#     options: [daily, rotate 14, compress, missingok, notifempty]
+#     state: present
+hm_logging_logrotate: []

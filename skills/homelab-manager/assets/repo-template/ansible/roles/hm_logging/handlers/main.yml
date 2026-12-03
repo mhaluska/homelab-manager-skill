@@ -1,0 +1,24 @@
+- name: Hm_logging restart journald
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
+  when: not ansible_check_mode   # the file task shows the change; the service may not exist yet
+
+- name: Hm_logging test the rsyslog configuration
+  ansible.builtin.command: rsyslogd -N1
+  changed_when: false
+  when: hm_logging_os_forwarder == 'rsyslog'
+  listen: Hm_logging restart syslog
+
+- name: Hm_logging test the syslog-ng configuration
+  ansible.builtin.command: syslog-ng --syntax-only
+  changed_when: false
+  when: hm_logging_os_forwarder == 'syslog-ng'
+  listen: Hm_logging restart syslog
+
+- name: Hm_logging restart the syslog daemon
+  ansible.builtin.service:
+    name: "{{ hm_logging_os_forward_service }}"
+    state: restarted
+  when: not ansible_check_mode   # the file task shows the change; the service may not exist yet
+  listen: Hm_logging restart syslog
