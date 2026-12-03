@@ -22,6 +22,8 @@ Keyed by inventory host, each with its `site`:
 - `<name>-containers.json` — the same layout recorded by hand, e.g. for a NAS
 - `bmc.json` — health and firmware of every BMC over Redfish (`bmc-info.yml`)
 - `routeros.json` — RouterOS devices (`routeros_audit.py`)
+- `routeros-api.json` — RouterOS devices over the REST API: version, the API service and user (`routeros_api.py
+  info`), and how far each differs from its `routeros/<host>.yaml` (`routeros_api.py drift`, in the drift report)
 - `opnsense.json` — OPNsense firewalls by their name in homelab.yaml, each with its `site`: version, role, plugins
   and audit findings (`opnsense_api.py`); config.xml backups are kept outside the repo
 - `security.json` — security data per Linux host (`security-audit.yml`); each site's Proxmox security data, the
