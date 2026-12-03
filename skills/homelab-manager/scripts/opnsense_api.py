@@ -475,11 +475,15 @@ def collect(c: Client, audit: bool, now: float | None = None) -> dict:
     rec: dict = {"collected_at": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="seconds")}
     unread: dict = {}
 
+    denied: list = []
+
     def read(section, fn):
         try:
             return fn()
         except ApiError as e:
             unread[section] = str(e)
+            if e.status == 403:
+                denied.append((section, e.path))
             return None
     si = read("system", lambda: c.get("diagnostics/system/system_information"))
     if isinstance(si, dict):
@@ -529,9 +533,31 @@ def collect(c: Client, audit: bool, now: float | None = None) -> dict:
                 pf["visible_rules"] = int(fr.get("total") or len(rows(fr)))
     rec["role"] = role_of(rec)
     if audit:
-        collect_audit(c, rec, read, unread)
+        collect_audit(c, rec, read, unread, denied)
     rec["unread"] = unread
+    rec["missing_privileges"] = missing_privileges(denied)
     return rec
+
+
+def missing_privileges(denied: list[tuple[str, str]]) -> list[dict]:
+    """[{id, name, sections}] of the privileges the key lacks, from the (section, path) pairs answered HTTP 403; a path
+    outside PRIVILEGES gets an empty id and the path as its name."""
+    out: dict = {}
+    for section, path in denied:
+        pid, name = privilege_of(path) or ("", f"the page of api/{path.split('?', 1)[0]}")
+        out.setdefault((pid, name), set()).add(section)
+    return [{"id": pid, "name": name, "sections": sorted(secs)} for (pid, name), secs in sorted(out.items())]
+
+
+def privilege_fix(rec: dict, secret: str) -> str:
+    """The fix for missing privileges as one line ("" when none is missing): the exact names and ids and the UI path.
+    The skill never changes API users itself (it would need a user-manager key, which is as good as admin; #243)."""
+    miss = rec.get("missing_privileges") or []
+    if not miss:
+        return ""
+    names = "; ".join(f"{m['name']} ({m['id']})" if m["id"] else m["name"] for m in miss)
+    return (f"fix: give the API user of {secret} {'this privilege' if len(miss) == 1 else 'these privileges'}: {names}. "
+            f"In the web UI: System → Access → Users → (the user of {secret}) → Effective privileges → edit, tick, save")
 
 
 def has_plugin(rec: dict, prefix: str) -> bool | None:
@@ -541,7 +567,7 @@ def has_plugin(rec: dict, prefix: str) -> bool | None:
     return any(p.startswith(prefix) for p in rec["plugins"])
 
 
-def collect_audit(c: Client, rec: dict, read, unread: dict) -> None:
+def collect_audit(c: Client, rec: dict, read, unread: dict, denied: list | None = None) -> None:
     hist = read("config history", lambda: c.get("core/backup/backups/this"))
     if hist is not None:
         times = [parse_time(r.get("time")) for r in rows(hist)]
@@ -609,6 +635,8 @@ def collect_audit(c: Client, rec: dict, read, unread: dict) -> None:
         except ApiError as e:
             if e.status != 404 or has_plugin(rec, "os-zabbix"):   # 404 without a plugin list: not installed
                 unread["zabbix agent"] = str(e)
+            if e.status == 403 and denied is not None:
+                denied.append(("zabbix agent", e.path))
             z = None
         view = zbx_view(z)
         if view:
@@ -985,6 +1013,9 @@ def cmd_info(cfg, a) -> int:
         print(summary(fw, rec))
         for sec, why in sorted(rec["unread"].items()):
             print(f"  not read: {sec}: {why}")
+        fix = privilege_fix(rec, fw["ro"])
+        if fix:
+            print(f"  {fix}")
     if not a.no_write:
         print(f"Wrote {store(cfg, recs).relative_to(cfg['_root'])}")
     return rc
@@ -1012,6 +1043,9 @@ def cmd_audit(cfg, a) -> int:
                   "to this key (a narrow key sees only some: rules are counted, not judged)")
         for sec, why in sorted(rec["unread"].items()):
             print(f"- not read: {sec}: {why}")
+        fix = privilege_fix(rec, fw["ro"])
+        if fix:
+            print(f"- {fix}")
         print()
     print("Accept a finding the user keeps: security_audit.accept in homelab.yaml (or security_audit_accept on an "
           "inventory host of the firewall's name); `security_audit.py` lists these findings with the site's.")

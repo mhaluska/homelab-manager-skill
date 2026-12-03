@@ -588,6 +588,27 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(rc, hmlib.UNREACHABLE)
         self.assertIn("System: Status", out)
 
+    def test_audit_prints_the_missing_privileges_and_where_to_add_them(self):
+        """#243 part 4: print the exact privileges and the UI path; nothing changes the API users."""
+        routes = audit_routes()
+        routes[("GET", "zabbixagent/settings/get")] = 403
+        routes[("GET", "core/backup/backups/this")] = 403
+        rc, out, fake = self.run_cmd(routes, "audit", "fw1", "--no-write")
+        self.assertEqual(self.writes(fake), [])
+        fix = next(x for x in out.splitlines() if x.startswith("- fix:"))
+        for want in ("Status: Interfaces (page-status-interfaces)", "Services: Zabbix Agent (page-services-zabbixagent)",
+                     "Diagnostics: Configuration History (page-diagnostics-configurationhistory)",
+                     "System → Access → Users → (the user of opnsense-fw1-ro) → Effective privileges"):
+            self.assertIn(want, fix)
+        self.assertNotIn("Status: Services", fix)       # the broad-key probes are meant to be denied
+        self.assertNotIn("auth/user", " ".join(p for _, p, _ in fake.calls))
+        rec = o.collect(client(base_routes())[0], False, NOW)
+        self.assertEqual(rec["missing_privileges"], [{"id": "page-status-interfaces", "name": "Status: Interfaces",
+                                                      "sections": ["interfaces"]}])
+        rec = o.collect(client({**base_routes(), ("GET", "interfaces/overview/interfaces_info"): {"rows": []}})[0],
+                        False, NOW)
+        self.assertEqual((rec["missing_privileges"], o.privilege_fix(rec, "x")), ([], ""))
+
     def test_read_commands_need_the_ro_secret(self):
         with unittest.mock.patch.dict(os.environ, {"OPN_FW1_RO": ""}):
             with self.assertRaisesRegex(hmlib.ConfigError, "with_secrets.py opnsense-fw1-ro"):
