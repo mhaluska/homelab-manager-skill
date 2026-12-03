@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.73.0 — 2026-12-03
 
 Encrypted Zabbix agents as code, OPNsense firewalls over their API, a safer move to Agent 2, and a clean way to
 forget destroyed guests.
