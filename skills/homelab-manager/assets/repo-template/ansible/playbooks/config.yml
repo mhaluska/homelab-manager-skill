@@ -23,6 +23,20 @@
         name: hm_ownership
       tags: [always]
 
+    # A finding the user accepted on a host (security_audit_accept, security_audit_accept_<name>) is an exception
+    # for the hardening class there too: the setting with that id stays as it is (references/config-management.md).
+    - name: Accepted audit findings are hardening exceptions
+      ansible.builtin.set_fact:
+        hm_hardening_exceptions: >-
+          {{ ((hm_hardening_exceptions | default([]))
+              + ([security_audit_accept] if security_audit_accept is defined and security_audit_accept is string
+                 else security_audit_accept | default([]))
+              + (query('ansible.builtin.vars', *query('ansible.builtin.varnames', '^security_audit_accept_.+'))
+                 | flatten))
+             | map('string') | map('lower') | unique }}
+      when: "'hardening' in hm_owned_classes"
+      tags: [always]
+
   roles:
     - role: hm_users
       when: "'users' in hm_owned_classes"

@@ -95,6 +95,23 @@ class OwnershipTests(unittest.TestCase):
             self.assertTrue((cmlib.TEMPLATE / "ansible" / "roles" / f"hm_{c}" / "tasks" / "main.yml").is_file())
 
 
+class AuditLinkTests(unittest.TestCase):
+    def test_config_fix_names_a_contract_class_and_variable(self):
+        import security_audit as sa
+        self.assertEqual(sa.config_fix("sudo-nopasswd-deploy"), ("users", "hm_users_sudo_rules"))
+        self.assertEqual(sa.config_fix("empty-password-bob")[0], "users")
+        self.assertEqual(sa.config_fix("no-auto-updates"), ("autoupdates", "hm_autoupdates_enabled: true"))
+        self.assertIsNone(sa.config_fix("pve-no-tfa-root-pam"))
+        for _, c, var in sa.CONFIG_FIX:
+            self.assertIn(c, R.CLASSES)
+            self.assertTrue(var.startswith(f"hm_{c}_") or var.startswith("hm_"), var)
+
+    def test_playbook_turns_accept_lists_into_hardening_exceptions(self):
+        text = (cmlib.TEMPLATE / "ansible" / "playbooks" / "config.yml").read_text()
+        self.assertIn("hm_hardening_exceptions: >-", text)
+        self.assertIn("'^security_audit_accept_.+'", text)
+
+
 class PlanTests(unittest.TestCase):
     def doc(self):
         users = "/r/ansible/roles/hm_users/tasks/main.yml:3"
