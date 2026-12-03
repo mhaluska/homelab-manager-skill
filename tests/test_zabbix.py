@@ -441,13 +441,16 @@ class EncryptionTests(unittest.TestCase):   # GitHub issue #230
 
     def test_numeric_values(self):
         want = zbx_sync.encryption_want(PSK_CFG, "x", {"connect": "psk", "accept": ["unencrypted", "psk"]})
-        self.assertEqual((want["connect"], want["accept"], want["psk"]), ("2", "3", True))
+        self.assertEqual((want["connect"], want["accept"]), ("2", "3"))
         self.assertEqual((want["identity"], want["secret"]), ("PSK home", "zabbix-psk"))   # zabbix.agent defaults
         want = zbx_sync.encryption_want(PSK_CFG, "x", {"accept": "psk", "psk_identity": "own", "psk_secret": "snmp"})
-        self.assertEqual((want["connect"], want["accept"], want["identity"], want["secret"]), ("1", "2", "own", "snmp"))
+        self.assertEqual((want["connect"], want["accept"], want["identity"], want["secret"]), (None, "2", "own", "snmp"))
         want = zbx_sync.encryption_want(CFG, "x", {})
-        self.assertEqual((want["connect"], want["accept"], want["psk"]), ("1", "1", False))
-        self.assertEqual(zbx_sync.encryption_want(CFG, "x", {"connect": "psk"})["accept"], "2")   # accept = connect
+        self.assertEqual((want["connect"], want["accept"]), (None, None))                  # left out: left alone
+        self.assertEqual(zbx_sync.encryption_want(CFG, "x", {"accept": ["unencrypted"]})["accept"], "1")
+        self.assertTrue(zbx_sync.uses_psk("1", "3"))
+        self.assertTrue(zbx_sync.uses_psk("2", "1"))
+        self.assertFalse(zbx_sync.uses_psk("1", "1"))
         self.assertEqual(zbx_sync.tls_label("3", True), "unencrypted+psk")
         self.assertEqual(zbx_sync.tls_label("2"), "psk")
         for bad in ({"connect": "cert"}, {"accept": []}, {"accept": ["certificate"]}, {"tls_psk": "x"}, "psk"):
@@ -489,9 +492,15 @@ class EncryptionTests(unittest.TestCase):   # GitHub issue #230
         # the last step of a rollout: connect with PSK, accept only PSK
         p = self.plan({"hosts": {"web1": {"encryption": {"connect": "psk", "accept": "psk"}}}}, self.data("1", "3"))
         self.assertIn("encryption connect unencrypted → psk, accept unencrypted+psk → psk", p.ops[0]["changes"])
-        # back to unencrypted: no PSK needed
-        p = self.plan({"hosts": {"web1": {"encryption": {}}}}, self.data("2", "2"), cfg=CFG)
+        # accept left out stays as the host has it; back to unencrypted needs no PSK
+        p = self.plan({"hosts": {"web1": {"encryption": {"connect": "unencrypted"}}}}, self.data("2", "1"), cfg=CFG)
         self.assertEqual(p.ops[0]["params"], {"hostid": "10001", "tls_connect": "1", "tls_accept": "1"})
+        # connect left out stays too: a host already on PSK isn't downgraded by an accept-only default
+        p = self.plan({"defaults": {"encryption": {"accept": ["unencrypted", "psk"]}}, "hosts": {"web1": {}}},
+                      self.data("2", "2"))
+        self.assertEqual(p.ops[0]["params"]["tls_connect"], "2")
+        self.assertEqual(p.ops[0]["changes"][0], "encryption accept psk → unencrypted+psk")
+        self.assertEqual(self.plan({"hosts": {"web1": {"encryption": {}}}}, self.data("2", "2"), cfg=CFG).ops, [])
 
     def test_missing_psk_settings_are_plan_errors(self):
         conf = {"hosts": {"web1": {"encryption": {"connect": "psk"}}}}

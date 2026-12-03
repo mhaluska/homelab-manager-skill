@@ -126,28 +126,40 @@ def tls_label(value, bitmask: bool = False) -> str:
 
 def encryption_want(cfg: dict, where: str, e, host: bool = True) -> dict:
     """An `encryption:` entry (or `autoregistration:` with host=False, which has no connect) as API values:
-    {"connect": "2", "accept": "3", "psk": True, "identity": …, "secret": …}. psk_identity and psk_secret default
-    to zabbix.agent.psk_identity / psk_secret in homelab.yaml, the pair the zabbix_agent2 role writes."""
+    {"connect": "2" | None, "accept": "3" | None, "identity": …, "secret": …}. connect or accept left out is left
+    alone (None), as every other key in config.yaml. psk_identity and psk_secret default to
+    zabbix.agent.psk_identity / psk_secret in homelab.yaml, the pair the zabbix_agent2 role writes."""
     keys = ENCRYPTION_KEYS if host else ENCRYPTION_KEYS[1:]
     if not isinstance(e, dict):
         raise PlanError(f"{where}: a mapping ({', '.join(keys)})")
     bad = sorted(set(e) - set(keys))
     if bad:
         raise PlanError(f"{where}: unknown key(s) {', '.join(bad)} (allowed: {', '.join(keys)})")
-    connect = str(e.get("connect", "unencrypted")).lower()
-    if connect not in TLS_CONNECT:
-        raise PlanError(f"{where}: connect is unencrypted or psk (certificates stay in the Zabbix UI)")
-    acc = e.get("accept", [connect] if host else ["unencrypted"])
-    acc = [str(a).lower() for a in ([acc] if isinstance(acc, str) else acc or [])]
-    if not acc or any(a not in TLS_ACCEPT for a in acc):
-        raise PlanError(f"{where}: accept is a list of unencrypted and/or psk")
-    mask = 0
-    for a in acc:
-        mask |= TLS_ACCEPT[a]
+    connect = None
+    if "connect" in e:
+        connect = TLS_CONNECT.get(str(e["connect"]).lower())
+        if connect is None:
+            raise PlanError(f"{where}: connect is unencrypted or psk (certificates stay in the Zabbix UI)")
+    mask = None
+    if "accept" in e:
+        acc = e["accept"]
+        acc = [str(a).lower() for a in ([acc] if isinstance(acc, str) else acc or [])]
+        if not acc or any(a not in TLS_ACCEPT for a in acc):
+            raise PlanError(f"{where}: accept is a list of unencrypted and/or psk")
+        mask = 0
+        for a in acc:
+            mask |= TLS_ACCEPT[a]
     agent = hmlib.get(cfg, "zabbix.agent") or {}
-    return {"connect": TLS_CONNECT[connect], "accept": str(mask), "psk": connect == "psk" or bool(mask & 2),
+    return {"connect": connect, "accept": None if mask is None else str(mask),
             "identity": str(e.get("psk_identity") or agent.get("psk_identity") or ""),
             "secret": str(e.get("psk_secret") or agent.get("psk_secret") or "")}
+
+
+def uses_psk(connect: str, accept: str) -> bool:
+    try:
+        return str(connect) == "2" or bool(int(accept or 1) & 2)
+    except ValueError:
+        return False
 
 
 def psk_params(cfg: dict, where: str, enc: dict) -> tuple[dict, str]:
@@ -490,9 +502,10 @@ def plan_new_host(plan: Plan, z: dict, name: str, inv: dict, want: dict, domain:
         where = f"hosts.{name}.encryption"
         try:
             enc = encryption_want(cfg, where, want["encryption"])
-            params.update({"tls_connect": enc["connect"], "tls_accept": enc["accept"]})
-            enc_text.append(f"encryption connect {tls_label(enc['connect'])}, accept {tls_label(enc['accept'], True)}")
-            if enc["psk"]:
+            conn, acc = enc["connect"] or "1", enc["accept"] or "1"      # the API's defaults: unencrypted
+            params.update({"tls_connect": conn, "tls_accept": acc})
+            enc_text.append(f"encryption connect {tls_label(conn)}, accept {tls_label(acc, True)}")
+            if uses_psk(conn, acc):
                 p, text = psk_params(cfg, where, enc)
                 params.update(p)
                 enc_text.append(f"writes {text}")
@@ -587,20 +600,22 @@ def plan_host_update(plan: Plan, scope: zbxlib.Scope, name: str, zh: dict, want:
 
 
 def plan_encryption(cfg: dict, where: str, entry, zh: dict, params: dict, changes: list[str], rotate_psk: bool):
-    """tls_connect / tls_accept against the host. Identity and PSK are write-only, so never compared: they go with
-    a change of connect or accept, or with --rotate-psk."""
+    """tls_connect / tls_accept against the host (one left out keeps the host's). Identity and PSK are write-only,
+    so never compared: they go with a change of connect or accept, or with --rotate-psk, whenever the result uses
+    PSK."""
     enc = encryption_want(cfg, where, entry)
     cur_c, cur_a = str(zh.get("tls_connect") or "1"), str(zh.get("tls_accept") or "1")
-    moved = cur_c != enc["connect"] or cur_a != enc["accept"]
+    new_c, new_a = enc["connect"] or cur_c, enc["accept"] or cur_a
+    moved = (new_c, new_a) != (cur_c, cur_a)
     if moved:
-        params.update({"tls_connect": enc["connect"], "tls_accept": enc["accept"]})
+        params.update({"tls_connect": new_c, "tls_accept": new_a})
         parts = []
-        if cur_c != enc["connect"]:
-            parts.append(f"connect {tls_label(cur_c)} → {tls_label(enc['connect'])}")
-        if cur_a != enc["accept"]:
-            parts.append(f"accept {tls_label(cur_a, True)} → {tls_label(enc['accept'], True)}")
+        if cur_c != new_c:
+            parts.append(f"connect {tls_label(cur_c)} → {tls_label(new_c)}")
+        if cur_a != new_a:
+            parts.append(f"accept {tls_label(cur_a, True)} → {tls_label(new_a, True)}")
         changes.append("encryption " + ", ".join(parts))
-    if enc["psk"] and (moved or rotate_psk):
+    if uses_psk(new_c, new_a) and (moved or rotate_psk):
         p, text = psk_params(cfg, where, enc)
         params.update(p)
         changes.append(f"writes {text}" + ("" if moved else " (--rotate-psk)"))
@@ -941,11 +956,12 @@ def plan_autoregistration(plan: Plan, entry, st: dict, cfg: dict, rotate_psk: bo
     try:
         enc = encryption_want(cfg, "autoregistration", entry, host=False)
         cur_a = str(cur.get("tls_accept") or "1")
+        new_a = enc["accept"] or cur_a
         params, changes = {}, []
-        if cur_a != enc["accept"]:
-            params["tls_accept"] = enc["accept"]
-            changes.append(f"accept {tls_label(cur_a, True)} → {tls_label(enc['accept'], True)}")
-        if enc["psk"] and (params or rotate_psk):
+        if cur_a != new_a:
+            params["tls_accept"] = new_a
+            changes.append(f"accept {tls_label(cur_a, True)} → {tls_label(new_a, True)}")
+        if uses_psk("1", new_a) and (params or rotate_psk):
             p, text = psk_params(cfg, "autoregistration", enc)
             params.update(p)
             changes.append(f"writes {text}" + ("" if "tls_accept" in params else " (--rotate-psk)"))
