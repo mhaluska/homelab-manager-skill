@@ -1,0 +1,2 @@
+# hm_kernel on the RedHat family (internal values, not meant to be set from inventory)
+hm_kernel_os_pam_limits: true

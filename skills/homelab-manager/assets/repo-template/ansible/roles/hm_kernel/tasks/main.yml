@@ -1,0 +1,100 @@
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_kernel_vars_files) }}"
+  vars:
+    hm_kernel_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Sysctl settings
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value | string if item.value is not none else omit }}"
+    state: "{{ 'absent' if item.value is none else 'present' }}"
+    sysctl_file: "{{ hm_kernel_sysctl_file }}"
+    sysctl_set: "{{ hm_kernel_sysctl_apply | bool and item.value is not none }}"
+    reload: false
+  loop: "{{ hm_kernel_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Kernel modules
+  when: hm_kernel_modules | length > 0
+  block:
+    - name: Module configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: [/etc/modules-load.d, /etc/modprobe.d]
+
+    - name: Modules loaded at boot
+      ansible.builtin.copy:
+        dest: "/etc/modules-load.d/{{ hm_kernel_modules_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # homelab-manager hm_kernel (setting class kernel): edit the inventory data, not this file
+          {% for m in hm_kernel_modules if m.state | default('present') == 'present' %}
+          {{ m.name }}
+          {% endfor %}
+
+    - name: Module options and blacklist
+      ansible.builtin.copy:
+        dest: "/etc/modprobe.d/{{ hm_kernel_modules_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # homelab-manager hm_kernel (setting class kernel): edit the inventory data, not this file
+          {% for m in hm_kernel_modules %}
+          {% if m.state | default('present') == 'present' and m.options | default('') | length > 0 %}
+          options {{ m.name }} {{ m.options }}
+          {% elif m.state | default('present') == 'absent' %}
+          blacklist {{ m.name }}
+          install {{ m.name }} /bin/false
+          {% endif %}
+          {% endfor %}
+
+    - name: Modules loaded or unloaded now
+      community.general.modprobe:
+        name: "{{ item.name }}"
+        state: "{{ item.state | default('present') }}"
+        params: "{{ item.options | default('') }}"
+      loop: "{{ hm_kernel_modules }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: hm_kernel_modules_load | bool
+
+- name: Resource limits
+  when: hm_kernel_limits | length > 0
+  block:
+    - name: Limits need PAM
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: no pam_limits on {{ ansible_facts.os_family }}: hm_kernel_limits is not applied"
+      when: not hm_kernel_os_pam_limits | bool
+
+    - name: Limits file
+      ansible.builtin.copy:
+        dest: "{{ hm_kernel_limits_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # homelab-manager hm_kernel (setting class kernel): edit the inventory data, not this file
+          {% for l in hm_kernel_limits %}
+          {{ l.domain }} {{ l.type }} {{ l.item }} {{ l.value }}
+          {% endfor %}
+      when: hm_kernel_os_pam_limits | bool

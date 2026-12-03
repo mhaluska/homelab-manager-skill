@@ -1,0 +1,32 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Live value
+      ansible.builtin.command: sysctl -n net.ipv4.ip_forward
+      register: hm_kernel_verify_live
+      changed_when: false
+
+    - name: Files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/90-homelab-manager.conf
+        - /etc/modules-load.d/homelab-manager.conf
+        - /etc/modprobe.d/homelab-manager.conf
+        - /etc/security/limits.d/90-homelab-manager.conf
+      register: hm_kernel_verify_files
+
+    - name: Expected state
+      vars:
+        hm_kernel_verify_text: "{{ hm_kernel_verify_files.results | map(attribute='content') | map('b64decode') | list }}"
+      ansible.builtin.assert:
+        that:
+          - hm_kernel_verify_live.stdout == '1'
+          - "'net.ipv4.ip_forward=1' in hm_kernel_verify_text[0]"
+          - "'net.ipv4.tcp_keepalive_time=600' in hm_kernel_verify_text[0]"
+          - "'log_martians' not in hm_kernel_verify_text[0]"
+          - "'dummy' in hm_kernel_verify_text[1] and 'cramfs' not in hm_kernel_verify_text[1]"
+          - "'options dummy numdummies=2' in hm_kernel_verify_text[2]"
+          - "'install cramfs /bin/false' in hm_kernel_verify_text[2]"
+          - "'* hard nofile 131072' in hm_kernel_verify_text[3]"
