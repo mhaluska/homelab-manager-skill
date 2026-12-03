@@ -159,6 +159,21 @@ class WithSecretsSignalTests(unittest.TestCase):  # GitHub issue #190
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.stdout.close()
 
+    def test_reader_gone_exits_quietly(self):   # GitHub issue #238
+        import subprocess
+        # with_secrets' relay on its real stdout, read by a `head -1` that then goes away
+        script = ("import subprocess, sys; sys.path.insert(0, %r); import with_secrets; "
+                  "p = subprocess.Popen([sys.executable, '-c', 'for i in range(10**6): print(i)'], "
+                  "stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1); "
+                  "sys.exit(with_secrets.relay(p, []))") % str(SCRIPTS)
+        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        self.assertEqual(proc.stdout.readline().strip(), "0")
+        proc.stdout.close()
+        _, err = proc.communicate(timeout=30)
+        self.assertEqual(err, "")                     # no BrokenPipeError traceback
+        self.assertNotEqual(proc.returncode, 0)       # the command did not finish its output
+
 
 if __name__ == "__main__":
     unittest.main()

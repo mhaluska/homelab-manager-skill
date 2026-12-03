@@ -101,11 +101,25 @@ def main(argv: list[str]) -> int:
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                             start_new_session=True)
     forward_signals(proc)
+    return relay(proc, secrets)
+
+
+def relay(proc: subprocess.Popen, secrets: list[str], out=None) -> int:
+    """Copy the command's output to stdout, redacted, and return its exit code (128 + the signal when a signal ended
+    it, as a shell does). When the reader goes away (`| head`), stop like a plain pipe: the command gets SIGPIPE on
+    its next write and the wrapper exits quietly (GitHub issue #238)."""
+    out = out or sys.stdout
     assert proc.stdout
-    for line in proc.stdout:
-        sys.stdout.write(hmlib.redact(line, secrets))
-        sys.stdout.flush()
-    return proc.wait()
+    try:
+        for line in proc.stdout:
+            out.write(hmlib.redact(line, secrets))
+            out.flush()
+    except BrokenPipeError:
+        proc.stdout.close()
+        if out is sys.stdout:   # the flush at exit would fail again
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    rc = proc.wait()
+    return 128 - rc if rc < 0 else rc
 
 
 def forward_signals(proc: subprocess.Popen) -> None:
