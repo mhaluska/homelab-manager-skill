@@ -1,0 +1,20 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Package cache (fresh containers have none)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: A package to remove
+      ansible.builtin.package:
+        name: nano
+        state: present
+
+    - name: A repository to remove (disabled, so it doesn't break apt update)
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/hm-example.sources
+        content: "Types: deb\nURIs: https://repo.example.com/debian\nSuites: ./\nEnabled: no\n"
+        mode: "0644"
+      when: ansible_facts.os_family == 'Debian'

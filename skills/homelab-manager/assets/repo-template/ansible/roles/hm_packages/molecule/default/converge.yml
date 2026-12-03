@@ -1,0 +1,34 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_packages_present: [tree, jq]
+    hm_packages_absent: [nano]
+    hm_packages_repos: "{{ [hm_packages_sample_repo[ansible_facts.os_family]] if ansible_facts.os_family in hm_packages_sample_repo else [] }}"
+    hm_packages_sample_repo:
+      Debian:
+        name: example
+        url: https://repo.example.com/debian
+        state: absent
+      RedHat:
+        name: example
+        baseurl: https://repo.example.com/el
+        state: absent
+    # pin what is installed already (the version is read in pre_tasks)
+    hm_packages_pinned: "{{ [{'name': 'jq', 'version': hm_packages_jq_version}] if hm_packages_jq_version else [] }}"
+  pre_tasks:
+    - name: Version of jq the repositories offer
+      ansible.builtin.shell: |
+        set -o pipefail
+        if command -v apt-cache >/dev/null; then apt-cache policy jq | awk '/Candidate:/{print $2}'; fi
+      args:
+        executable: /bin/bash
+      register: hm_packages_candidate
+      changed_when: false
+      check_mode: false
+
+    - name: Remember it
+      ansible.builtin.set_fact:
+        hm_packages_jq_version: "{{ hm_packages_candidate.stdout | trim }}"
+  roles:
+    - role: hm_packages

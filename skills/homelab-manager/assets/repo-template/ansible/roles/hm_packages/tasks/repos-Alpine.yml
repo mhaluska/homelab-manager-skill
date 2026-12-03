@@ -1,0 +1,32 @@
+- name: Repository keys (/etc/apk/keys, under the key's own file name)
+  ansible.builtin.get_url:
+    url: "{{ item.key_url }}"
+    dest: "/etc/apk/keys/{{ item.key_url | urlsplit('path') | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.key_url is defined and item.state | default('present') == 'present'
+  register: hm_packages_keys
+
+- name: Repositories (/etc/apk/repositories)
+  ansible.builtin.lineinfile:
+    path: /etc/apk/repositories
+    line: "{{ item.url | default(item.baseurl) }}"
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: hm_packages_sources
+
+- name: Repositories changed
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed }}"
+
+- name: Package index after a repository change
+  community.general.apk:
+    update_cache: true
+  changed_when: false
+  when: hm_packages_repos_changed | bool and not ansible_check_mode

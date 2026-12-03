@@ -1,0 +1,3 @@
+- name: Pinned versions need a known OS family
+  ansible.builtin.fail:
+    msg: "hm_packages: pinned versions are not supported on {{ ansible_facts.os_family | default('this OS') }}"

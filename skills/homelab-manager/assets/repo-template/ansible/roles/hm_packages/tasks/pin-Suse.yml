@@ -1,0 +1,22 @@
+- name: Pinned packages at their version
+  community.general.zypper:
+    name: "{{ item.name }}={{ item.version }}"
+    state: present
+    oldpackage: true
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+
+- name: Package locks
+  ansible.builtin.command: zypper --non-interactive --quiet locks
+  register: hm_packages_locks
+  changed_when: false
+  check_mode: false
+
+- name: Pinned packages locked (zypper addlock)
+  ansible.builtin.command: zypper --non-interactive addlock {{ item.name | quote }}
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.name not in hm_packages_locks.stdout.split()
+  changed_when: true
