@@ -175,6 +175,8 @@ zabbix:                      # monitoring component (references/monitoring.md); 
   site_groups: {}            # {<site>: [host group, …]} a location's groups (each with its subgroups): a standalone
                              # node's reboot window covers every host there (maintenance start --guests-of)
   decommission_days: 30      # a decommissioned host is offered for deletion after this many days
+  manage_access: false       # true: zabbix/config.yaml may manage users, user groups, roles, API tokens, authentication,
+                             # LDAP/SAML and MFA (objects.user …; lockout guardrails apply); false: read and reported only
 
 # appliances:                # optional, appliances managed through their own API (references/windows-appliances.md)
 #   opnsense:                # OPNsense firewalls (opnsense_api.py); secrets opnsense-<name>-ro / -rw below
