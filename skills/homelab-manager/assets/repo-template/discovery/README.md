@@ -24,6 +24,11 @@ Keyed by inventory host, each with its `site`:
 - `routeros.json` — RouterOS devices (`routeros_audit.py`)
 - `opnsense.json` — OPNsense firewalls by their name in homelab.yaml, each with its `site`: version, role, plugins
   and audit findings (`opnsense_api.py`); config.xml backups are kept outside the repo
+- `compliance.json` — configuration compliance per host and setting class: compliant, drifted, error or
+  unreachable, the last successful run, backup freshness and package or service changes outside Ansible
+  (`config_plan.py`, also from `scheduled_check.py --config-check`)
+- `rudder.json` — a Rudder server's rules, directives, groups and node compliance, read for a migration
+  (`cm_migrate.py rudder read`)
 - `security.json` — security data per Linux host (`security-audit.yml`); each site's Proxmox security data, the
   findings, this Mac's checks and the last audit's findings (`security_audit.py`)
 

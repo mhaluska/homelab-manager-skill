@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cmlib  # noqa: E402
 import hmlib  # noqa: E402
 import zbxlib  # noqa: E402
 
@@ -210,7 +211,7 @@ def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | 
 
 
 STALE_INPUTS = ["homelab.yaml", "ansible/inventory", "discovery/proxmox.json", "discovery/network.json",
-                "discovery/containers.json", "discovery/zabbix.json", "zabbix/config.yaml"]
+                "discovery/containers.json", "discovery/zabbix.json", "zabbix/config.yaml", "discovery/compliance.json"]
 
 
 def container_ips(root: Path) -> dict[str, str]:
@@ -725,6 +726,14 @@ def main():
             L += [f"**{title} ({len(rows)})**:", "", *[f"- {r}" for r in rows], ""]
         if not gaps:
             L += ["Every inventory host is monitored, and every managed Zabbix host is in the inventory.", ""]
+
+    comp = cmlib.load_compliance(root)
+    if comp.get("hosts"):   # GitHub issue #249: from discovery/compliance.json (config_plan.py), no Ansible run
+        cs = cmlib.summary(comp)
+        off = cs["hosts"] - cs["status"]["compliant"]
+        issues += off
+        L += ["## Configuration (compliance)", "", *([f"**Hosts not compliant ({off})**:", ""] if off else []),
+              *cmlib.report_lines(comp)]
 
     if snaps:  # VLAN/IP per guest NIC is checked there (GitHub issue #62)
         L += ["Guest NICs (VLAN, addresses, subnet and ansible_host checks): `discovery/guest-map.md`"
