@@ -609,6 +609,48 @@ class CommandTests(unittest.TestCase):
                         False, NOW)
         self.assertEqual((rec["missing_privileges"], o.privilege_fix(rec, "x")), ([], ""))
 
+    def test_rules_stores_names_and_counts_only(self):
+        """`rules` (#243): searches only, with the read-only key; no rule contents land in the repo."""
+        routes = {
+            ("POST", "firewall/filter/search_rule"): {"total": 3, "rows": [
+                {"uuid": "u1", "enabled": "1", "action": "pass", "interface": "lan", "description": "LAN out",
+                 "source_net": "198.51.100.0/24"},
+                {"uuid": "u2", "enabled": "0", "action": "block", "interface": "wan", "description": "old"},
+                {"uuid": "automatic_x", "enabled": "1", "action": "pass", "interface": "", "description": "anti-lockout"}]},
+            ("POST", "firewall/alias/search_item"): {"rows": [
+                {"uuid": "a1", "name": "web_hosts", "type": "host", "enabled": "1", "description": "web",
+                 "content": "192.0.2.11\n192.0.2.12"}]},
+            ("POST", "firewall/d_nat/search_rule"): {"rows": [
+                {"uuid": "d1", "disabled": "0", "%interface": "WAN", "descr": "https to haproxy",
+                 "target": "192.0.2.11"}]},
+            ("POST", "firewall/source_nat/search_rule"): 403,
+            ("POST", "firewall/one_to_one/search_rule"): {"rows": []}}
+        rc, out, fake = self.run_cmd(routes, "rules", "fw1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.writes(fake), [])
+        self.assertEqual({p for _, p, _ in fake.calls}, {p for _, p in o.RULE_SOURCES})
+        self.assertIn("filter 3 (2 on)", out)
+        self.assertIn("Firewall: NAT: Source NAT (page-filter-snat-api)", out)
+        self.assertIn("not read: nat npt: HTTP 404", out)
+        doc = json.loads((self.root / "discovery" / "opnsense.json").read_text())
+        r = doc["firewalls"]["fw1"]["rules"]
+        self.assertEqual(r["filter"]["items"][0], {"description": "LAN out", "interface": "lan", "action": "pass",
+                                                   "enabled": True})
+        self.assertTrue(r["filter"]["items"][2]["automatic"])
+        self.assertEqual(r["aliases"]["items"], [{"name": "web_hosts", "type": "host", "description": "web",
+                                                  "enabled": True}])
+        self.assertEqual((r["nat destination"]["total"], r["nat destination"]["items"][0]["enabled"]), (1, True))
+        self.assertEqual(r["nat 1:1"]["total"], 0)
+        text = json.dumps(doc)
+        for secret_ish in ("198.51.100.0/24", "192.0.2.12", "192.0.2.11"):    # no sources, targets or alias contents
+            self.assertNotIn(secret_ish, text)
+        self.assertEqual(r["missing_privileges"][0]["id"], "page-filter-snat-api")
+        self.run_cmd(base_routes(), "info")                  # info keeps the rules section (merged per key)
+        doc = json.loads((self.root / "discovery" / "opnsense.json").read_text())
+        self.assertIn("rules", doc["firewalls"]["fw1"])
+        rc, out, _ = self.run_cmd({}, "rules", "fw1", "--no-write")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+
     def test_read_commands_need_the_ro_secret(self):
         with unittest.mock.patch.dict(os.environ, {"OPN_FW1_RO": ""}):
             with self.assertRaisesRegex(hmlib.ConfigError, "with_secrets.py opnsense-fw1-ro"):

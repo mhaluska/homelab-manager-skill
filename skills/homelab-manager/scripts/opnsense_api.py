@@ -6,6 +6,8 @@ Read-only (the firewall's read-only key, secret opnsense-<fw>-ro):
                                                              CARP, packet filter on/off and the role -> discovery/opnsense.json
     opnsense_api.py [--site S] audit [FW ...] [--warn-days N] [--no-write]
                                                              the above plus findings (security_audit.py joins them)
+    opnsense_api.py [--site S] rules [FW ...] [--no-write]    names and counts of filter rules, aliases and NAT rules
+                                                             (no contents) -> discovery/opnsense.json (#243)
     opnsense_api.py [--site S] backup [FW ...] [--dest DIR]  config.xml into a folder outside Git (mode 0600, rotated)
     opnsense_api.py zabbix-agent get [FW ...]                the os-zabbix*-agent plugin's settings (the PSK never shown)
     opnsense_api.py firmware status [FW ...]                 installed version and pending updates, as last checked
@@ -77,6 +79,12 @@ PRIVILEGES = [
     ("trust/cert/", "page-system-certmanager", "System: Trust: Certificates"),
     ("zabbixagent/", "page-services-zabbixagent", "Services: Zabbix Agent"),
     ("firewall/filter/", "page-filter-api", "Firewall: Rules"),
+    # optional, for `rules` (GitHub #243): aliases (a read-only page) and the NAT pages
+    ("firewall/alias/", "page-firewall-aliases", "Firewall: Aliases"),
+    ("firewall/d_nat/", "page-firewall-nat-portforward-edit", "Firewall: NAT: Destination NAT"),
+    ("firewall/source_nat/", "page-filter-snat-api", "Firewall: NAT: Source NAT"),
+    ("firewall/one_to_one/", "page-firewall-nat-1-1-edit", "Firewall: NAT: 1:1"),
+    ("firewall/npt/", "page-firewall-nat-npt", "Firewall: NAT: NPTv6"),
 ]
 # harmless reads on pages outside that list: a 200 with the read-only key means its user has broader privileges
 PROBES = [("core/service/search", "Status: Services"), ("diagnostics/interface/get_arp", "Diagnostics: ARP Table")]
@@ -1054,6 +1062,69 @@ def cmd_audit(cfg, a) -> int:
     return rc
 
 
+# `rules` (GitHub #243): (section, search endpoint). Names and counts only: the description, interface, action and
+# whether a rule is on, never sources, destinations or alias contents.
+RULE_SOURCES = [("filter", "firewall/filter/search_rule"), ("aliases", "firewall/alias/search_item"),
+                ("nat destination", "firewall/d_nat/search_rule"), ("nat source", "firewall/source_nat/search_rule"),
+                ("nat 1:1", "firewall/one_to_one/search_rule"), ("nat npt", "firewall/npt/search_rule")]
+RULES_KEEP = 500        # names kept per section
+
+
+def rule_item(r: dict, alias: bool = False) -> dict:
+    on = str(r["enabled"]) == "1" if "enabled" in r else str(r.get("disabled") or "0") != "1"
+    if alias:
+        return {"name": clean(r.get("name"), 80) or "", "type": clean(r.get("type"), 30) or "",
+                "description": clean(r.get("description"), 120) or "", "enabled": on}
+    return {"description": clean(r.get("description") or r.get("descr"), 120) or "",
+            "interface": clean(r.get("%interface") or r.get("interface"), 80) or "",
+            "action": clean(r.get("%action") or r.get("action"), 20) or "", "enabled": on,
+            **({"automatic": True} if r.get("is_automatic") or str(r.get("uuid") or "").startswith("automatic") else {})}
+
+
+def collect_rules(c: Client, now: float | None = None) -> dict:
+    """{collected_at, <section>: {total, enabled, items}, unread, missing_privileges} with the read-only key."""
+    now = time.time() if now is None else now
+    out: dict = {"collected_at": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="seconds")}
+    unread, denied = {}, []
+    for section, path in RULE_SOURCES:
+        try:
+            doc = c.post(path, SEARCH)
+        except ApiError as e:
+            unread[section] = str(e) + (" (not on this release)" if e.status == 404 else "")
+            if e.status == 403:
+                denied.append((section, path))
+            continue
+        items = [rule_item(r, section == "aliases") for r in rows(doc)]
+        out[section] = {"total": int(doc.get("total") or len(items)) if isinstance(doc, dict) else len(items),
+                        "enabled": sum(1 for i in items if i["enabled"]), "items": items[:RULES_KEEP]}
+    out["unread"] = unread
+    out["missing_privileges"] = missing_privileges(denied)
+    return out
+
+
+def cmd_rules(cfg, a) -> int:
+    s = settings(cfg)
+    fws = pick(s, a.firewalls, a.site)
+    creds = credentials(cfg, fws, "ro")
+    recs, rc = {}, 0
+    for fw in fws:
+        r = collect_rules(client(cfg, fw, creds[fw["name"]], "ro"))
+        got = [sec for sec, _ in RULE_SOURCES if sec in r]
+        if not got:
+            rc = hmlib.UNREACHABLE
+        print(f"{fw['name']}: " + (" · ".join(f"{sec} {r[sec]['total']} ({r[sec]['enabled']} on)" for sec in got)
+                                   or "nothing read"))
+        for sec, why in sorted(r["unread"].items()):
+            print(f"  not read: {sec}: {why}")
+        fix = privilege_fix(r, fw["ro"])
+        if fix:
+            print(f"  {fix}")
+        recs[fw["name"]] = {"rules": r}
+    if not a.no_write:
+        print(f"Wrote {store(cfg, recs).relative_to(cfg['_root'])} (names and counts; rule contents stay on the firewall)")
+    return rc
+
+
 def cmd_backup(cfg, a) -> int:
     s = settings(cfg)
     fws = pick(s, a.firewalls, a.site)
@@ -1570,6 +1641,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("firewalls", nargs="*")
     p.add_argument("--warn-days", type=int, default=WARN_DAYS, help="ACME certificates with fewer days left")
     p.add_argument("--no-write", action="store_true")
+    p = sp("rules", help="read-only: names and counts of rules, aliases and NAT -> discovery/opnsense.json")
+    p.add_argument("firewalls", nargs="*")
+    p.add_argument("--no-write", action="store_true")
     p = sp("get", help="one GET with the read-only key (masked, capped output)")
     p.add_argument("firewall")
     p.add_argument("path", help="API path without /api/, e.g. diagnostics/firewall/pf_statistics/info")
@@ -1616,6 +1690,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {("info", None): cmd_info, ("audit", None): cmd_audit, ("backup", None): cmd_backup, ("get", None): cmd_get,
+            ("rules", None): cmd_rules,
             ("zabbix-agent", "get"): cmd_zabbix_get, ("zabbix-agent", "set"): cmd_zabbix_set,
             ("haproxy-state", None): cmd_haproxy_state, ("firmware", "status"): cmd_firmware_status,
             ("firmware", "check"): cmd_firmware_check, ("firmware", "update"): cmd_firmware_update,
