@@ -90,6 +90,7 @@ jobs:
         working-directory: ${{ env.TEMPLATE }}/roles/${{ matrix.role }}
         env:
           MOLECULE_IMAGE: ${{ matrix.distro.image }}
+          ANSIBLE_ROLES_PATH: ${{ github.workspace }}/${{ env.TEMPLATE }}/roles   # converge.yml names the role
           PY_COLORS: "1"
           ANSIBLE_FORCE_COLOR: "1"
         run: molecule test
