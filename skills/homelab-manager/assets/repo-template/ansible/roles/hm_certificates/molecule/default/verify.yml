@@ -5,7 +5,7 @@
   tasks:
     - name: A copy of the self-signed test CA outside the trust store
       ansible.builtin.copy:
-        src: files/test-ca.pem
+        src: files/test-ca.crt
         dest: /tmp/hm-test-ca.pem
         mode: "0644"
       changed_when: false

@@ -11,7 +11,7 @@
     # a throwaway test CA made for this scenario (its key was never kept)
     hm_certificates_ca_trust:
       - name: hm-molecule-test-ca
-        content: "{{ lookup('ansible.builtin.file', 'files/test-ca.pem') }}"
+        content: "{{ lookup('ansible.builtin.file', 'files/test-ca.crt') }}"
       - name: hm-molecule-old-ca
         state: absent
   roles:
