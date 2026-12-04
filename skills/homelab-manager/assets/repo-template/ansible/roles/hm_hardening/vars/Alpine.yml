@@ -1,0 +1,3 @@
+# Alpine: devsec os_hardening has no Alpine support (ssh_hardening has)
+hm_hardening_os_supported: false
+hm_hardening_sshd_service: sshd

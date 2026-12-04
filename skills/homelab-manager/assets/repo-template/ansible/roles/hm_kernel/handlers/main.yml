@@ -1,0 +1,2 @@
+# hm_kernel needs no handlers: sysctl values are set live per key, modules loaded per module.
+[]

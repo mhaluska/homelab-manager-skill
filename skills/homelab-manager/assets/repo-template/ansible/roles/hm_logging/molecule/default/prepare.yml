@@ -1,0 +1,14 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Package cache (fresh containers have none)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: A rule to remove
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/hm-old
+        content: "/var/log/old.log {\n}\n"
+        mode: "0644"

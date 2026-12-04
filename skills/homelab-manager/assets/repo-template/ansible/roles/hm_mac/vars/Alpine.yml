@@ -1,0 +1,3 @@
+# Alpine: AppArmor when the kernel has it; no SELinux userland
+hm_mac_selinux_packages: []
+hm_mac_apparmor_packages: [apparmor, apparmor-utils]

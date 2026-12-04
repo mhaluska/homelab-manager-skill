@@ -1,0 +1,128 @@
+# Internal values (role vars: not meant to be overridden; the devsec settings are changed with hm_hardening_*_vars)
+
+# setting ids that stay as they are on this host: hm_hardening_exceptions plus the audit's accept lists
+hm_hardening_skip: >-
+  {{ (hm_hardening_exceptions
+      + ((security_audit_accept | default([]))
+         + (query('ansible.builtin.varnames', '^security_audit_accept_.+')
+            | map('extract', hostvars[inventory_hostname]) | flatten)
+         if hm_hardening_honor_audit_accept | bool else []))
+     | unique }}
+# the same as one anchored regex (* and ? like the accept patterns; ^()$ matches no id)
+hm_hardening_skip_re: >-
+  ^({{ hm_hardening_skip | map('replace', '*', 'HMSTAR') | map('replace', '?', 'HMQMARK') | map('regex_escape')
+       | map('replace', 'HMSTAR', '.*') | map('replace', 'HMQMARK', '.') | join('|') }})$
+
+# the finding fixes: id -> sshd lines; sshd -T must then show the values in hm_hardening_fix_expect
+hm_hardening_fix_lines:
+  ssh-password-auth:
+    - PasswordAuthentication no
+    - KbdInteractiveAuthentication no
+    - ChallengeResponseAuthentication no
+  ssh-empty-passwords:
+    - PermitEmptyPasswords no
+  ssh-x11-forwarding:
+    - X11Forwarding no
+hm_hardening_fix_expect:
+  ssh-password-auth: {passwordauthentication: "no", kbdinteractiveauthentication: "no"}
+  ssh-empty-passwords: {permitemptypasswords: "no"}
+  ssh-x11-forwarding: {x11forwarding: "no"}
+# fixed by another class or by hand: id prefix -> where (the assert below names it)
+hm_hardening_fix_elsewhere:
+  ssh-root-login: "hm_users_root_ssh: prohibit-password (class users)"
+hm_hardening_fixes: "{{ hm_hardening_fix | reject('match', hm_hardening_skip_re) | list }}"
+hm_hardening_dropin: /etc/ssh/sshd_config.d/01-hm-hardening.conf
+
+# devsec os_hardening sections and their switches; an exception id turns one off
+hm_hardening_os_sections:
+  os-auditd: os_auditd_enabled
+  os-cron: os_cron_enabled
+  os-limits: os_limits_enabled
+  os-login-defs: os_login_defs_enabled
+  os-minimize-access: os_minimize_access_enabled
+  os-pam: os_pam_enabled
+  os-modprobe: os_modprobe_enabled
+  os-profile: os_profile_enabled
+  os-securetty: os_securetty_enabled
+  os-suid-sgid: os_security_suid_sgid_enforce
+  os-sysctl: os_sysctl_enabled
+  os-user-accounts: os_user_accounts_enabled
+  os-rhosts: os_rhosts_enabled
+  os-netrc: os_netrc_enabled
+  os-yum: os_yum_enabled
+  os-apt: os_apt_enabled
+  os-selinux: os_selinux_enabled
+# sections that are another class's files: off where this skill owns that class on the host (hm_owned_classes)
+hm_hardening_class_sections:
+  kernel: [os-sysctl, os-limits, os-modprobe]
+  users: [os-user-accounts]
+  mac: [os-selinux]
+  packages: [os-apt, os-yum]
+# sections a container can't apply (the host kernel's settings, auditd, consoles)
+hm_hardening_container_sections: [os-sysctl, os-modprobe, os-auditd, os-securetty]
+hm_hardening_container: >-
+  {{ ansible_facts.virtualization_role | default('') == 'guest'
+     and ansible_facts.virtualization_type | default('') in ['lxc', 'docker', 'podman', 'container', 'openvz', 'systemd-nspawn'] }}
+hm_hardening_auto_off: >-
+  {{ (hm_owned_classes | default([]) | difference(['hardening'])
+      | map('extract', hm_hardening_class_sections) | select('defined') | flatten)
+     + (hm_hardening_container_sections if hm_hardening_container | bool else []) }}
+
+# the safe base under hm_hardening_os_vars: fstab mount options are the storage class's, ufw's defaults the firewall's
+hm_hardening_os_base:
+  os_mnt_boot_enabled: false
+  os_mnt_dev_enabled: false
+  os_mnt_dev_shm_enabled: false
+  os_mnt_home_enabled: false
+  os_mnt_run_enabled: false
+  os_mnt_tmp_enabled: false
+  os_mnt_var_enabled: false
+  os_mnt_var_log_enabled: false
+  os_mnt_var_log_audit_enabled: false
+  os_mnt_var_tmp_enabled: false
+  ufw_manage_defaults: false
+hm_hardening_os_effective: >-
+  {{ hm_hardening_os_base
+     | combine(dict(hm_hardening_auto_off | map('extract', hm_hardening_os_sections) | zip_longest([], fillvalue=false)))
+     | combine(hm_hardening_os_vars)
+     | combine(dict(hm_hardening_os_sections | dict2items | selectattr('key', 'match', hm_hardening_skip_re)
+                    | map(attribute='value') | zip_longest([], fillvalue=false))) }}
+
+# the safe base under hm_hardening_ssh_vars: the port and addresses sshd uses now, root keeps key logins when Ansible
+# connects as root, enough tries for an agent with several keys, SFTP on (scp and Ansible's file transfer use it),
+# the client config untouched, and the sshd_config.d drop-ins (this role's fixes, hm_users, ssh-keys-only.yml) kept
+hm_hardening_remote_user: "{{ ansible_user | default('root') }}"
+hm_hardening_ipv6: "{{ ansible_facts.all_ipv6_addresses | default([]) | length > 0 }}"
+hm_hardening_ssh_base:
+  ssh_server_ports: ["{{ ansible_port | default(22) | string }}"]
+  ssh_listen_to: "{{ ['0.0.0.0'] + (['::'] if hm_hardening_ipv6 | bool else []) }}"
+  network_ipv6_enable: "{{ hm_hardening_ipv6 | bool }}"
+  ssh_permit_root_login: "{{ 'prohibit-password' if hm_hardening_remote_user == 'root' else 'no' }}"
+  ssh_max_auth_retries: 6
+  sftp_enabled: true
+  ssh_client_hardening: false
+  ssh_server_password_login: "{{ 'ssh-password-auth' is match(hm_hardening_skip_re) }}"
+  ssh_x11_forwarding: "{{ 'ssh-x11-forwarding' is match(hm_hardening_skip_re) }}"
+hm_hardening_ssh_effective: >-
+  {{ hm_hardening_ssh_base | combine(hm_hardening_ssh_vars)
+     | combine({'sshd_custom_options': ['Include /etc/ssh/sshd_config.d/*.conf']
+                                       + hm_hardening_ssh_vars.sshd_custom_options | default([])}) }}
+# passwords go off: the keyless-account check runs first
+hm_hardening_passwords_off: >-
+  {{ 'ssh-password-auth' in hm_hardening_fixes
+     or (hm_hardening_ssh | bool and not hm_hardening_ssh_effective.ssh_server_password_login | bool) }}
+
+# the play reaches the host over SSH: only then is there a session to protect and a fresh login to test
+hm_hardening_over_ssh: >-
+  {{ (ansible_connection | default('ssh')) in ['ssh', 'smart', 'paramiko', 'ansible.builtin.ssh', 'ansible.legacy.ssh',
+                                               'ansible.builtin.paramiko_ssh'] }}
+hm_hardening_ssh_argv: >-
+  {{ ['ssh', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+     + (ansible_ssh_common_args | default('') | split if ansible_ssh_common_args | default('') | length else [])
+     + (['-p', ansible_port | string] if ansible_port is defined else [])
+     + (['-i', ansible_ssh_private_key_file] if ansible_ssh_private_key_file is defined else [])
+     + (['-l', ansible_user] if ansible_user is defined else []) }}
+# sudo is tested on the fresh login only where it needs no password (NOPASSWD) and Ansible is not root already
+hm_hardening_test_sudo: >-
+  {{ hm_hardening_remote_user != 'root' and ansible_become_method | default('sudo') == 'sudo'
+     and ansible_become_password is not defined and ansible_become_pass is not defined }}

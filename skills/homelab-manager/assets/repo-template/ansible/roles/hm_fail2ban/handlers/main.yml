@@ -1,0 +1,5 @@
+# The configuration was tested (`fail2ban-client -t`, tasks/enabled.yml) before this runs.
+- name: Reload fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    state: reloaded

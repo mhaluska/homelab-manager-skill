@@ -1,0 +1,23 @@
+- name: Does each repository exist?
+  ansible.builtin.shell: |
+    set -a; . {{ hm_backup_conf_dir }}/{{ item.name }}.env; set +a
+    {{ 'restic cat config' if hm_backup_tool == 'restic' else 'borg info' }} >/dev/null 2>&1
+  loop: "{{ hm_backup_repos | selectattr('init') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: hm_backup_exists
+  changed_when: false
+  failed_when: false
+
+- name: Create the missing repositories
+  ansible.builtin.shell: |
+    set -a; . {{ hm_backup_conf_dir }}/{{ item.item.name }}.env; set +a
+    {% if hm_backup_tool == 'restic' %}
+    restic init
+    {% else %}
+    borg init --encryption={{ hm_backup_borg_encryption }}
+    {% endif %}
+  loop: "{{ hm_backup_exists.results | selectattr('rc', 'ne', 0) | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  changed_when: true

@@ -1,0 +1,27 @@
+# hm_fail2ban: fail2ban, class `fail2ban` (GitHub issue #249). README.md has examples.
+# Empty defaults: with hm_fail2ban_enabled null the role changes nothing.
+
+# null: leave fail2ban alone; true: install, configure and run it; false: stop and disable it (not uninstalled).
+hm_fail2ban_enabled: null
+
+# Jails: {jail name: {setting: value}}, written to /etc/fail2ban/jail.d/hm-fail2ban.local. A jail named here and
+# shipped by fail2ban (sshd, nginx-http-auth, ...) takes its filter and log path from fail2ban; a value set here wins.
+#   {sshd: {enabled: true, maxretry: 5, bantime: 1h}}
+hm_fail2ban_jails: {}
+
+# [DEFAULT] settings for every jail, e.g. {bantime: 1h, findtime: 10m, maxretry: 5}.
+hm_fail2ban_defaults: {}
+
+# Addresses and networks never banned (localhost always). By default the firewall's management sources, so an
+# admin's mistyped password never locks the admin out.
+hm_fail2ban_ignoreip: "{{ hm_firewall_management_sources | default([]) }}"
+
+# Where fail2ban reads logs: null picks the OS family's (systemd: the journal; Alpine: auto, the log files).
+hm_fail2ban_backend: null
+
+# How bans are applied: null picks the one for hm_firewall_backend (nftables-multiport, firewallcmd-rich-rules, ufw),
+# or fail2ban's default without it.
+hm_fail2ban_banaction: null
+
+# EL: fail2ban comes from EPEL; install epel-release when the package is not available yet.
+hm_fail2ban_install_epel: true

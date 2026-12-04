@@ -1,0 +1,146 @@
+- name: Units have their suffix
+  ansible.builtin.assert:
+    that: item.name is search('\.(service|socket|timer|path|mount|automount|target|slice)$')
+    fail_msg: "hm_services_units: {{ item.name }} needs its suffix, e.g. {{ item.name }}.service"
+    quiet: true
+  loop: "{{ hm_services_units }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Timers don't overwrite units (a timer <name> writes hm-<name>.service and hm-<name>.timer)
+  ansible.builtin.assert:
+    that: >-
+      hm_services_units | map(attribute='name')
+      | intersect(hm_services_timers | map(attribute='name') | map('regex_replace', '^(.*)$', 'hm-\1.service') | list
+                  + hm_services_timers | map(attribute='name') | map('regex_replace', '^(.*)$', 'hm-\1.timer') | list)
+      | length == 0
+    fail_msg: "hm_services_units and hm_services_timers name the same unit file"
+    quiet: true
+
+- name: Unit files
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ hm_services_units }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+  register: hm_services_unit_files
+
+- name: Timer services
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/hm-{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_services (setting class services): edit the inventory data, not this file
+      [Unit]
+      Description={{ item.description | default('homelab-manager timer ' ~ item.name) }}
+
+      [Service]
+      Type=oneshot
+      ExecStart={{ item.command }}
+      {% if item.user is defined %}
+      User={{ item.user }}
+      {% endif %}
+  loop: "{{ hm_services_timers }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+  register: hm_services_timer_services
+
+- name: Timers
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/hm-{{ item.name }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_services (setting class services): edit the inventory data, not this file
+      [Unit]
+      Description={{ item.description | default('homelab-manager timer ' ~ item.name) }}
+
+      [Timer]
+      OnCalendar={{ item.on_calendar }}
+      Persistent=true
+      {% if item.randomized_delay is defined %}
+      RandomizedDelaySec={{ item.randomized_delay }}
+      {% endif %}
+
+      [Install]
+      WantedBy=timers.target
+  loop: "{{ hm_services_timers }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+  register: hm_services_timer_files
+
+- name: Units and timers to remove
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop: >-
+    {{ hm_services_units | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent') | map(attribute='name') | list
+       + hm_services_timers | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent')
+         | map(attribute='name') | map('regex_replace', '^(.*)$', 'hm-\1.timer') | list }}
+  register: hm_services_to_remove
+
+- name: Removed units and timers stopped and disabled
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ hm_services_to_remove.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
+- name: Removed unit files
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: >-
+    {{ hm_services_units | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent') | map(attribute='name') | list
+       + hm_services_timers | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent')
+         | map(attribute='name') | map('regex_replace', '^(.*)$', 'hm-\1.timer') | list
+       + hm_services_timers | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent')
+         | map(attribute='name') | map('regex_replace', '^(.*)$', 'hm-\1.service') | list }}
+  register: hm_services_removed
+
+- name: Reload systemd after unit changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not ansible_check_mode
+    - hm_services_unit_files is changed or hm_services_timer_services is changed or hm_services_timer_files is changed
+      or hm_services_removed is changed
+
+- name: Restart services whose unit changed (only those hm_services wants started)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item.name }}"
+    state: restarted
+  loop: "{{ hm_services_unit_files.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when:
+    - not ansible_check_mode   # the unit file task shows the change already
+    - item is changed
+    - item.item.restart_on_change | default(true) | bool
+    - item.item.name in (hm_services | selectattr('state', 'defined') | selectattr('state', 'eq', 'started')
+      | map(attribute='name') | list) or (item.item.name | regex_replace('\.service$', '')) in (hm_services
+      | selectattr('state', 'defined') | selectattr('state', 'eq', 'started') | map(attribute='name') | list)
+
+- name: Timers enabled and started (check mode leaves out timers this run creates)
+  ansible.builtin.systemd_service:
+    name: "hm-{{ item.0.name }}.timer"
+    state: started
+    enabled: true
+  loop: "{{ hm_services_timers | zip(hm_services_timer_files.results) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}"
+  when:
+    - item.0.state | default('present') == 'present'
+    - not (ansible_check_mode and item.1 is changed)

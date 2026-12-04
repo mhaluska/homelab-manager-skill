@@ -1,0 +1,58 @@
+- name: EPEL (EL; fail2ban is not in the base repositories)
+  ansible.builtin.package:
+    name: epel-release
+    state: present
+  when: hm_fail2ban_epel | bool and hm_fail2ban_install_epel | bool and ansible_facts.distribution != 'Fedora'
+
+- name: Packages
+  ansible.builtin.package:
+    name: "{{ hm_fail2ban_packages }}"
+    state: present
+  register: hm_fail2ban_package
+
+- name: Configuration
+  ansible.builtin.template:
+    src: hm-fail2ban.local.j2
+    dest: "{{ hm_fail2ban_conf }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  register: hm_fail2ban_written
+  notify: Reload fail2ban
+
+- name: Test the configuration before fail2ban reads it
+  when: hm_fail2ban_written is changed and not ansible_check_mode
+  block:
+    - name: Fail2ban configuration test
+      ansible.builtin.command: fail2ban-client -t
+      changed_when: false
+
+  rescue:
+    - name: Put the previous configuration back
+      ansible.builtin.copy:
+        src: "{{ hm_fail2ban_written.backup_file }}"
+        dest: "{{ hm_fail2ban_conf }}"
+        remote_src: true
+        mode: preserve
+      when: hm_fail2ban_written.backup_file is defined
+
+    - name: Remove the new configuration
+      ansible.builtin.file:
+        path: "{{ hm_fail2ban_conf }}"
+        state: absent
+      when: hm_fail2ban_written.backup_file is not defined
+
+    - name: Rolled back
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: `fail2ban-client -t` refused the new jail configuration
+          ({{ ansible_failed_result.stderr | default('', true) | trim | truncate(400) }}), so the previous one is
+          back. Check the jail names and settings.
+
+- name: Fail2ban runs and starts at boot
+  ansible.builtin.service:
+    name: fail2ban
+    state: started
+    enabled: true
+  when: not (ansible_check_mode and hm_fail2ban_package is changed)

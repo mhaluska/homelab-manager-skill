@@ -1,0 +1,5 @@
+# Arch Linux (p11-kit trust)
+hm_certificates_anchor_dir: /etc/ca-certificates/trust-source/anchors
+hm_certificates_update_cmd: update-ca-trust
+hm_certificates_packages: [ca-certificates, openssl]
+hm_certificates_acme_packages: [python-cryptography]

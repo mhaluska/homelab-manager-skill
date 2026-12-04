@@ -1,0 +1,5 @@
+# openSUSE and SLES
+hm_certificates_anchor_dir: /etc/pki/trust/anchors
+hm_certificates_update_cmd: update-ca-certificates
+hm_certificates_packages: [ca-certificates, openssl]
+hm_certificates_acme_packages: [python3-cryptography]

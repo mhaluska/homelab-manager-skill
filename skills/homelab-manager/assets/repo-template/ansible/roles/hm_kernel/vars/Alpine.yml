@@ -1,0 +1,2 @@
+# hm_kernel on the Alpine family (internal values, not meant to be set from inventory)
+hm_kernel_os_pam_limits: false   # no PAM by default: limits.d is not read

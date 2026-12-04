@@ -1,1 +1,40 @@
----
+- name: Mandatory access control
+  when: >-
+    hm_mac_selinux_state is not none or hm_mac_selinux_booleans | length > 0
+    or hm_mac_apparmor_profiles | length > 0
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined or ansible_facts.selinux is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_mac_vars_files) }}"
+      vars:
+        hm_mac_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Valid data
+      ansible.builtin.assert:
+        that:
+          - hm_mac_selinux_state in [none, 'enforcing', 'permissive', 'disabled']
+          - hm_mac_selinux_booleans is mapping
+          - hm_mac_apparmor_profiles | rejectattr('name', 'defined') | list | length == 0
+          - hm_mac_apparmor_profiles | map(attribute='mode', default='') | difference(['enforce', 'complain', 'disabled']) | length == 0
+        fail_msg: >-
+          hm_mac: hm_mac_selinux_state is enforcing, permissive or disabled; hm_mac_selinux_booleans {name: bool};
+          each AppArmor profile needs a name and mode enforce, complain or disabled.
+        quiet: true
+
+    - name: SELinux
+      ansible.builtin.include_tasks: selinux.yml
+      when: hm_mac_selinux_state is not none or hm_mac_selinux_booleans | length > 0
+
+    - name: AppArmor
+      ansible.builtin.include_tasks: apparmor.yml
+      when: hm_mac_apparmor_profiles | length > 0

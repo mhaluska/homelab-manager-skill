@@ -1,0 +1,38 @@
+# A file system on an image file (a stand-in for a disk), a tmpfs and a bind mount. LVM, swap and network shares
+# need a VM (README.md); here swap must be skipped as a container cannot use it.
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: An empty 64 MiB image as the disk
+      ansible.builtin.command: truncate -s 64M /srv/hm-disk.img
+      args:
+        creates: /srv/hm-disk.img
+  vars:
+    hm_storage_filesystems:
+      - dev: /srv/hm-disk.img
+        fstype: ext4
+    hm_storage_swap:
+      file: /swapfile
+      size_mb: 64
+    hm_storage_mounts:
+      - path: /mnt/hm-scratch
+        src: tmpfs
+        fstype: tmpfs
+        opts: size=16m,mode=0755
+      - path: /mnt/hm-bind
+        src: /srv
+        fstype: none
+        opts: bind
+      - path: /mnt/hm-gone
+        src: tmpfs
+        fstype: tmpfs
+        state: absent
+  roles:
+    - role: hm_storage

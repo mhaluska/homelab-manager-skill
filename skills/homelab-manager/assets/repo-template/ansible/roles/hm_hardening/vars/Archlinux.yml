@@ -1,0 +1,3 @@
+# Arch Linux
+hm_hardening_os_supported: true
+hm_hardening_sshd_service: sshd

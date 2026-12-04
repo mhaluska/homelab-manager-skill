@@ -1,0 +1,3 @@
+# hm_mac changes modes with the tools that apply them at once (setenforce through ansible.posix.selinux, aa-enforce
+# and friends reload the profile): there is nothing to restart. A change that needs a reboot is reported instead.
+[]

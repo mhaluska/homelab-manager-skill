@@ -1,0 +1,37 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Services
+      ansible.builtin.service_facts:
+
+    - name: Timer state
+      ansible.builtin.systemd_service:
+        name: hm-demo.timer
+      register: hm_services_verify_timer
+
+    - name: Root crontab
+      ansible.builtin.command: crontab -l -u root
+      register: hm_services_verify_crontab
+      changed_when: false
+
+    - name: Removed timer
+      ansible.builtin.stat:
+        path: /etc/systemd/system/hm-old.timer
+      register: hm_services_verify_old
+
+    - name: Cron file
+      ansible.builtin.stat:
+        path: /etc/cron.d/hm-demo
+      register: hm_services_verify_cronfile
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['hm-app.service'].state == 'running'
+          - ansible_facts.services['hm-app.service'].status == 'enabled'
+          - hm_services_verify_timer.status.UnitFileState == 'enabled'
+          - hm_services_verify_timer.status.ActiveState == 'active'
+          - "'*/30 * * * * /bin/true' in hm_services_verify_crontab.stdout"
+          - not hm_services_verify_old.stat.exists
+          - hm_services_verify_cronfile.stat.exists

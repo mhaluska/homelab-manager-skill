@@ -1,0 +1,3 @@
+# Arch Linux: AppArmor when enabled on the kernel command line; SELinux is not packaged
+hm_mac_selinux_packages: []
+hm_mac_apparmor_packages: [apparmor]

@@ -1,1 +1,48 @@
----
+# hm_certificates: the CA trust first (an internal ACME CA's own certificate must be trusted before it is used).
+- name: Certificates
+  when: hm_certificates_ca_trust | length > 0 or hm_certificates_acme | length > 0
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_certificates_vars_files) }}"
+      vars:
+        hm_certificates_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Valid data
+      ansible.builtin.assert:
+        that:
+          - hm_certificates_ca_trust | rejectattr('name', 'defined') | list | length == 0
+          - hm_certificates_ca_trust | map(attribute='name') | map('regex_search', '^[A-Za-z0-9._-]+$') | select('none') | list | length == 0
+          - hm_certificates_ca_trust | selectattr('state', 'undefined') | rejectattr('content', 'defined') | rejectattr('src', 'defined') | list | length == 0
+          - hm_certificates_acme | rejectattr('name', 'defined') | list | length == 0
+          - hm_certificates_acme | map(attribute='name') | map('regex_search', '^[A-Za-z0-9._-]+$') | select('none') | list | length == 0
+          - hm_certificates_acme | rejectattr('domains', 'defined') | list | length == 0
+          - hm_certificates_acme | map(attribute='challenge', default='http-01') | difference(['http-01', 'dns-01']) | length == 0
+        fail_msg: >-
+          hm_certificates: every CA needs a name (letters, digits, . - _) and content or src; every ACME certificate
+          a name, domains and challenge http-01 (with webroot) or dns-01 (with dns_tasks).
+        quiet: true
+
+    - name: Packages
+      ansible.builtin.package:
+        name: "{{ hm_certificates_packages + (hm_certificates_acme_packages if hm_certificates_acme | length > 0 else []) }}"
+        state: present
+      register: hm_certificates_package
+
+    - name: CA trust
+      ansible.builtin.include_tasks: trust.yml
+      when: hm_certificates_ca_trust | length > 0
+
+    - name: ACME certificates
+      ansible.builtin.include_tasks: acme.yml
+      when: hm_certificates_acme | length > 0

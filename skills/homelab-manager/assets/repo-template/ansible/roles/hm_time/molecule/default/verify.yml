@@ -1,0 +1,29 @@
+- name: Verify
+  hosts: all
+  become: true
+  vars:
+    hm_time_verify_conf: "{{ '/etc/chrony/chrony.conf' if ansible_facts.os_family in ['Debian', 'Alpine'] else '/etc/chrony.conf' }}"
+  tasks:
+    - name: Chrony configuration
+      ansible.builtin.slurp:
+        src: "{{ hm_time_verify_conf }}"
+      register: hm_time_verify_chrony
+
+    - name: Local time
+      ansible.builtin.stat:
+        path: /etc/localtime
+      register: hm_time_verify_localtime
+
+    - name: Services
+      ansible.builtin.service_facts:
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - "'server ntp1.example.com iburst' in (hm_time_verify_chrony.content | b64decode)"
+          - "'pool pool.example.com iburst maxsources 2' in (hm_time_verify_chrony.content | b64decode)"
+          - "'allow 192.0.2.0/24' in (hm_time_verify_chrony.content | b64decode)"
+          - hm_time_verify_localtime.stat.lnk_target is search('Atlantic/Reykjavik')
+          - >-
+            ansible_facts.services[('chrony' if ansible_facts.os_family == 'Debian' else 'chronyd') ~ '.service'].state
+            == 'running'

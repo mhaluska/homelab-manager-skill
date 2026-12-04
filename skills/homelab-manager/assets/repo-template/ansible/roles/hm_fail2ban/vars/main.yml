@@ -1,0 +1,6 @@
+# Internal values (role vars: not meant to be overridden)
+hm_fail2ban_conf: /etc/fail2ban/jail.d/hm-fail2ban.local
+hm_fail2ban_banactions:
+  nftables: nftables-multiport
+  firewalld: firewallcmd-rich-rules
+  ufw: ufw

@@ -1,0 +1,30 @@
+# hm_time
+
+Time zone and time synchronisation with chrony as data (setting class `time`). Data lives in the inventory
+(`group_vars/all` → `site_<name>` → `os_<family>` → `host_vars/<host>`); with the empty defaults the role changes
+nothing.
+
+| Variable | Default | What |
+|---|---|---|
+| `hm_time_servers` | `[]` | NTP sources: host names or `{host, pool, options}`; chrony is installed, configured and started |
+| `hm_time_timezone` | `null` | e.g. `Europe/Prague` or `UTC`; `null`: not managed |
+| `hm_time_makestep` | `"1.0 3"` | chrony `makestep` |
+| `hm_time_chrony_extra` | `[]` | more `chrony.conf` lines (e.g. `allow 192.0.2.0/24` to serve time) |
+
+```yaml
+# group_vars/all/time.yml
+hm_time_timezone: Europe/Prague
+hm_time_servers:
+  - ntp1.example.com
+  - {host: pool.ntp.org, pool: true}
+```
+
+Behaviour:
+- The role owns the whole `chrony.conf` (`/etc/chrony/chrony.conf` on Debian/Ubuntu and Alpine, `/etc/chrony.conf`
+  elsewhere): sources come only from this data, not from DHCP or `sources.d`, so drift shows up as a diff.
+- `systemd-timesyncd` is stopped and disabled where it exists (Ubuntu, Arch): two clients would fight.
+- A configuration change restarts chrony (`chrony` on Debian/Ubuntu, `chronyd` elsewhere).
+- Check mode: starting chrony is left out while the package is still to be installed.
+
+OS families: Debian/Ubuntu, RedHat (EL), Suse, Alpine and Arch (`vars/<family>.yml`: package, service, file
+paths). Test: `molecule test` in this directory.

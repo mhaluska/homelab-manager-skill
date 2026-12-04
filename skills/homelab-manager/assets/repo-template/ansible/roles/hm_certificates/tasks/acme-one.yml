@@ -1,0 +1,133 @@
+# One ACME certificate: key, CSR, order (only when it is missing or due), challenge, certificate, cleanup, reload.
+- name: Settings of {{ hm_certificates_cert.name }}
+  ansible.builtin.set_fact:
+    hm_certificates_dir: "{{ hm_certificates_acme_dir }}/{{ hm_certificates_cert.name }}"
+    hm_certificates_directory: "{{ hm_certificates_cert.directory | default(hm_certificates_acme_directory) }}"
+    hm_certificates_challenge: "{{ hm_certificates_cert.challenge | default('http-01') }}"
+    hm_certificates_eab: "{{ hm_certificates_cert.eab_kid_env is defined }}"
+
+- name: Certificate directory of {{ hm_certificates_cert.name }}
+  ansible.builtin.file:
+    path: "{{ hm_certificates_dir }}"
+    state: directory
+    owner: root
+    group: "{{ hm_certificates_cert.group | default('root') }}"
+    mode: "0750"
+
+- name: Private key of {{ hm_certificates_cert.name }}
+  community.crypto.openssl_privatekey:
+    path: "{{ hm_certificates_dir }}/privkey.pem"
+    type: "{{ 'RSA' if hm_certificates_cert.key_type | default('ecdsa') == 'rsa' else 'ECC' }}"
+    size: "{{ 3072 if hm_certificates_cert.key_type | default('ecdsa') == 'rsa' else omit }}"
+    curve: "{{ omit if hm_certificates_cert.key_type | default('ecdsa') == 'rsa' else 'secp256r1' }}"
+    owner: "{{ hm_certificates_cert.owner | default('root') }}"
+    group: "{{ hm_certificates_cert.group | default('root') }}"
+    mode: "{{ hm_certificates_cert.mode | default('0600') }}"
+  register: hm_certificates_key
+
+- name: Signing request of {{ hm_certificates_cert.name }}
+  community.crypto.openssl_csr:
+    path: "{{ hm_certificates_dir }}/request.csr"
+    privatekey_path: "{{ hm_certificates_dir }}/privkey.pem"
+    common_name: "{{ hm_certificates_cert.domains | first }}"
+    subject_alt_name: "{{ hm_certificates_cert.domains | map('regex_replace', '^', 'DNS:') | list }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not (ansible_check_mode and hm_certificates_key is changed)
+
+- name: ACME account with External Account Binding
+  community.crypto.acme_account:
+    account_key_src: "{{ hm_certificates_acme_dir }}/account.key"
+    acme_directory: "{{ hm_certificates_directory }}"
+    acme_version: 2
+    state: present
+    terms_agreed: "{{ hm_certificates_acme_terms_agreed | bool }}"
+    contact: "{{ ['mailto:' ~ (hm_certificates_cert.email | default(hm_certificates_acme_email))]
+                 if (hm_certificates_cert.email | default(hm_certificates_acme_email)) else [] }}"
+    external_account_binding:
+      kid: "{{ lookup('ansible.builtin.env', hm_certificates_cert.eab_kid_env) }}"
+      key: "{{ lookup('ansible.builtin.env', hm_certificates_cert.eab_hmac_env) }}"
+      alg: HS256
+  no_log: true
+  when: hm_certificates_eab | bool and not ansible_check_mode
+
+- name: Order (only when the certificate is missing or due) for {{ hm_certificates_cert.name }}
+  community.crypto.acme_certificate:
+    account_key_src: "{{ hm_certificates_acme_dir }}/account.key"
+    account_email: "{{ hm_certificates_cert.email | default(hm_certificates_acme_email) or omit }}"
+    modify_account: "{{ not hm_certificates_eab | bool }}"
+    terms_agreed: "{{ hm_certificates_acme_terms_agreed | bool }}"
+    acme_directory: "{{ hm_certificates_directory }}"
+    acme_version: 2
+    challenge: "{{ hm_certificates_challenge }}"
+    csr: "{{ hm_certificates_dir }}/request.csr"
+    dest: "{{ hm_certificates_dir }}/cert.pem"
+    chain_dest: "{{ hm_certificates_dir }}/chain.pem"
+    fullchain_dest: "{{ hm_certificates_dir }}/fullchain.pem"
+    remaining_days: "{{ hm_certificates_cert.renew_days | default(hm_certificates_acme_renew_days) }}"
+  register: hm_certificates_order
+  when: not (ansible_check_mode and hm_certificates_package is changed)
+
+- name: Challenge and certificate for {{ hm_certificates_cert.name }}
+  when: hm_certificates_order is changed and not ansible_check_mode
+  block:
+    - name: The http-01 challenge files
+      ansible.builtin.copy:
+        dest: "{{ hm_certificates_cert.webroot }}/{{ item.value['http-01']['resource'] }}"
+        content: "{{ item.value['http-01']['resource_value'] }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ hm_certificates_order.challenge_data | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: hm_certificates_challenge == 'http-01'
+
+    - name: The dns-01 records
+      ansible.builtin.include_tasks: "{{ hm_certificates_cert.dns_tasks }}"
+      vars:
+        hm_certificates_dns_records: "{{ hm_certificates_order.challenge_data_dns }}"
+        hm_certificates_dns_state: present
+      when: hm_certificates_challenge == 'dns-01'
+
+    - name: Validate and fetch the certificate
+      community.crypto.acme_certificate:
+        account_key_src: "{{ hm_certificates_acme_dir }}/account.key"
+        account_email: "{{ hm_certificates_cert.email | default(hm_certificates_acme_email) or omit }}"
+        modify_account: "{{ not hm_certificates_eab | bool }}"
+        terms_agreed: "{{ hm_certificates_acme_terms_agreed | bool }}"
+        acme_directory: "{{ hm_certificates_directory }}"
+        acme_version: 2
+        challenge: "{{ hm_certificates_challenge }}"
+        csr: "{{ hm_certificates_dir }}/request.csr"
+        dest: "{{ hm_certificates_dir }}/cert.pem"
+        chain_dest: "{{ hm_certificates_dir }}/chain.pem"
+        fullchain_dest: "{{ hm_certificates_dir }}/fullchain.pem"
+        remaining_days: "{{ hm_certificates_cert.renew_days | default(hm_certificates_acme_renew_days) }}"
+        data: "{{ hm_certificates_order }}"
+      register: hm_certificates_issued
+      notify: Reload the services using a new certificate
+
+    - name: Services to reload at the end
+      ansible.builtin.set_fact:
+        hm_certificates_reload: >-
+          {{ hm_certificates_reload | default([])
+             + (hm_certificates_cert.reload | default([]) if hm_certificates_issued.changed else []) }}
+
+  always:
+    - name: Remove the http-01 challenge files
+      ansible.builtin.file:
+        path: "{{ hm_certificates_cert.webroot }}/{{ item.value['http-01']['resource'] }}"
+        state: absent
+      loop: "{{ hm_certificates_order.challenge_data | default({}) | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: hm_certificates_challenge == 'http-01'
+
+    - name: Remove the dns-01 records
+      ansible.builtin.include_tasks: "{{ hm_certificates_cert.dns_tasks }}"
+      vars:
+        hm_certificates_dns_records: "{{ hm_certificates_order.challenge_data_dns | default({}) }}"
+        hm_certificates_dns_state: absent
+      when: hm_certificates_challenge == 'dns-01'

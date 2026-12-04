@@ -1,7 +1,21 @@
 galaxy_info:
   role_name: hm_backup
+  namespace: homelab_manager
   author: homelab-manager
-  description: "Placeholder until the role lands (GitHub issue 249)"
+  description: restic, borg or Proxmox Backup Server client backups on a timer, with retention and a freshness marker
   license: MIT
   min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions: [bookworm, trixie]
+    - name: Ubuntu
+      versions: [jammy, noble]
+    - name: EL
+      versions: ["8", "9", "10"]
+    - name: opensuse
+      versions: [all]
+    - name: Alpine
+      versions: [all]
+    - name: ArchLinux
+      versions: [all]
 dependencies: []

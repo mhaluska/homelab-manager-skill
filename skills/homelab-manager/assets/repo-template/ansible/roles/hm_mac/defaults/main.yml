@@ -1,0 +1,15 @@
+# hm_mac: mandatory access control, SELinux and AppArmor, class `mac` (GitHub issue #249). README.md has examples.
+# Empty defaults: the role changes nothing. It never reboots: a change that needs one is reported.
+
+# SELinux mode: null (leave it), enforcing, permissive or disabled. From disabled, enforcing becomes permissive
+# first with a full relabel at the next boot; set enforcing after that boot shows no denials that matter.
+hm_mac_selinux_state: null
+hm_mac_selinux_policy: targeted
+# SELinux booleans, persistent: {httpd_can_network_connect: true, ...}
+hm_mac_selinux_booleans: {}
+
+# AppArmor profiles: [{name, mode, file}]
+#   name  the profile name as `aa-status` shows it, e.g. /usr/sbin/cupsd or nvidia_modprobe
+#   mode  enforce, complain or disabled
+#   file  the profile file (default: /etc/apparmor.d/ plus the name without its first / and with / as .)
+hm_mac_apparmor_profiles: []

@@ -1,0 +1,42 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/systemd/journald.conf.d/90-homelab-manager.conf
+        - /etc/rsyslog.d/90-homelab-manager-forward.conf
+        - /etc/logrotate.d/hm-demo
+      register: hm_logging_verify_files
+
+    - name: Removed rule
+      ansible.builtin.stat:
+        path: /etc/logrotate.d/hm-old
+      register: hm_logging_verify_old
+
+    - name: The logrotate rule parses
+      ansible.builtin.command: logrotate -d /etc/logrotate.d/hm-demo
+      changed_when: false
+
+    - name: Rsyslog accepts its configuration
+      ansible.builtin.command: rsyslogd -N1
+      changed_when: false
+
+    - name: Services
+      ansible.builtin.service_facts:
+
+    - name: Expected state
+      vars:
+        hm_logging_verify_text: "{{ hm_logging_verify_files.results | map(attribute='content') | map('b64decode') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "'Storage=persistent' in hm_logging_verify_text[0]"
+          - "'Compress=yes' in hm_logging_verify_text[0]"
+          - "'target=\"192.0.2.20\"' in hm_logging_verify_text[1]"
+          - "'protocol=\"tcp\"' in hm_logging_verify_text[1]"
+          - "'/var/log/demo/*.log /var/log/demo.log {' in hm_logging_verify_text[2]"
+          - "'rotate 7' in hm_logging_verify_text[2]"
+          - not hm_logging_verify_old.stat.exists
+          - ansible_facts.services['rsyslog.service'].state == 'running'

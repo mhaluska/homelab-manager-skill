@@ -1,0 +1,3 @@
+# EL and Fedora: SELinux
+hm_mac_selinux_packages: [python3-libselinux, python3-libsemanage, policycoreutils-python-utils]
+hm_mac_apparmor_packages: []

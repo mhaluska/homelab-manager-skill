@@ -1,0 +1,21 @@
+# Internal values (role vars: not meant to be overridden)
+hm_storage_cred_dir: /etc/hm-storage
+hm_storage_network_fs: [nfs, nfs4, cifs, smb3]
+hm_storage_container: >-
+  {{ ansible_facts.virtualization_role | default('') == 'guest'
+     and ansible_facts.virtualization_type | default('') in ['lxc', 'docker', 'podman', 'container', 'openvz', 'systemd-nspawn'] }}
+hm_storage_fstypes: "{{ hm_storage_mounts | map(attribute='fstype', default='') | list }}"
+# the mounts with state and allow_nonempty filled in
+hm_storage_mounts_full: >-
+  {%- set out = [] -%}
+  {%- for m in hm_storage_mounts -%}
+    {%- set _ = out.append({'state': 'mounted', 'allow_nonempty': false} | combine(m)) -%}
+  {%- endfor -%}
+  {{ out }}
+hm_storage_needed: >-
+  {{ (hm_storage_packages.nfs if hm_storage_fstypes | select('match', '^nfs') | list | length > 0 else [])
+     + (hm_storage_packages.cifs if hm_storage_fstypes | select('in', ['cifs', 'smb3']) | list | length > 0 else [])
+     + (hm_storage_packages.lvm if hm_storage_lvm | length > 0 else [])
+     + ((hm_storage_filesystems | map(attribute='fstype') | list
+         + hm_storage_lvm | map(attribute='lvs', default=[]) | flatten | selectattr('fs', 'defined') | map(attribute='fs') | list)
+        | unique | map('extract', hm_storage_packages.fs) | select('defined') | flatten) }}

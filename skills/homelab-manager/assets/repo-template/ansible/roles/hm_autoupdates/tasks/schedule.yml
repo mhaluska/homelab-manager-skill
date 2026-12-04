@@ -1,0 +1,35 @@
+# In: hm_autoupdates_timer (the timer unit whose schedule hm_autoupdates_p.schedule replaces)
+- name: Timer schedule drop-in directory
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ hm_autoupdates_timer }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_autoupdates_p.schedule is not none
+
+- name: Timer schedule
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ hm_autoupdates_timer }}.d/90-homelab-manager.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ hm_autoupdates_p.schedule }}
+  when: hm_autoupdates_p.schedule is not none
+  register: hm_autoupdates_schedule
+
+- name: Timer schedule from the distribution
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ hm_autoupdates_timer }}.d/90-homelab-manager.conf"
+    state: absent
+  when: hm_autoupdates_p.schedule is none
+  register: hm_autoupdates_schedule_removed
+
+- name: Reload systemd after the schedule changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and (hm_autoupdates_schedule is changed or hm_autoupdates_schedule_removed is changed)

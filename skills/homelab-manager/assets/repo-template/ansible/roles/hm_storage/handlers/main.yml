@@ -1,0 +1,3 @@
+# hm_storage applies each step at once and in order (a file system before the volume that holds it is mounted): no
+# handlers. ansible.posix.mount reloads systemd's fstab units itself.
+[]

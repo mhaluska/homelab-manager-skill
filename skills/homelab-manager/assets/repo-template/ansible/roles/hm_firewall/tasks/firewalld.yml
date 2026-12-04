@@ -1,0 +1,88 @@
+# firewalld: SSH first (into the permanent configuration even while firewalld is stopped), then start it, then the
+# rules (permanent and immediate). Additive: a rule left out of the data stays; state: absent removes one.
+- name: Would install and configure firewalld
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: firewalld is not installed; a run without --check installs and configures it."
+  changed_when: true
+  when: hm_firewall_package_missing
+
+- name: Configure firewalld
+  when: not hm_firewall_package_missing
+  block:
+    - name: Is firewalld running?
+      ansible.builtin.command: firewall-cmd --state
+      register: hm_firewall_firewalld_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: SSH from the management sources (first)
+      ansible.posix.firewalld:
+        zone: "{{ hm_firewall_firewalld_zone }}"
+        rich_rule: >-
+          rule family="{{ 'ipv6' if ':' in item else 'ipv4' }}" source address="{{ item }}"
+          port port="{{ hm_firewall_ssh_port }}" protocol="tcp" accept
+        permanent: true
+        immediate: "{{ hm_firewall_firewalld_state.rc == 0 }}"
+        offline: "{{ hm_firewall_firewalld_state.rc != 0 }}"
+        state: enabled
+      loop: "{{ hm_firewall_ssh_sources }}"
+      register: hm_firewall_firewalld_ssh
+
+    - name: SSH from any source (no management sources)
+      ansible.posix.firewalld:
+        zone: "{{ hm_firewall_firewalld_zone }}"
+        port: "{{ hm_firewall_ssh_port }}/tcp"
+        permanent: true
+        immediate: "{{ hm_firewall_firewalld_state.rc == 0 }}"
+        offline: "{{ hm_firewall_firewalld_state.rc != 0 }}"
+        state: enabled
+      when: hm_firewall_ssh_sources | length == 0
+      register: hm_firewall_firewalld_ssh_any
+
+    - name: The firewalld service runs and starts at boot
+      ansible.builtin.service:
+        name: firewalld
+        state: started
+        enabled: true
+      register: hm_firewall_firewalld_started
+
+    - name: Rules
+      ansible.posix.firewalld:
+        zone: "{{ item.zone | default(hm_firewall_firewalld_zone) }}"
+        port: "{{ (item.port | string ~ '/' ~ item.proto | default('tcp')) if hm_firewall_plain | bool else omit }}"
+        rich_rule: "{{ omit if hm_firewall_plain | bool else hm_firewall_rich }}"
+        permanent: true
+        immediate: true
+        state: "{{ 'disabled' if item.state | default('present') == 'absent' else 'enabled' }}"
+      loop: "{{ hm_firewall_rules }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        hm_firewall_plain: "{{ item.source is not defined and item.action | default('accept') == 'accept' }}"
+        hm_firewall_rich: >-
+          rule{{ (' family="' ~ ('ipv6' if ':' in item.source else 'ipv4') ~ '" source address="' ~ item.source ~ '"')
+                 if item.source is defined else '' }}
+          port port="{{ item.port }}" protocol="{{ item.proto | default('tcp') }}" {{ item.action | default('accept') }}
+      register: hm_firewall_firewalld_rules
+
+    - name: Zone target
+      ansible.posix.firewalld:
+        zone: "{{ hm_firewall_firewalld_zone }}"
+        target: "{{ hm_firewall_firewalld_target }}"
+        permanent: true
+        state: present
+      when: hm_firewall_firewalld_target is not none
+      register: hm_firewall_firewalld_target_set
+
+    - name: Reload for the new target (configuration checked first)
+      ansible.builtin.shell: firewall-cmd --check-config && firewall-cmd --reload
+      changed_when: true
+      when: hm_firewall_firewalld_target_set is changed and not ansible_check_mode
+
+    - name: Changed?
+      ansible.builtin.set_fact:
+        hm_firewall_changed: >-
+          {{ hm_firewall_firewalld_ssh is changed or hm_firewall_firewalld_ssh_any is changed
+             or hm_firewall_firewalld_started is changed or hm_firewall_firewalld_rules is changed
+             or hm_firewall_firewalld_target_set is changed }}

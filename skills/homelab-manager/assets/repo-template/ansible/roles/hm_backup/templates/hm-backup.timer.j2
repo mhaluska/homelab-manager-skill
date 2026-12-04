@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=hm_backup schedule ({{ hm_backup_schedule }})
+
+[Timer]
+OnCalendar={{ hm_backup_schedule }}
+RandomizedDelaySec={{ hm_backup_random_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

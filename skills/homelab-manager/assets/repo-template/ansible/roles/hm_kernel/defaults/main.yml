@@ -1,0 +1,23 @@
+# hm_kernel — sysctl settings, kernel modules and resource limits (setting class `kernel`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty = the role changes nothing.
+
+# sysctl keys and values, kept in hm_kernel_sysctl_file and (hm_kernel_sysctl_apply) set live. A key whose value
+# is null is removed from the file (the live value stays until the next boot).
+#   {net.ipv4.ip_forward: 1, vm.swappiness: 10}
+hm_kernel_sysctl: {}
+hm_kernel_sysctl_file: /etc/sysctl.d/90-homelab-manager.conf
+hm_kernel_sysctl_apply: true
+
+# Kernel modules: present ones are loaded at boot (modules-load.d) with their options (modprobe.d); absent ones
+# are blacklisted and can't be loaded (`install <name> /bin/false`). hm_kernel_modules_load: also load/unload now.
+#   - {name: br_netfilter, state: present}
+#   - {name: nf_conntrack, state: present, options: "hashsize=131072"}
+#   - {name: cramfs, state: absent}
+hm_kernel_modules: []
+hm_kernel_modules_load: true
+hm_kernel_modules_file: homelab-manager.conf   # in /etc/modules-load.d and /etc/modprobe.d
+
+# Resource limits (pam_limits), the whole of hm_kernel_limits_file:
+#   - {domain: "*", type: soft, item: nofile, value: 65536}
+hm_kernel_limits: []
+hm_kernel_limits_file: /etc/security/limits.d/90-homelab-manager.conf

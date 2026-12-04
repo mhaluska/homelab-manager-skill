@@ -1,0 +1,12 @@
+- name: Is fail2ban installed?
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/bin/fail2ban-client, /usr/local/bin/fail2ban-client]
+  register: hm_fail2ban_client
+
+- name: Fail2ban stopped and off at boot (it stays installed)
+  ansible.builtin.service:
+    name: fail2ban
+    state: stopped
+    enabled: false
+  when: hm_fail2ban_client.results | selectattr('stat.exists') | list | length > 0

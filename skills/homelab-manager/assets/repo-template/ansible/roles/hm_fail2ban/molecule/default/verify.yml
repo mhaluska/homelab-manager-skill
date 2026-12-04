@@ -1,0 +1,24 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: The sshd jail is running
+      ansible.builtin.command: fail2ban-client status sshd
+      register: hm_fail2ban_verify_status
+      changed_when: false
+
+    - name: The configuration test passes
+      ansible.builtin.command: fail2ban-client -t
+      changed_when: false
+
+    - name: Settings in force
+      ansible.builtin.command: fail2ban-client get sshd maxretry
+      register: hm_fail2ban_verify_maxretry
+      changed_when: false
+
+    - name: Jail and settings as in the data
+      ansible.builtin.assert:
+        that:
+          - "'Currently banned' in hm_fail2ban_verify_status.stdout"
+          - hm_fail2ban_verify_maxretry.stdout | trim == '4'

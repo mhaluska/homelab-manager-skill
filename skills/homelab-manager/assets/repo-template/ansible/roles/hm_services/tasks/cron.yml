@@ -1,0 +1,31 @@
+- name: Cron daemon installed
+  ansible.builtin.package:
+    name: "{{ hm_services_os_cron_package }}"
+    state: present
+  when: hm_services_cron_daemon | bool and hm_services_os_cron_package | length > 0
+  register: hm_services_cron_package
+
+- name: Cron daemon running
+  ansible.builtin.service:
+    name: "{{ hm_services_os_cron_service }}"
+    state: started
+    enabled: true
+  when: hm_services_cron_daemon | bool and not (ansible_check_mode and hm_services_cron_package is changed)
+
+- name: Cron jobs
+  ansible.builtin.cron:
+    name: "{{ item.name }}"
+    job: "{{ item.job | default(omit) }}"
+    minute: "{{ item.minute | default(omit) }}"
+    hour: "{{ item.hour | default(omit) }}"
+    day: "{{ item.day | default(omit) }}"
+    month: "{{ item.month | default(omit) }}"
+    weekday: "{{ item.weekday | default(omit) }}"
+    special_time: "{{ item.special_time | default(omit) }}"
+    user: "{{ item.user | default('root') }}"
+    cron_file: "{{ item.cron_file | default(omit) }}"
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ hm_services_cron }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (ansible_check_mode and hm_services_cron_package is changed)

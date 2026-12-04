@@ -1,0 +1,10 @@
+- name: Cron line (no systemd)
+  ansible.builtin.cron:
+    name: hm-backup
+    user: root
+    minute: "{{ hm_backup_cron.split()[0] }}"
+    hour: "{{ hm_backup_cron.split()[1] }}"
+    day: "{{ hm_backup_cron.split()[2] }}"
+    month: "{{ hm_backup_cron.split()[3] }}"
+    weekday: "{{ hm_backup_cron.split()[4] }}"
+    job: "{{ hm_backup_script }} >>/var/log/hm-backup.log 2>&1"

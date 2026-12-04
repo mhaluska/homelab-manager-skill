@@ -1,0 +1,23 @@
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+  vars:
+    hm_fail2ban_enabled: true
+    hm_fail2ban_ignoreip: [192.0.2.0/24]
+    hm_fail2ban_defaults:
+      bantime: 1h
+      findtime: 10m
+      maxretry: 5
+    hm_fail2ban_jails:
+      sshd:
+        enabled: true
+        maxretry: 4
+        mode: aggressive
+  roles:
+    - role: hm_fail2ban

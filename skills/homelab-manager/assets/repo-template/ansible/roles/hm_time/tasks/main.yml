@@ -1,1 +1,58 @@
----
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_time_vars_files) }}"
+  vars:
+    hm_time_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Time zone
+  community.general.timezone:
+    name: "{{ hm_time_timezone }}"
+  when: hm_time_timezone is not none and hm_time_timezone | length > 0
+
+- name: Time synchronisation
+  when: hm_time_servers | length > 0
+  block:
+    - name: Chrony installed
+      ansible.builtin.package:
+        name: "{{ hm_time_os_package }}"
+        state: present
+      register: hm_time_package
+
+    - name: Chrony configuration
+      ansible.builtin.template:
+        src: chrony.conf.j2
+        dest: "{{ hm_time_os_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Hm_time restart chrony
+
+    - name: Known services
+      ansible.builtin.service_facts:
+
+    - name: Systemd-timesyncd stopped (chrony keeps the time)
+      ansible.builtin.systemd_service:
+        name: systemd-timesyncd
+        state: stopped
+        enabled: false
+      when:
+        - "'systemd-timesyncd.service' in ansible_facts.services"
+        - ansible_facts.services['systemd-timesyncd.service'].status not in ['not-found', 'masked']
+
+    - name: Chrony running
+      ansible.builtin.service:
+        name: "{{ hm_time_os_service }}"
+        state: started
+        enabled: true
+      when: not (ansible_check_mode and hm_time_package is changed)

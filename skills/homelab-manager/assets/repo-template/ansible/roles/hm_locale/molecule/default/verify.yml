@@ -1,0 +1,21 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Available locales
+      ansible.builtin.command: locale -a
+      register: hm_locale_verify_list
+      changed_when: false
+
+    - name: Configured LANG
+      ansible.builtin.command: grep -h '^LANG=' /etc/default/locale /etc/locale.conf
+      register: hm_locale_verify_lang
+      changed_when: false
+      failed_when: hm_locale_verify_lang.stdout_lines | length == 0
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - hm_locale_verify_list.stdout_lines | select('match', '(?i)en_US\.utf-?8') | list | length > 0
+          - hm_locale_verify_list.stdout_lines | select('match', '(?i)de_DE\.utf-?8') | list | length > 0
+          - "'LANG=en_US.UTF-8' in hm_locale_verify_lang.stdout_lines"

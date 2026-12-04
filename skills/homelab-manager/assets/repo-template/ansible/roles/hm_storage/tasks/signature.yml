@@ -1,0 +1,26 @@
+# In: hm_storage_dev, hm_storage_want (the signature that may be there: a file system type, LVM2_member, or '').
+# Out: hm_storage_sig (what is on the device). Fails when anything else is there.
+# noqa risky-shell-pipe: POSIX sh (dash, busybox) has no pipefail; lsblk's children only add to the refusal
+- name: Signatures on {{ hm_storage_dev }}  # noqa: risky-shell-pipe
+  ansible.builtin.shell: |
+    dev=$(readlink -f '{{ hm_storage_dev }}')
+    [ -b "$dev" ] || [ -f "$dev" ] || { echo "MISSING"; exit 0; }
+    t=$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)
+    pt=$(blkid -p -o value -s PTTYPE "$dev" 2>/dev/null)
+    kids=$(lsblk -nro NAME "$dev" 2>/dev/null | tail -n +2 | tr '\n' ' ')
+    echo "${t:-none} ${pt:+pt:$pt} ${kids:+children:$kids}"
+  register: hm_storage_sig
+  changed_when: false
+  check_mode: false
+
+- name: Nothing but the expected signature on {{ hm_storage_dev }}
+  ansible.builtin.assert:
+    that:
+      - hm_storage_sig.stdout | trim != 'MISSING'
+      - hm_storage_sig.stdout | trim in ['none', hm_storage_want]
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ hm_storage_dev }} {{ 'does not exist' if hm_storage_sig.stdout | trim == 'MISSING'
+      else 'holds ' ~ (hm_storage_sig.stdout | trim) }}{{ '' if hm_storage_sig.stdout | trim == 'MISSING'
+      else ', not ' ~ (hm_storage_want or 'nothing') }}. Nothing was changed: this role never formats or reuses a
+      device that holds data. Check the device name; clearing it (wipefs) is a separate, explicit step for the user.
+    quiet: true

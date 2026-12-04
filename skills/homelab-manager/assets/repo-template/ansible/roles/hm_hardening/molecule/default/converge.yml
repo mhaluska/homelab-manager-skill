@@ -1,0 +1,20 @@
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+  vars:
+    hm_hardening_os: true
+    hm_hardening_ssh: true
+    hm_hardening_fix: [ssh-password-auth, ssh-empty-passwords, ssh-x11-forwarding]
+    # kept on this host: X11 forwarding (also through the audit's accept list) and the devsec PAM section
+    hm_hardening_exceptions: [os-pam]
+    security_audit_accept: [ssh-x11-*]
+    hm_hardening_os_vars:
+      os_auth_pw_max_age: 120
+  roles:
+    - role: hm_hardening

@@ -1,0 +1,72 @@
+- name: Credential directory (cifs)
+  ansible.builtin.file:
+    path: "{{ hm_storage_cred_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: hm_storage_mounts | selectattr('credentials', 'defined') | list | length > 0
+
+- name: Credentials of the cifs mounts
+  ansible.builtin.copy:
+    dest: "{{ hm_storage_cred_dir }}/{{ item.path | regex_replace('^/', '') | replace('/', '-') }}.cred"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      username={{ item.credentials.username }}
+      password={{ item.credentials.password }}
+      {% if item.credentials.domain is defined %}
+      domain={{ item.credentials.domain }}
+      {% endif %}
+  loop: "{{ hm_storage_mounts | selectattr('credentials', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+  no_log: true
+
+- name: Mount points in use now
+  ansible.builtin.command: findmnt -rno TARGET
+  register: hm_storage_mounted
+  changed_when: false
+  check_mode: false
+
+- name: Mount points that already hold files
+  ansible.builtin.find:
+    paths: "{{ item.path }}"
+    file_type: any
+    hidden: true
+  loop: >-
+    {{ hm_storage_mounts_full | selectattr('state', 'equalto', 'mounted') | rejectattr('allow_nonempty')
+       | rejectattr('path', 'in', hm_storage_mounted.stdout_lines) | list }}
+  loop_control:
+    label: "{{ item.path }}"
+  register: hm_storage_nonempty
+
+- name: Never hide files under a mount
+  ansible.builtin.assert:
+    that: hm_storage_hidden | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ hm_storage_hidden | join(', ') }} already hold files that the mount would hide.
+      Nothing was mounted. Move them, or with the user's yes set allow_nonempty: true on that mount.
+    quiet: true
+  vars:
+    hm_storage_hidden: >-
+      {{ hm_storage_nonempty.results | default([]) | selectattr('matched', 'defined') | selectattr('matched', 'gt', 0)
+         | map(attribute='item.path') | list }}
+
+- name: Mounts
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "{{ item.src }}"
+    fstype: "{{ item.fstype }}"
+    opts: >-
+      {{ ([item.opts | default('defaults')]
+          + (['_netdev'] if item.fstype in hm_storage_network_fs and '_netdev' not in item.opts | default('') else [])
+          + (['credentials=' ~ hm_storage_cred_dir ~ '/' ~ (item.path | regex_replace('^/', '') | replace('/', '-')) ~ '.cred']
+             if item.credentials is defined else []))
+         | join(',') }}
+    state: "{{ item.state | default('mounted') }}"
+  loop: "{{ hm_storage_mounts }}"
+  loop_control:
+    label: "{{ item.path }} ({{ item.state | default('mounted') }})"
+  when: not (ansible_check_mode and hm_storage_package is changed)

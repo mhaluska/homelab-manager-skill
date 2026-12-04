@@ -1,0 +1,5 @@
+# hm_logging on any other OS family (internal values, not meant to be set from inventory)
+hm_logging_os_forwarder: rsyslog
+hm_logging_os_forward_package: rsyslog
+hm_logging_os_forward_service: rsyslog
+hm_logging_os_forward_file: /etc/rsyslog.d/90-homelab-manager-forward.conf

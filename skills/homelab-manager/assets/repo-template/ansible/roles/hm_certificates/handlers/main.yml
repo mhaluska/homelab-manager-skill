@@ -1,0 +1,10 @@
+# The certificates were checked with `openssl x509` when they were written (tasks/trust.yml).
+- name: Update the CA trust store
+  ansible.builtin.command: "{{ hm_certificates_update_cmd }}"
+  changed_when: true
+
+- name: Reload the services using a new certificate
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: reloaded
+  loop: "{{ hm_certificates_reload | default([]) | unique }}"

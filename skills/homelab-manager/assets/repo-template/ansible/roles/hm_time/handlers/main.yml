@@ -1,0 +1,5 @@
+- name: Hm_time restart chrony
+  ansible.builtin.service:
+    name: "{{ hm_time_os_service }}"
+    state: restarted
+  when: not ansible_check_mode   # the file task shows the change; the service may not exist yet

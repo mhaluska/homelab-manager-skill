@@ -1,0 +1,69 @@
+# A swap file: created once with the size asked for, never resized or removed by the role.
+- name: No swap file in a container
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: a container cannot turn swap on; hm_storage_swap is skipped."
+  when: hm_storage_container | bool
+
+- name: Swap file
+  when: not hm_storage_container | bool
+  block:
+    - name: The swap file now
+      ansible.builtin.stat:
+        path: "{{ hm_storage_swap.file }}"
+      register: hm_storage_swapfile
+
+    - name: An existing file of another size is left as it is
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ hm_storage_swap.file }} is {{ (hm_storage_swapfile.stat.size / 1048576) | int }}
+          MiB, not {{ hm_storage_swap.size_mb }}: it is left as it is (resizing means swapoff, which can run out of
+          memory). Change it by hand with the user's yes, or set size_mb to its size.
+      when: hm_storage_swapfile.stat.exists and (hm_storage_swapfile.stat.size / 1048576) | int != hm_storage_swap.size_mb | int
+
+    - name: File system of the swap file's directory
+      ansible.builtin.command: findmnt -no FSTYPE -T {{ hm_storage_swap.file | dirname }}
+      register: hm_storage_swap_fs
+      changed_when: false
+      check_mode: false
+      when: not hm_storage_swapfile.stat.exists
+
+    - name: Create the swap file
+      ansible.builtin.shell: |
+        set -e
+        if [ '{{ hm_storage_swap_fs.stdout | default('') | trim }}' = btrfs ]; then
+          btrfs filesystem mkswapfile --size {{ hm_storage_swap.size_mb | int }}m '{{ hm_storage_swap.file }}'
+        else
+          fallocate -l {{ hm_storage_swap.size_mb | int }}M '{{ hm_storage_swap.file }}' 2>/dev/null \
+            || dd if=/dev/zero of='{{ hm_storage_swap.file }}' bs=1M count={{ hm_storage_swap.size_mb | int }} status=none
+          chmod 600 '{{ hm_storage_swap.file }}'
+          mkswap '{{ hm_storage_swap.file }}' >/dev/null
+        fi
+      args:
+        creates: "{{ hm_storage_swap.file }}"
+
+    - name: Swap file mode
+      ansible.builtin.file:
+        path: "{{ hm_storage_swap.file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: not ansible_check_mode or hm_storage_swapfile.stat.exists
+
+    - name: Swap file in fstab
+      ansible.posix.mount:
+        path: none
+        src: "{{ hm_storage_swap.file }}"
+        fstype: swap
+        opts: sw
+        state: present
+
+    - name: Swap in use now?
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: hm_storage_swapon
+      changed_when: false
+      check_mode: false
+
+    - name: Turn the swap file on
+      ansible.builtin.command: swapon {{ hm_storage_swap.file }}
+      changed_when: true
+      when: hm_storage_swap.file not in hm_storage_swapon.stdout_lines and not ansible_check_mode

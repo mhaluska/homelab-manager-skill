@@ -1,0 +1,67 @@
+- name: Security-only updates are not available here
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: {{ ansible_facts.os_family }} has no security channel: every update is applied"
+  when: hm_autoupdates_enabled | bool and hm_autoupdates_p.security_only | bool and ansible_facts.os_family == 'Archlinux'
+
+- name: Update script
+  ansible.builtin.template:
+    src: hm-autoupdates.sh.j2
+    dest: /usr/local/sbin/hm-autoupdates
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_autoupdates_enabled | bool
+
+- name: Update service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/hm-autoupdates.{{ item.suffix }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - suffix: service
+      content: |
+        # homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+        [Unit]
+        Description=homelab-manager automatic updates
+        Wants=network-online.target
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/hm-autoupdates
+    - suffix: timer
+      content: |
+        # homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+        [Unit]
+        Description=homelab-manager automatic updates
+
+        [Timer]
+        OnCalendar={{ hm_autoupdates_p.schedule or '*-*-* 03:30' }}
+        RandomizedDelaySec=30m
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "hm-autoupdates.{{ item.suffix }}"
+  when: hm_autoupdates_enabled | bool
+  register: hm_autoupdates_units
+
+- name: Reload systemd after the units changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and hm_autoupdates_units is changed
+
+- name: Is the timer there?
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hm-autoupdates.timer
+  register: hm_autoupdates_timer_file
+
+- name: Update timer
+  ansible.builtin.systemd_service:
+    name: hm-autoupdates.timer
+    state: "{{ 'started' if hm_autoupdates_enabled | bool else 'stopped' }}"
+    enabled: "{{ hm_autoupdates_enabled | bool }}"
+  when: hm_autoupdates_timer_file.stat.exists

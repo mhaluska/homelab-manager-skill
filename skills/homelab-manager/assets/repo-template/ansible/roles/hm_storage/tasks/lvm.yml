@@ -1,0 +1,66 @@
+# One volume group: PVs are only added (pvs given to the module = the ones it has now plus the listed ones), LVs only
+# created or grown (shrink: false), file systems only made on new, empty volumes.
+- name: Physical volumes now, for {{ hm_storage_vg.vg }}
+  ansible.builtin.command: pvs --noheadings -o pv_name,vg_name
+  register: hm_storage_pvs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Each new device is empty
+  ansible.builtin.include_tasks: signature.yml
+  loop: "{{ hm_storage_vg.pvs | default([]) }}"
+  loop_control:
+    loop_var: hm_storage_dev
+  vars:
+    hm_storage_in_vg: >-
+      {{ hm_storage_pvs.stdout_lines | map('split') | selectattr('1', 'defined') | selectattr('1', 'equalto', hm_storage_vg.vg)
+         | map('first') | list }}
+    hm_storage_want: "{{ hm_storage_in_vg | select('equalto', hm_storage_dev) | list | length | ternary('LVM2_member', '') }}"
+
+- name: Volume group {{ hm_storage_vg.vg }}
+  community.general.lvg:
+    vg: "{{ hm_storage_vg.vg }}"
+    pvs: >-
+      {{ (hm_storage_pvs.stdout_lines | map('split') | selectattr('1', 'defined') | selectattr('1', 'equalto', hm_storage_vg.vg)
+          | map('first') | list + hm_storage_vg.pvs | default([])) | unique }}
+    state: present
+    force: false
+  when: not (ansible_check_mode and hm_storage_package is changed)
+
+- name: Logical volumes (created or grown, never shrunk)
+  community.general.lvol:
+    vg: "{{ hm_storage_vg.vg }}"
+    lv: "{{ item.name }}"
+    size: "{{ item.size }}"
+    shrink: false
+    resizefs: "{{ item.fs is defined }}"
+    force: false
+  loop: "{{ hm_storage_vg.lvs | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (ansible_check_mode and hm_storage_package is changed)
+
+- name: File systems on the logical volumes
+  ansible.builtin.include_tasks: filesystems.yml
+  loop: "{{ hm_storage_vg.lvs | default([]) | selectattr('fs', 'defined') | list }}"
+  loop_control:
+    loop_var: hm_storage_lv
+    label: "{{ hm_storage_lv.name }}"
+  vars:
+    hm_storage_fs:
+      dev: /dev/{{ hm_storage_vg.vg }}/{{ hm_storage_lv.name }}
+      fstype: "{{ hm_storage_lv.fs }}"
+  when: not ansible_check_mode
+
+- name: Mount points of the logical volumes
+  ansible.posix.mount:
+    path: "{{ item.mount }}"
+    src: /dev/{{ hm_storage_vg.vg }}/{{ item.name }}
+    fstype: "{{ item.fs }}"
+    opts: defaults
+    state: mounted
+  loop: "{{ hm_storage_vg.lvs | default([]) | selectattr('fs', 'defined') | selectattr('mount', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }} on {{ item.mount }}"
+  when: not ansible_check_mode

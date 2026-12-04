@@ -1,0 +1,22 @@
+# Molecule scenario (Docker): `molecule test` in the role's directory. The image comes from MOLECULE_IMAGE, e.g.
+# geerlingguy/docker-rockylinux9-ansible:latest or geerlingguy/docker-ubuntu2404-ansible:latest; collections from
+# ansible/requirements.yml must be installed.
+driver:
+  name: docker
+platforms:
+  - name: hm-files
+    image: ${MOLECULE_IMAGE:-geerlingguy/docker-debian12-ansible:latest}
+    pre_build_image: true
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: ""
+provisioner:
+  name: ansible
+verifier:
+  name: ansible
+scenario:
+  # check: a --check run before the first converge (what the compliance report does on a fresh host)
+  test_sequence: [dependency, cleanup, destroy, syntax, create, prepare, check, converge, idempotence, side_effect,
+                  verify, cleanup, destroy]

@@ -1,0 +1,46 @@
+- name: Dnf-automatic installed
+  ansible.builtin.package:
+    name: dnf-automatic
+    state: present
+  when: hm_autoupdates_enabled | bool
+  register: hm_autoupdates_package
+
+- name: Is dnf-automatic installed?
+  ansible.builtin.stat:
+    path: /etc/dnf/automatic.conf
+  register: hm_autoupdates_conf
+
+- name: Dnf-automatic settings
+  community.general.ini_file:
+    path: /etc/dnf/automatic.conf
+    section: commands
+    option: "{{ item.option }}"
+    value: "{{ item.value | default(omit) }}"
+    state: "{{ item.state | default('present') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {option: upgrade_type, value: "{{ 'security' if hm_autoupdates_p.security_only | bool else 'default' }}"}
+    - {option: download_updates, value: "yes"}
+    - {option: apply_updates, value: "{{ 'yes' if hm_autoupdates_enabled | bool else 'no' }}"}
+    # reboot needs dnf 4.11+ (EL9 and later): left out unless asked for
+    - {option: reboot, value: when-needed, state: "{{ 'present' if hm_autoupdates_p.reboot | bool else 'absent' }}"}
+  loop_control:
+    label: "{{ item.option }}"
+  when: hm_autoupdates_conf.stat.exists
+
+- name: Update schedule
+  ansible.builtin.include_tasks: schedule.yml
+  vars:
+    hm_autoupdates_timer: dnf-automatic.timer
+  when: hm_autoupdates_enabled | bool
+
+- name: Dnf-automatic timer
+  ansible.builtin.systemd_service:
+    name: dnf-automatic.timer
+    state: "{{ 'started' if hm_autoupdates_enabled | bool else 'stopped' }}"
+    enabled: "{{ hm_autoupdates_enabled | bool }}"
+  when: >-
+    (hm_autoupdates_enabled | bool and not (ansible_check_mode and hm_autoupdates_package is changed))
+    or (not hm_autoupdates_enabled | bool and hm_autoupdates_conf.stat.exists)

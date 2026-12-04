@@ -1,0 +1,6 @@
+# hm_autoupdates on the Archlinux family (internal values, not meant to be set from inventory)
+hm_autoupdates_os_method: script
+hm_autoupdates_os_update_security: "pacman -Syu --noconfirm"   # Arch has no separate security channel
+hm_autoupdates_os_update_all: "pacman -Syu --noconfirm"
+hm_autoupdates_os_ok_codes: [0]
+hm_autoupdates_os_reboot_needed: "[ ! -d /usr/lib/modules/$(uname -r) ]"

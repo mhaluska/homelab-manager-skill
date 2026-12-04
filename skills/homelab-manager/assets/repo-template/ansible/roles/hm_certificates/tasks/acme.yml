@@ -1,0 +1,24 @@
+- name: ACME directory
+  ansible.builtin.file:
+    path: "{{ hm_certificates_acme_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: ACME account key (stays on the host)
+  community.crypto.openssl_privatekey:
+    path: "{{ hm_certificates_acme_dir }}/account.key"
+    type: ECC
+    curve: secp256r1
+    owner: root
+    group: root
+    mode: "0600"
+  when: not (ansible_check_mode and hm_certificates_package is changed)
+
+- name: One certificate
+  ansible.builtin.include_tasks: acme-one.yml
+  loop: "{{ hm_certificates_acme }}"
+  loop_control:
+    loop_var: hm_certificates_cert
+    label: "{{ hm_certificates_cert.name }}"

@@ -1,0 +1,31 @@
+- name: Hm_users sshd privilege separation directory
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: ansible_facts.os_family == 'Debian'
+  listen: Hm_users sshd changed
+
+- name: Hm_users test the sshd configuration
+  ansible.builtin.command: "{{ hm_users_os_sshd }} -t"
+  changed_when: false
+  listen: Hm_users sshd changed
+
+- name: Hm_users restart (socket-triggered) or reload sshd
+  ansible.builtin.shell: |
+    if ! command -v systemctl >/dev/null 2>&1; then
+      rc-service sshd reload 2>/dev/null || service sshd reload 2>/dev/null || service ssh reload
+      exit
+    fi
+    for unit in ssh sshd; do
+      systemctl is-active --quiet "$unit.service" || continue
+      if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
+        systemctl try-restart "$unit.service"
+      else
+        systemctl reload "$unit.service"
+      fi
+    done
+  changed_when: true
+  listen: Hm_users sshd changed

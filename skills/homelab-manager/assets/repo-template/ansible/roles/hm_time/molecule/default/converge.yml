@@ -1,0 +1,13 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    # UTC+0 without DST: in a privileged container, timedated's first settimeofday() with a time zone offset can
+    # warp the clock of the Docker host's VM by that offset
+    hm_time_timezone: Atlantic/Reykjavik
+    hm_time_servers:
+      - ntp1.example.com
+      - {host: pool.example.com, pool: true, options: iburst maxsources 2}
+    hm_time_chrony_extra: ["allow 192.0.2.0/24"]
+  roles:
+    - role: hm_time
