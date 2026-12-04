@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Fixes to the Rocky Linux and AlmaLinux 8 → 9 upgrade from the first real container runs: RPM Fusion moves to EL9,
+and packages EL9's rpm can no longer see are caught before the upgrade instead of after it.
+
+### Fixed
+- **RPM Fusion moves to EL9 with the system.** Its repository files carry the release in the mirrorlist query
+  (`?repo=free-el-updates-released-8`), so they were kept as they are, and the dry run resolved against EL8 and
+  planned to remove ffmpeg. Such a URL now counts as hard-coded, and RPM Fusion's release packages are swapped
+  for the EL9 ones together with `rocky-release` and `epel-release`.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **The pre-flight stops on removals from other repositories.** A package installed from EPEL or a third-party
+  repository that the upgrade would remove (no EL9 build there, or the repository is disabled) is listed with its
+  repository and needs `el_allow_remove`, as protected packages already did.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **SHA-1 signed packages no longer vanish unnoticed.** EL9's rpm skips their headers, so rpm and dnf stop seeing
+  them. The pre-flight lists those the upgrade would leave as they are; with `el_allow_remove` the run removes
+  them first, together with what needs them when the upgrade removes that anyway. Afterwards they are reported
+  in `hidden_from_rpm`, and rpm's warnings no longer end up in the package lists.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **The after-upgrade report finds every EL8 leftover.** Module builds (`module+el8…`) count as EL8 packages, so
+  `el_cleanup=true` removes `python36` and the `python2-*-wheel` packages. A key named for EL 8 (RPM Fusion's) is
+  removed with the other EL8 keys, and each leftover shows what still needs it, so it's clear which ones can't be
+  removed alone. The result now says `disabled` for a repository file that was only switched off.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+
+### Upgrading
+- `init_repo.py --sync-managed` updates `dist-upgrade-el.yml` and `tasks/el-upgrade.sh`.
+
 ## 0.75.1 — 2026-12-04
 
 A fix to 0.75.0: the RouterOS CA certificates it asks you to commit can now be committed, and so can any other
