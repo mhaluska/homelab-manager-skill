@@ -37,8 +37,8 @@ hm_mac_apparmor_profiles:
   (`ausearch -m avc`), then run again for `enforcing`. A change that needs a reboot is reported; reboot with the
   user's yes.
 - Booleans are set only while SELinux is on (enforcing or permissive).
-- AppArmor: only where the kernel has it on (`/sys/module/apparmor/parameters/enabled`); a container shares the
-  host's and is skipped. The current modes come from `aa-status --json`; `aa-enforce`, `aa-complain` or
+- AppArmor: only where the kernel has it on (`/sys/module/apparmor/parameters/enabled`) and the distribution
+  packages it; a container (LXC, Docker, Podman) uses the host's kernel and profiles and is skipped. The current modes come from `aa-status --json`; `aa-enforce`, `aa-complain` or
   `aa-disable` run only for profiles whose mode differs. `--check` lists those as changes.
 - Every mode change is risky (marked in plans; the user's yes first): `enforcing` or `enforce` can stop a service
   that the policy does not cover.

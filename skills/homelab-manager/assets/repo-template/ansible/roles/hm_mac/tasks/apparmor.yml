@@ -6,16 +6,25 @@
   failed_when: false
   check_mode: false
 
+- name: Can this host change AppArmor profiles?
+  ansible.builtin.set_fact:
+    hm_mac_apparmor_skip: >-
+      {%- if hm_mac_apparmor_kernel.content | default('') | b64decode | trim != 'Y' -%}
+        AppArmor is not enabled in this kernel
+      {%- elif ansible_facts.virtualization_role | default('') == 'guest' and ansible_facts.virtualization_type
+               | default('') in ['lxc', 'docker', 'podman', 'container', 'containerd', 'systemd-nspawn'] -%}
+        this is a container: its kernel and profiles are the host's
+      {%- elif hm_mac_apparmor_packages | length == 0 -%}
+        AppArmor is not packaged for {{ ansible_facts.distribution }}
+      {%- endif -%}
+
 - name: No AppArmor here
   ansible.builtin.debug:
-    msg: >-
-      {{ inventory_hostname }}: AppArmor is not enabled in this kernel{{ ' (a container shares the host kernel)'
-      if ansible_facts.virtualization_role | default('') == 'guest' and ansible_facts.virtualization_type | default('')
-      in ['lxc', 'docker', 'podman', 'container'] else '' }}; hm_mac_apparmor_profiles is skipped.
-  when: hm_mac_apparmor_kernel.content | default('') | b64decode | trim != 'Y'
+    msg: "{{ inventory_hostname }}: {{ hm_mac_apparmor_skip }}; hm_mac_apparmor_profiles is skipped."
+  when: hm_mac_apparmor_skip | length > 0
 
 - name: AppArmor profiles
-  when: hm_mac_apparmor_kernel.content | default('') | b64decode | trim == 'Y'
+  when: hm_mac_apparmor_skip | length == 0
   block:
     - name: AppArmor tools
       ansible.builtin.package:
