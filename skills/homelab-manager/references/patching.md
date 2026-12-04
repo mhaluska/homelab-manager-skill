@@ -196,8 +196,11 @@ when (the services on it are down during the upgrade and the reboot).
    and sudo configuration to `/root/hm-dist-upgrade-<release>-<date>.tar.gz`, rewrites the Debian sources
    (bookworm adds `non-free-firmware` where `non-free` was), simulates and stops, with the old sources put
    back, if the upgrade would remove a package matching `autoremove_protect`, then runs `upgrade
-   --without-new-pkgs` and `full-upgrade` with `--force-confold` in the transient unit `hm-dist-upgrade`
-   (survives an sshd restart; log `/var/log/hm-dist-upgrade.log`, `dist_upgrade_timeout` default 3600 s).
+   --without-new-pkgs` and `full-upgrade` with `--force-confold` from `/root/hm-dist-upgrade.sh` in the
+   transient unit `hm-dist-upgrade` (survives an sshd restart; needrestart suspended and the unit refuses a
+   manual stop or restart, so nothing restarts it mid-dpkg; log `/var/log/hm-dist-upgrade.log`,
+   `dist_upgrade_timeout` default 3600 s). The script is safe to run again: after a failure, fix the cause and
+   run `sh /root/hm-dist-upgrade.sh` on the host (it finishes the interrupted dpkg run first).
    Then `dpkg --audit`, `sshd -t` before the reboot, the reboot (`reboot=false`: later), the new release,
    `health_services` and no new failed units.
 3. Report `review_config` (the maintainer's versions of changed configuration files, `*.dpkg-dist`: merge what
@@ -226,7 +229,8 @@ offered only from its first point release (24.04.1): before that, wait, don't fo
    `/etc/update-manager` and `/etc/netplan`) and the installed package list to `/root/hm-dist-upgrade-<release>-
    <date>.{tar.gz,packages}`, then runs `do-release-upgrade -f DistUpgradeViewNonInteractive` in the transient
    unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log` and `/var/log/dist-upgrade/`, `dist_upgrade_timeout`
-   default 5400 s). Run this way it opens no second sshd on port 1022 and needs no `screen`. It disables
+   default 5400 s). Run this way it opens no second sshd on port 1022 and needs no `screen`; needrestart is
+   suspended there too. It disables
    third-party sources (PPAs) itself and keeps local configuration. There is no reliable dry run, so the run
    compares the package list afterwards: a removed package matching `autoremove_protect` stops it before the
    reboot (install the replacement, or roll back). Then `dpkg --audit`, `sshd -t`, the reboot, the new release,

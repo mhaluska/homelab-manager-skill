@@ -557,8 +557,34 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertLess(upgrade.index("Snapshot"), upgrade.index("Point the Debian sources"))
         self.assertLess(upgrade.index("It removes nothing protected"), upgrade.index("systemd-run"))
         self.assertLess(upgrade.index("sshd configuration still valid"), upgrade.index("ansible.builtin.reboot"))
-        self.assertIn("--force-confold", upgrade)
+        self.assertIn("--force-confold", (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/"
+                                                           "dist-upgrade-debian.sh").read_text())
         self.assertIn("ansible/playbooks/dist-upgrade-debian.yml", (SCRIPTS / "init_repo.py").read_text())
+
+    def test_dist_upgrade_survives_needrestart(self):  # GitHub issue #261
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        pb = (pbs / "dist-upgrade-debian.yml").read_text()
+        unit = pb[pb.index("      ansible.builtin.command:\n        argv:\n          - systemd-run"):]
+        unit = unit[:unit.index("register: hm_started")]
+        self.assertNotIn("- -c\n", unit)                                          # no inline script to escape
+        self.assertIn("- /bin/sh\n          - /root/hm-dist-upgrade.sh\n", unit)
+        self.assertIn("NEEDRESTART_SUSPEND: 1", pb)
+        self.assertIn("NEEDRESTART_MODE: l ", pb)
+        self.assertIn("--setenv=NEEDRESTART_SUSPEND={{ hm_apt_env.NEEDRESTART_SUSPEND }}", unit)
+        self.assertIn("--property=RefuseManualStop=yes", unit)
+        self.assertLess(pb.index("dest: /root/hm-dist-upgrade.sh"), pb.index("- systemd-run"))
+        script = (pbs / "tasks/dist-upgrade-debian.sh").read_text()
+        steps = [script.index(s) for s in ("dpkg --force-confold --force-confdef --configure -a", "apt-get $o -f install",
+                                           "apt-get $o upgrade --without-new-pkgs", "apt-get $o full-upgrade")]
+        self.assertEqual(steps, sorted(steps))                                    # safe to run again
+        self.assertIn("NEEDRESTART_SUSPEND=1", script)
+        subprocess.run(["sh", "-n", str(pbs / "tasks/dist-upgrade-debian.sh")], check=True)
+        ubu = (pbs / "dist-upgrade-ubuntu.yml").read_text()
+        for s in ("--setenv=NEEDRESTART_SUSPEND=1", "--setenv=NEEDRESTART_MODE=l", "--property=RefuseManualStop=yes"):
+            self.assertIn(s, ubu)
+        for text in (pb, ubu):
+            self.assertNotIn("NEEDRESTART_MODE=a", text)
+            self.assertNotIn("NEEDRESTART_MODE: a", text)
 
     def test_dist_upgrade_ubuntu_playbook(self):  # GitHub issue #88
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-ubuntu.yml").read_text()

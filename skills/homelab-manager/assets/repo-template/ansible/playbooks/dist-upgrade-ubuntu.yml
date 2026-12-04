@@ -286,6 +286,8 @@
 
     # A transient unit: the upgrade restarts sshd and may drop this connection; it keeps running regardless.
     # No SSH session of its own, so do-release-upgrade starts no second sshd on port 1022; no screen either.
+    # needrestart is suspended (it restarted this unit mid-dpkg, GitHub issue #261) and the unit refuses a manual
+    # stop or restart; the reboot follows anyway.
     - name: Upgrade to {{ target_release }} (do-release-upgrade; /var/log/hm-dist-upgrade.log, /var/log/dist-upgrade/)
       ansible.builtin.command:
         argv:
@@ -296,7 +298,9 @@
           - --property=StandardError=append:/var/log/hm-dist-upgrade.log
           - --setenv=DEBIAN_FRONTEND=noninteractive
           - --setenv=APT_LISTCHANGES_FRONTEND=none
-          - --setenv=NEEDRESTART_MODE=a
+          - --property=RefuseManualStop=yes
+          - --setenv=NEEDRESTART_SUSPEND=1
+          - --setenv=NEEDRESTART_MODE=l
           - --setenv=RELEASE_UPGRADER_NO_SCREEN=1
           - do-release-upgrade
           - -f

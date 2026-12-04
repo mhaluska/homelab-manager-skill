@@ -22,8 +22,9 @@
 # rewritten to target_release (tasks/debian-sources.sh), a simulation that refuses (and puts the sources back)
 # when the upgrade would remove a package matching autoremove_protect (the list of patch-linux.yml), then
 # `apt-get upgrade --without-new-pkgs` and `apt-get full-upgrade` with --force-confold (local configuration
-# kept, the maintainer's version saved as *.dpkg-dist) in a transient systemd unit, so an SSH restart during
-# the upgrade doesn't stop it (log: /var/log/hm-dist-upgrade.log). After it: dpkg --audit, sshd -t (before the
+# kept, the maintainer's version saved as *.dpkg-dist) from /root/hm-dist-upgrade.sh (tasks/dist-upgrade-debian.sh,
+# safe to run again) in a transient systemd unit, so an SSH restart during the upgrade doesn't stop it, with
+# needrestart suspended (log: /var/log/hm-dist-upgrade.log). After it: dpkg --audit, sshd -t (before the
 # reboot: a broken sshd would lock Ansible out), the reboot (reboot=false: none, the new kernel waits), the
 # release now reported, health_services, and no unit failed that didn't before (failed_units_ignore,
 # lxc_failed_units_ignore). Packages left for autoremove and the *.dpkg-dist files are reported, not touched:
@@ -198,7 +199,8 @@
     hm_apt_env:
       DEBIAN_FRONTEND: noninteractive
       APT_LISTCHANGES_FRONTEND: none
-      NEEDRESTART_MODE: a
+      NEEDRESTART_SUSPEND: 1   # needrestart restarted the upgrade unit itself mid-dpkg (GitHub issue #261)
+      NEEDRESTART_MODE: l      # list only: the reboot follows
   tasks:
     - name: Check mode ends after the pre-flight
       ansible.builtin.meta: end_play
@@ -298,7 +300,18 @@
       changed_when: false
       failed_when: false
 
+    # The upgrade as a file (GitHub issue #261): an inline `sh -c` script gets escaped by systemd in the unit file,
+    # and a restart of the unit then ran it broken. The script is safe to run again (dpkg --configure -a first).
+    - name: The upgrade script (/root/hm-dist-upgrade.sh)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/tasks/dist-upgrade-debian.sh"
+        dest: /root/hm-dist-upgrade.sh
+        owner: root
+        group: root
+        mode: "0700"
+
     # A transient unit: the upgrade restarts sshd and may drop this connection; it keeps running regardless.
+    # needrestart is suspended (it restarted this unit mid-dpkg) and the unit refuses a manual stop or restart.
     # systemd-run returns once it started (a simple service); the next task waits for it.
     - name: Upgrade to {{ target_release }} (minimal upgrade, then full upgrade; /var/log/hm-dist-upgrade.log)
       ansible.builtin.command:
@@ -308,16 +321,13 @@
           - --description=homelab-manager Debian release upgrade
           - --property=StandardOutput=append:/var/log/hm-dist-upgrade.log
           - --property=StandardError=append:/var/log/hm-dist-upgrade.log
+          - --property=RefuseManualStop=yes
           - "--setenv=DEBIAN_FRONTEND={{ hm_apt_env.DEBIAN_FRONTEND }}"
           - "--setenv=APT_LISTCHANGES_FRONTEND={{ hm_apt_env.APT_LISTCHANGES_FRONTEND }}"
+          - "--setenv=NEEDRESTART_SUSPEND={{ hm_apt_env.NEEDRESTART_SUSPEND }}"
           - "--setenv=NEEDRESTART_MODE={{ hm_apt_env.NEEDRESTART_MODE }}"
           - /bin/sh
-          - -c
-          - >-
-            set -e;
-            o='-y -q -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef';
-            apt-get $o upgrade --without-new-pkgs;
-            apt-get $o full-upgrade
+          - /root/hm-dist-upgrade.sh
       register: hm_started
 
     # a unit that finished well is unloaded (inactive, success); a failed one stays (failed, exit-code)
@@ -338,7 +348,8 @@
         fail_msg: >-
           The upgrade to {{ target_release }} failed ({{ hm_unit.stdout_lines | join(' ') }}): see
           /var/log/hm-dist-upgrade.log and `journalctl -u hm-dist-upgrade` on {{ inventory_hostname }}. Not
-          rebooted. Fix it there (`dpkg --configure -a`, `apt-get -f install`) or roll back to the snapshot.
+          rebooted. Fix the cause there, then run `sh /root/hm-dist-upgrade.sh` again (it finishes an interrupted
+          run first), or roll back to the snapshot.
 
     - name: Forget the finished unit
       ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
