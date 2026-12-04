@@ -1,0 +1,339 @@
+# Enterprise Linux release upgrade, Rocky Linux and AlmaLinux 8 → 9, one host per run (GitHub issue #266). RHEL
+# (subscription repositories) is not covered. An LXC container gets `dnf distro-sync` (leapp can't run there: no
+# kernel, bootloader or initramfs of its own); a VM gets leapp/ELevate.
+#
+#   ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9 --check
+#   ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9 -e hm_scripts=$HM/scripts \
+#       [-e stop_services=mariadb,postfix] [-e el_disable_repos=<repo id>,…] [-e el_allow_remove=<pkg>,…]
+#       [-e el_cleanup=true] [-e el_sshd_config=rpmnew] [-e snapshot=false] [-e reboot=false]
+#       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=3000]
+#   VMs: the same; the first run without --check installs ELevate and shows `leapp preupgrade`'s inhibitors,
+#       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp
+#   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks)
+#
+# --check (the guard lets it run without asking) is the pre-flight only, changing nothing on the host but the dnf
+# metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space (default 3000 MB on / and
+# /var), the current release fully patched (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks. In a
+# container also: enabled module streams (reset before the run), the repositories (PowerTools becomes CRB;
+# third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8 or RHEL_8 is rewritten, one with
+# no EL9 build: el_disable_repos), the known file conflicts (the python39 stack, removed when nothing else needs
+# it; iptables-ebtables), packages needing a library EL9 dropped (compat package installed), pip tools in
+# /usr/local/bin, SHA-1 and EL8 GPG keys, then a dry run against the EL9 repositories only (temporary cache,
+# deleted afterwards): the depsolve (`dnf --assumeno distro-sync`, iptables-legacy excluded so iptables stays on
+# nft), and, as the depsolve can't see file conflicts, a download of the set and `rpm --test` (el_conflict_test).
+# It refuses depsolve problems, unknown file conflicts and removals matching autoremove_protect (accept one after
+# review: el_allow_remove). A VM: the existing leapp report, if any. Without --check the guard asks.
+#
+# The container run: data services stopped (stop_services: a consistent snapshot), listening ports recorded, the
+# snapshot (needs hm_scripts), a backup of /etc/yum.repos.d, dnf, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo
+# to /root/hm-dist-upgrade-el8-<date>.tar.gz (+ .packages), then tasks/el-upgrade.sh prepare (module reset, the
+# conflicting packages removed, the release/repos/gpg-keys packages and epel-release swapped, repositories
+# rewritten, CRB on) and `dnf --allowerasing distro-sync` from a script in the transient unit hm-dist-upgrade (log
+# /var/log/hm-dist-upgrade.log, truncated each run), watched without Python and through SSH failing while the
+# libraries change (tasks/el-upgrade-wait.yml), then rpm --rebuilddb. A failed transaction test changes nothing:
+# fix it and run again, the run resumes after the swap. The VM run (leapp_upgrade=true): snapshot, backup,
+# `leapp upgrade`, the reboot into the upgrade (leapp_reboot_timeout, default 5400 s).
+#
+# After either (or el_after_only=true): packages still built for EL8 reported; el_cleanup=true removes the known
+# orphans (el_orphans, with clean_requirements_on_remove=False), swaps mailx for s-nail, deletes SHA-1 and EL8 GPG
+# keys and stale PowerTools/nsswitch copies. *.rpmnew/*.rpmsave are listed for review; an sshd_config without the
+# EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
+# stay the same). Then the reboot, health_services and stopped services active, no new failed units, the listening
+# ports compared, and the inventory group to move the host to (suggested, hosts.yml is the user's).
+- name: Pre-flight for an EL release upgrade (changes nothing but the dnf metadata cache)
+  hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
+  gather_facts: true
+  become: true
+  any_errors_fatal: true   # one host not ready: nothing changes anywhere
+  vars_files: [vars/patch-lists.yml]   # hm_autoremove_protect
+  vars:
+    hm_el_vendors: {Rocky: rocky, AlmaLinux: almalinux}
+  tasks:
+    - name: target and target_release are required, one host per run
+      ansible.builtin.assert:
+        that:
+          - target is defined and target | length > 0
+          - target_release is defined and target_release | string | length > 0
+          - ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Pass -e target=<one host> -e target_release=9 (one host per run{{ (': the target matches '
+          ~ ansible_play_hosts_all | length ~ ' hosts') if ansible_play_hosts_all | length > 1 else '' }}).
+      run_once: true
+
+    - name: Which release the packages are built for (glibc)
+      ansible.builtin.command: rpm -q --qf '%{RELEASE}' glibc
+      register: hm_glibc
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Where the host stands
+      ansible.builtin.set_fact:
+        hm_el_vendor: "{{ hm_el_vendors[ansible_facts.distribution] | default('') }}"
+        hm_el_from: '8'
+        hm_el_state: >-
+          {{ 'el8' if ansible_facts.distribution_major_version | default('') == '8'
+             else ('swapped' if '.el8' in hm_glibc.stdout | default('') else 'done') }}
+        hm_el_method: >-
+          {{ 'distro-sync' if ansible_facts.virtualization_type | default('') == 'lxc'
+             and ansible_facts.virtualization_role | default('') == 'guest' else 'leapp' }}
+        hm_el_stop: "{{ (hm_s.split(',') if hm_s is string else hm_s) | map('trim') | select | list }}"
+        hm_el_disable: "{{ (hm_d.split(',') if hm_d is string else hm_d) | map('trim') | select | list }}"
+        hm_el_allow: "{{ (hm_a.split(',') if hm_a is string else hm_a) | map('trim') | select | list }}"
+      vars:   # a comma-separated -e value or a list
+        hm_s: "{{ stop_services | default('', true) }}"
+        hm_d: "{{ el_disable_repos | default('', true) }}"
+        hm_a: "{{ el_allow_remove | default('', true) }}"
+
+    - name: Rocky Linux or AlmaLinux 8, upgraded to 9
+      ansible.builtin.assert:
+        that:
+          - hm_el_vendor | length > 0
+          - target_release | string == '9'
+          - ansible_facts.distribution_major_version | default('') in ['8', '9']
+          - hm_el_state != 'done' or el_after_only | default(false) | bool
+          - hm_el_state == 'done' or not el_after_only | default(false) | bool
+          - hm_el_state != 'swapped' or hm_el_method == 'distro-sync'
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}{{
+          (" — RHEL (subscription repositories) is not covered: use Red Hat's leapp with the subscription")
+            if ansible_facts.distribution == 'RedHat'
+          else (' — only Rocky Linux and AlmaLinux (Debian: dist-upgrade-debian.yml, Ubuntu: dist-upgrade-ubuntu.yml)')
+            if hm_el_vendor | length == 0
+          else (' — target_release 9 only (8 → 9)') if target_release | string != '9'
+          else (' — already on 9: -e el_after_only=true runs the steps after the upgrade again') if hm_el_state == 'done'
+          else (' — el_after_only is for a host already on 9') if el_after_only | default(false) | bool
+          else (' — half upgraded (release packages of 9, packages of 8) but not a container') }}
+
+    - name: Free space on / and /var (MB)
+      ansible.builtin.shell: for d in / /var; do [ -d "$d" ] && df -Pm "$d" | tail -n +2; done; true
+      register: hm_df
+      changed_when: false
+      check_mode: false
+
+    - name: Pending updates of the current release
+      ansible.builtin.shell: dnf -q check-update 2>/dev/null | awk 'NF == 3 && $1 ~ /\./' | wc -l
+      register: hm_pending
+      changed_when: false
+      check_mode: false
+      when: hm_el_state == 'el8'
+
+    - name: rpm database consistency (dnf check)
+      ansible.builtin.command: dnf -q check
+      register: hm_dnf_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: hm_el_state == 'el8'
+
+    - name: Version locks
+      ansible.builtin.shell: grep -hv '^[[:space:]]*#' /etc/dnf/plugins/versionlock.list 2>/dev/null | grep . || true
+      register: hm_locks
+      changed_when: false
+      check_mode: false
+
+    - name: sshd configuration (sshd -t)
+      ansible.builtin.command: sshd -t
+      register: hm_sshd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Container (dnf distro-sync)
+      when: hm_el_method == 'distro-sync' and hm_el_state != 'done'
+      block:
+        - name: Enabled module streams
+          ansible.builtin.script: tasks/el-upgrade.sh modules
+          register: hm_modules
+          changed_when: false
+          check_mode: false
+
+        - name: Repositories
+          ansible.builtin.script: tasks/el-upgrade.sh repos {{ hm_el_from }}
+          register: hm_repos
+          changed_when: false
+          check_mode: false
+
+        - name: Known file conflicts (python39 stack, iptables-ebtables)
+          ansible.builtin.script: tasks/el-upgrade.sh conflicts
+          register: hm_conflicts
+          changed_when: false
+          check_mode: false
+
+        - name: Packages needing a library EL9 dropped
+          ansible.builtin.script: tasks/el-upgrade.sh vendor
+          register: hm_vendor
+          changed_when: false
+          check_mode: false
+
+        - name: pip tools in /usr/local/bin
+          ansible.builtin.script: tasks/el-upgrade.sh piptools
+          register: hm_piptools
+          changed_when: false
+          check_mode: false
+
+        - name: Imported GPG keys
+          ansible.builtin.script: tasks/el-upgrade.sh keys {{ hm_el_from }}
+          register: hm_keys
+          changed_when: false
+          check_mode: false
+
+        - name: Dry run against the EL9 repositories (temporary cache; with el_conflict_test also rpm --test)
+          ansible.builtin.script: >-
+            tasks/el-upgrade.sh dryrun {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }}
+            '{{ hm_el_disable | join(',') }}' {{ 'test' if el_conflict_test | default(true) | bool else '' }}
+          register: hm_dryrun
+          changed_when: false
+          check_mode: false
+
+    - name: Virtual machine (leapp)
+      when: hm_el_method == 'leapp' and hm_el_state == 'el8'
+      block:
+        - name: leapp installed?
+          ansible.builtin.command: rpm -q leapp-upgrade
+          register: hm_leapp_installed
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: The last leapp report
+          ansible.builtin.include_tasks: tasks/leapp-report.yml
+
+    - name: Findings
+      ansible.builtin.set_fact:
+        hm_el_repos: "{{ hm_repos.stdout_lines | default([]) | select | map('split', '\t') | list }}"
+        hm_el_python39: "{{ hm_conflicts.stdout_lines | default([]) | select('match', '^python39\t') | map('split', '\t') | first | default([]) }}"
+        hm_el_ebtables: "{{ hm_conflicts.stdout_lines | default([]) | select('match', '^ebtables\t') | list | length > 0 }}"
+        hm_el_compat: "{{ hm_vendor.stdout_lines | default([]) | select | map('split', '\t') | map('last') | reject('equalto', '-') | unique | list }}"
+        hm_el_libs: "{{ hm_vendor.stdout_lines | default([]) | select | map('replace', '\t', ' ') | list }}"
+        hm_el_piptools: "{{ hm_piptools.stdout_lines | default([]) | select | map('replace', '\t', ' ') | list }}"
+        hm_el_keys: "{{ hm_keys.stdout_lines | default([]) | select | map('split', '\t') | list }}"
+        hm_el_dry: "{{ hm_dryrun.stdout_lines | default([]) | select | map('split', '\t') | list }}"
+
+    - name: Dry run results
+      ansible.builtin.set_fact:
+        hm_el_removes: "{{ hm_el_dry | selectattr(0, 'equalto', 'remove') | map(attribute=1) | unique | list }}"
+        hm_el_problems: "{{ hm_el_dry | selectattr(0, 'equalto', 'problem') | map(attribute=1) | list }}"
+        hm_el_dry_ok: "{{ hm_el_dry | selectattr(0, 'equalto', 'result') | map(attribute=1) | first | default('') == 'ok' }}"
+        hm_el_download: "{{ hm_el_dry | selectattr(0, 'equalto', 'download') | map('join', ' ') | first | default('') }}"
+        # the known conflicts are removed before the run: python39 only when nothing else needs it
+        hm_el_conflicts: >-
+          {{ hm_el_dry | selectattr(0, 'equalto', 'conflict')
+             | rejectattr(1, 'equalto', 'iptables-ebtables')
+             | rejectattr(1, 'in', (hm_el_python39[1] | default('')).split(' ') if hm_el_python39[2] | default('') == 'removable' else [])
+             | map('join', ' ') | map('regex_replace', '^conflict ', '') | list }}
+
+    - name: Findings that stop the upgrade
+      ansible.builtin.set_fact:
+        hm_preflight: >-
+          {%- set out = [] -%}
+          {%- for line in hm_df.stdout_lines | unique if line.split() | length >= 6 -%}
+            {%- set f = line.split() -%}
+            {%- if f[3] | int < dist_upgrade_min_free_mb | default(3000) | int -%}
+              {%- set _ = out.append(f[5] ~ ': ' ~ f[3] ~ ' MB free, needs ' ~ dist_upgrade_min_free_mb | default(3000)) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if hm_pending.stdout | default('0') | trim | int > 0 -%}
+            {%- set _ = out.append(hm_pending.stdout | trim ~ ' updates of EL8 pending: run patch-linux.yml first') -%}
+          {%- endif -%}
+          {%- if hm_dnf_check.stdout | default('') | trim | length > 0 -%}
+            {%- set _ = out.append('dnf check reports problems: ' ~ hm_dnf_check.stdout | trim | truncate(200)) -%}
+          {%- endif -%}
+          {%- if hm_locks.stdout | trim | length > 0 -%}
+            {%- set _ = out.append('version locks (dnf versionlock delete first): ' ~ hm_locks.stdout_lines | join(', ') | truncate(200)) -%}
+          {%- endif -%}
+          {%- if hm_sshd.rc != 0 -%}
+            {%- set _ = out.append('sshd -t fails: ' ~ (hm_sshd.stderr | trim | truncate(200))) -%}
+          {%- endif -%}
+          {%- if hm_el_method == 'distro-sync' and hm_el_state != 'done' -%}
+            {%- if hm_el_python39 | length > 2 and hm_el_python39[2] != 'removable' -%}
+              {%- set _ = out.append('the EL8 python39 stack conflicts with EL9 python3 (same files) and is ' ~ hm_el_python39[2]
+                                     ~ ': remove or replace that first') -%}
+            {%- endif -%}
+            {%- if not hm_el_dry_ok -%}
+              {%- set _ = out.append('the dry run against the EL9 repositories fails: ' ~ (hm_el_problems | join(' | ') | truncate(600))
+                                     ~ ' (a third-party repository with no EL9 build: -e el_disable_repos=<id>)') -%}
+            {%- endif -%}
+            {%- if hm_el_download is search('failed') -%}
+              {%- set _ = out.append('downloading the EL9 packages for the conflict test failed (' ~ hm_el_download
+                                     ~ '): free space in /var/tmp, or el_conflict_test=false') -%}
+            {%- endif -%}
+            {%- if hm_el_conflicts | length > 0 -%}
+              {%- set _ = out.append('file conflicts the transaction test would stop on (installed package, EL9 package): '
+                                     ~ hm_el_conflicts | join(', ') ~ ' — remove or replace the installed one first') -%}
+            {%- endif -%}
+            {%- if hm_el_protected | length > 0 -%}
+              {%- set _ = out.append('the upgrade would remove ' ~ hm_el_protected | join(', ') ~ ' (autoremove_protect: '
+                                     ~ 'authentication, SSH, sudo, networking): find what replaces them, or after a review '
+                                     ~ '-e el_allow_remove=' ~ hm_el_protected | join(',')) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {{ out }}
+      vars:
+        hm_el_protected: >-
+          {%- set out = [] -%}
+          {%- for pkg in hm_el_removes | default([]) if pkg not in hm_el_allow -%}
+            {%- for pat in autoremove_protect | default(hm_autoremove_protect, true)
+                if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
+              {%- set _ = out.append(pkg) -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ out | unique }}
+
+    - name: Pre-flight report
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }} → {{ target_release }} ({{ hm_el_state }})"
+          method: "{{ hm_el_method }}{{ ' (LXC container)' if hm_el_method == 'distro-sync' else ' (VM: leapp/ELevate)' }}"
+          module_streams_reset: "{{ hm_modules.stdout_lines | default([]) | select | list }}"
+          repositories: "{{ hm_el_repos | map('join', ' ') | list }}"
+          disabled_for_the_upgrade: "{{ hm_el_disable }}"
+          python39_stack: "{{ hm_el_python39[1:] | join(' — ') if hm_el_python39 else 'none' }}"
+          iptables_ebtables: "{{ 'removed before the run (rpm -e --nodeps)' if hm_el_ebtables else 'none' }}"
+          libraries_compat: "{{ hm_el_libs }}"
+          pip_tools: "{{ hm_el_piptools }}"
+          gpg_keys_to_remove: "{{ hm_el_keys | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
+          dry_run: >-
+            {{ ('ok' if hm_el_dry_ok else 'failed') ~ (', ' ~ hm_el_download if hm_el_download else '')
+               if hm_el_method == 'distro-sync' and hm_el_state != 'done' else 'none' }}
+          removes: "{{ hm_el_removes }}"
+          leapp: >-
+            {{ ('installed' if hm_leapp_installed.rc | default(1) == 0 else 'not installed: the run without --check installs ELevate')
+               ~ ('; inhibitors of the last report: ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors | default([]) else '')
+               if hm_el_method == 'leapp' and hm_el_state == 'el8' else 'n/a' }}
+
+    - name: Pre-flight passed
+      ansible.builtin.assert:
+        that: hm_preflight | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }} (EL8 → {{ target_release }}) is not ready: {{ hm_preflight | join('; ') }}. Nothing was
+          changed.
+
+    - name: Snapshot needs the skill's scripts
+      ansible.builtin.assert:
+        that: hm_scripts is defined
+        fail_msg: "Pass -e hm_scripts=<skill dir>/scripts for the snapshot (or -e snapshot=false: the user's yes)."
+      run_once: true
+      when: snapshot | default(true) | bool and hm_el_state != 'done'
+
+    - name: Can it be snapshotted? (pve_snapshot.py / lxd_snapshot.py check, read-only)
+      ansible.builtin.command:
+        argv: >-
+          {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'check', inventory_hostname] if lxd_host is defined
+              else ['python3', hm_scripts ~ '/pve_snapshot.py', 'check', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                   + (['--site', hm_site] if hm_site else [])) }}
+        chdir: "{{ playbook_dir }}/../.."
+      vars:
+        hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      when: snapshot | default(true) | bool and hm_el_state != 'done'
+
+    - name: Ready
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: EL8 → {{ target_release }} ready ({{ hm_el_method }}){{
+          ', resumes after the swap' if hm_el_state == 'swapped' else '' }}{{
+          ' (check mode: nothing changed)' if ansible_check_mode else '' }}.

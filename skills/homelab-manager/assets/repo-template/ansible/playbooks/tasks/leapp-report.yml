@@ -1,0 +1,32 @@
+# Read-only: the leapp report of dist-upgrade-el.yml (GitHub issue #266), /var/log/leapp/leapp-report.json, which
+# `leapp preupgrade` and `leapp upgrade` write. Sets hm_leapp_report (whether there is one), hm_leapp_inhibitors
+# (what stops the upgrade, each with leapp's hints and the command it suggests) and hm_leapp_high (high-severity
+# entries that don't stop it). Both lists are empty without a report.
+- name: Leapp report
+  ansible.builtin.slurp:
+    src: /var/log/leapp/leapp-report.json
+  register: hm_leapp_raw
+  failed_when: false
+  check_mode: false
+
+- name: Inhibitors and high-risk findings of the leapp report
+  ansible.builtin.set_fact:
+    hm_leapp_report: "{{ hm_leapp_raw.content is defined }}"
+    hm_leapp_inhibitors: "{{ hm_leapp_lines | selectattr('inhibitor') | map(attribute='text') | list }}"
+    hm_leapp_high: "{{ hm_leapp_lines | rejectattr('inhibitor') | selectattr('high') | map(attribute='text') | list }}"
+  vars:
+    hm_leapp_entries: >-
+      {{ (hm_leapp_raw.content | b64decode | from_json).entries | default([]) if hm_leapp_raw.content is defined else [] }}
+    hm_leapp_lines: >-
+      {%- set out = [] -%}
+      {%- for e in hm_leapp_entries -%}
+        {%- set rem = (e.detail | default({})).remediations | default([]) -%}
+        {%- set hints = rem | selectattr('type', 'equalto', 'hint') | map(attribute='context') | list -%}
+        {%- set cmds = rem | selectattr('type', 'equalto', 'command') | map(attribute='context') | map('join', ' ') | list -%}
+        {%- set _ = out.append({
+              'inhibitor': 'inhibitor' in (e.groups | default([]) + e.flags | default([])),
+              'high': e.severity | default('') == 'high',
+              'text': e.title | default('?') ~ ((': ' ~ hints | join(' ')) if hints else '')
+                      ~ ((' — run: ' ~ cmds | join('; ')) if cmds else '')}) -%}
+      {%- endfor -%}
+      {{ out }}
