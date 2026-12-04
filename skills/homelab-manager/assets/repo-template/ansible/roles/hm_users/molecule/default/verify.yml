@@ -39,7 +39,7 @@
           - "'hmold' not in ansible_facts.getent_group"
           - ansible_facts.getent_group.hmadmins[1] == '2990'
           - "'hmalice' in ansible_facts.getent_group.hmadmins[2].split(',')"
-          - (hm_users_verify_keys.content | b64decode).strip().split('\n') | length == 1
+          - (hm_users_verify_keys.content | b64decode).strip().splitlines() | length == 2
           - "'alice@example.com' in (hm_users_verify_keys.content | b64decode)"
           - "(hm_users_verify_sudo.content | b64decode) == 'hmalice ALL=(ALL) NOPASSWD: ALL\\n'"
           - "'PermitRootLogin prohibit-password' in (hm_users_verify_dropin.content | b64decode)"

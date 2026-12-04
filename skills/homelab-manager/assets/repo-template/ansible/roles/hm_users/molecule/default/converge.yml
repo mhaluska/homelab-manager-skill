@@ -13,6 +13,7 @@
         comment: Alice Example
         authorized_keys:
           - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam alice@example.com
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExa2 alice@phone.example.com
         exclusive_keys: true
         sudo: "ALL=(ALL) NOPASSWD: ALL"
         password_lock: true

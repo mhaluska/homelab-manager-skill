@@ -62,9 +62,11 @@
 - name: SSH keys (exclusive_keys removes every other key)
   ansible.posix.authorized_key:
     user: "{{ item.name }}"
-    key: "{{ item.authorized_keys | default([]) | join('\n') }}"
+    key: "{{ item.authorized_keys | default([]) | join(hm_users_newline) }}"
     exclusive: "{{ item.exclusive_keys | default(false) | bool }}"
     state: present
+  vars:
+    hm_users_newline: "\n"   # one key per line (a YAML escape: '\\n' inside Jinja would stay a backslash-n)
   loop: "{{ hm_users_users }}"
   loop_control:
     label: "{{ item.name }}"
