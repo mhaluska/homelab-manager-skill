@@ -4,7 +4,7 @@
 #   ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host> -e target_release=<codename> --check
 #   ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host> -e target_release=<codename> \
 #       -e hm_scripts=$HM/scripts [-e snapshot=false] [-e foreign_sources=fail|upgrade|disable|keep]
-#       [-e foreign_fallback=disable|keep] [-e allow_remove=pkg,…] [-e held_ok=true]
+#       [-e foreign_fallback=disable|keep] [-e allow_remove=pkg,…] [-e remove_conflicting=pkg,…] [-e held_ok=true]
 #       [-e reboot=false] [-e dist_upgrade_min_free_mb=2000] [-e debian_mirrors='http://cache.lan:3142/']
 #
 # --check (the guard lets it run without asking) is the pre-flight only, on every target, changing nothing but
@@ -19,23 +19,28 @@
 # foreign_fallback=keep; entries naming no release are left), disable (switched off reversibly, re-enable each
 # once it has a repository for the new release) or keep (left as they are, at the user's risk). The pre-flight
 # lists, for repositories with no target_release build, the installed packages that stay on the old build.
-# No snapshot backend (bare metal, a Raspberry Pi): it says rollback means restoring the disk.
+# Known pitfalls of target_release (tasks/release-pitfalls.sh, a table per release: trixie drops /etc/sysctl.conf,
+# moved to /etc/sysctl.d/99-local.conf; Debian's docker-compose conflicts with Docker's plugin, refused unless
+# remove_conflicting=docker-compose). No snapshot backend (bare metal, a Raspberry Pi): it says rollback means
+# restoring the disk.
 # Without --check the guard asks.
 #
 # Then one host at a time (serial 1, stop at the first failure): a snapshot (snapshot=true by default:
 # pve_snapshot.py / lxd_snapshot.py for hosts with lxd_host; needs hm_scripts), a backup of the APT, SSH,
-# PAM/NSS, SSSD, Kerberos and sudo configuration to /root/hm-dist-upgrade-<from>-<date>.tar.gz, the sources
+# PAM/NSS, SSSD, Kerberos, sudo and sysctl configuration to /root/hm-dist-upgrade-<from>-<date>.tar.gz, the
+# values of the sysctl keys set in /etc (compared after the reboot: a difference fails the run), the sources
 # rewritten to target_release (tasks/debian-sources.sh), a simulation that refuses (and puts the sources back)
 # when the upgrade would remove a package matching autoremove_protect (the list of patch-linux.yml; removals
 # the release makes by design, hm_release_expected_removals, don't count) or a package installed only from a
-# foreign repository (recorded before the sources changed; allow_remove=pkg,… when intended), then
+# foreign repository (recorded before the sources changed; allow_remove=pkg,… when intended), the known
+# pitfalls fixed, then
 # `apt-get upgrade --without-new-pkgs` and `apt-get full-upgrade` with --force-confold (local configuration
 # kept, the maintainer's version saved as *.dpkg-dist) from /root/hm-dist-upgrade.sh (tasks/dist-upgrade-debian.sh,
 # safe to run again) in a transient systemd unit, so an SSH restart during the upgrade doesn't stop it, with
 # needrestart suspended (log: /var/log/hm-dist-upgrade.log). After it: dpkg --audit, sshd -t (before the
 # reboot: a broken sshd would lock Ansible out), the reboot (reboot=false: none, the new kernel waits), the
 # release now reported, health_services, and no unit failed that didn't before (failed_units_ignore,
-# lxc_failed_units_ignore). Packages left for autoremove and the *.dpkg-dist files are reported, not touched:
+# lxc_failed_units_ignore). Packages left for autoremove and the *.dpkg-dist/-bak/-old files are reported, not touched:
 # review them, then patch-linux.yml (autoremove) cleans up. Remove the snapshot after a good run (the user's yes).
 - name: Pre-flight for a Debian release upgrade (changes nothing but the package lists)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
@@ -126,6 +131,13 @@
       check_mode: false
       when: hm_sources.stdout_lines | select('search', '\tforeign\t') | list | length > 0
 
+    # GitHub issues #263, #265: what the simulation can't see (dropped conffiles, file conflicts at unpack time)
+    - name: Known pitfalls of {{ target_release }} (tasks/release-pitfalls.sh, reads only)
+      ansible.builtin.script: "tasks/release-pitfalls.sh check {{ target_release }}"
+      register: hm_pitfalls
+      changed_when: false
+      check_mode: false
+
     - name: Findings
       ansible.builtin.set_fact:
         hm_foreign: >-
@@ -156,7 +168,25 @@
           {%- if not (hm_sources.stdout_lines | select('search', '\tdebian\t') | list) -%}
             {%- set _ = out.append('no Debian ' ~ hm_from ~ ' entries in the APT sources (a local mirror: debian_mirrors)') -%}
           {%- endif -%}
+          {%- set allowed = (remove_conflicting | default('')).split(',') | map('trim') | list -%}
+          {%- for p in hm_pitfalls.stdout_lines | select | map('split', hm_tab)
+              if p[1].startswith('remove:') and p[1][7:] not in allowed -%}
+            {%- set _ = out.append(p[0] ~ ': ' ~ p[2]) -%}
+          {%- endfor -%}
           {{ out }}
+        # pitfalls the upgrade fixes before it starts (on its own, or removals the user agreed to)
+        hm_pitfalls_fixed: >-
+          {%- set allowed = (remove_conflicting | default('')).split(',') | map('trim') | list -%}
+          {%- set out = [] -%}
+          {%- for p in hm_pitfalls.stdout_lines | select | map('split', hm_tab) if p[1] == '-' or p[1][7:] in allowed -%}
+            {%- set _ = out.append(p[0] ~ ': ' ~ p[2]) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Known pitfalls of {{ target_release }} the upgrade fixes before it starts
+      ansible.builtin.debug:
+        msg: "{{ hm_pitfalls_fixed }}"
+      when: hm_pitfalls_fixed | length > 0
 
     - name: Foreign APT sources and pins (with what foreign_sources=upgrade would do)
       ansible.builtin.debug:
@@ -299,16 +329,22 @@
       changed_when: "'done' in snap.stdout"
       when: snapshot | bool
 
-    - name: Back up the APT, SSH, PAM/NSS, SSSD, Kerberos and sudo configuration
+    - name: Back up the APT, SSH, PAM/NSS, SSSD, Kerberos, sudo and sysctl configuration
       ansible.builtin.shell: |
         set -e
         list=""
         for p in /etc/apt /etc/ssh /etc/pam.d /etc/nsswitch.conf /etc/sssd /etc/krb5.conf /etc/krb5.conf.d \
-                 /etc/sudoers /etc/sudoers.d /etc/security; do
+                 /etc/sudoers /etc/sudoers.d /etc/security /etc/sysctl.conf /etc/sysctl.d; do
           [ -e "$p" ] && list="$list ${p#/}"
         done
         tar -C / -czf {{ hm_backup }} $list
         chmod 600 {{ hm_backup }}
+
+    # GitHub issue #263: compared after the reboot (a dropped sysctl.conf silently turned ip_forward off)
+    - name: Kernel settings set in /etc/sysctl.conf and /etc/sysctl.d (values now)
+      ansible.builtin.script: tasks/release-pitfalls.sh sysctl
+      register: hm_sysctl_before
+      changed_when: false
 
     # GitHub issue #262: recorded before any source changes; the simulation stops if the upgrade would remove one
     - name: Packages installed only from foreign repositories
@@ -403,6 +439,13 @@
           register: hm_offered
           changed_when: false
           when: hm_names | length > 0
+
+        # GitHub issues #263, #265: the known pitfalls the pre-flight found (sysctl.conf moved to sysctl.d, a
+        # conflicting package removed when the user agreed); last in the block, so a failure puts APT back
+        - name: Fix the known pitfalls of {{ target_release }} (tasks/release-pitfalls.sh)
+          ansible.builtin.script: "tasks/release-pitfalls.sh fix {{ target_release }} '{{ remove_conflicting | default('') }}'"
+          register: hm_pitfalls_done
+          changed_when: hm_pitfalls_done.stdout | trim | length > 0
       rescue:
         - name: Put the APT configuration back
           ansible.builtin.shell: |
@@ -486,8 +529,11 @@
       ansible.builtin.command: sshd -t
       changed_when: false
 
-    - name: The maintainer's configuration files left to review (*.dpkg-dist, *.ucf-dist)
-      ansible.builtin.shell: find /etc \( -name '*.dpkg-dist' -o -name '*.ucf-dist' -o -name '*.dpkg-new' \) -newer {{ hm_backup }} 2>/dev/null || true
+    # *.dpkg-bak, *.dpkg-old: a dropped or replaced conffile the user had changed (GitHub issue #263)
+    - name: Configuration files left to review (*.dpkg-dist, *.ucf-dist, *.dpkg-new, *.dpkg-bak, *.dpkg-old)
+      ansible.builtin.shell: >-
+        find /etc \( -name '*.dpkg-dist' -o -name '*.ucf-dist' -o -name '*.dpkg-new' -o -name '*.dpkg-bak'
+        -o -name '*.dpkg-old' \) -newer {{ hm_backup }} 2>/dev/null || true
       register: hm_dist_files
       changed_when: false
 
@@ -515,6 +561,35 @@
       ansible.builtin.assert:
         that: ansible_facts.distribution_release == target_release
         fail_msg: "{{ inventory_hostname }} reports {{ ansible_facts.distribution_release }}, not {{ target_release }}."
+
+    - name: Kernel settings after the reboot
+      ansible.builtin.script: >-
+        tasks/release-pitfalls.sh sysctl {{ hm_sysctl_before.stdout_lines | select | map('split', ' = ')
+        | map('first') | map('quote') | join(' ') }}
+      register: hm_sysctl_after
+      changed_when: false
+      when: reboot | bool and hm_sysctl_before.stdout_lines | select | list | length > 0
+
+    - name: Kernel settings as before the upgrade
+      ansible.builtin.assert:
+        that: hm_sysctl_changed | length == 0
+        fail_msg: >-
+          Kernel settings changed by the upgrade (before → now): {{ hm_sysctl_changed | join('; ') }}. A setting
+          in a configuration file the release dropped or replaced (*.dpkg-bak, *.dpkg-old in review_config) is no
+          longer applied: put it in /etc/sysctl.d/99-local.conf and run `sysctl --system`. The snapshot is still there.
+      vars:
+        hm_sysctl_changed: >-
+          {%- set out = [] -%}
+          {%- set now = {} -%}
+          {%- for line in hm_sysctl_after.stdout_lines | select -%}
+            {%- set k, v = line.split(' = ', 1) -%}{%- set _ = now.update({k: v}) -%}
+          {%- endfor -%}
+          {%- for line in hm_sysctl_before.stdout_lines | select -%}
+            {%- set k, v = line.split(' = ', 1) -%}
+            {%- if now.get(k, '?') != v -%}{%- set _ = out.append(k ~ ': ' ~ v ~ ' → ' ~ now.get(k, '?')) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      when: hm_sysctl_after is not skipped
 
     - name: Required services are active
       ansible.builtin.systemd_service:
@@ -559,6 +634,7 @@
           backup: "{{ hm_backup }}"
           foreign_sources_disabled: "{{ hm_disabled.stdout_lines | default([])
                                         + hm_upgraded.stdout_lines | default([]) | select('match', '^disabled ') | list }}"
+          pitfalls_fixed: "{{ hm_pitfalls_done.stdout_lines | default([]) }}"
           foreign_sources_upgraded: "{{ hm_upgraded.stdout_lines | default([]) | select('match', '^upgraded ') | list }}"
           old_build: >-
             {{ hm_foreign_pkgs.stdout_lines | map('split', hm_tab) | map('first') | unique

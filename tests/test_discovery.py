@@ -662,6 +662,81 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
                              capture_output=True, text=True)
         self.assertEqual(bad.returncode, 2)
 
+    def test_release_pitfalls(self):  # GitHub issues #263, #265
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/release-pitfalls.sh"
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        root, stubs = d / "root", d / "bin"
+        for p in (root / "etc/sysctl.d", root / "etc/systemd/system", root / "etc/cron.d", root / "usr/local/bin",
+                  root / "opt/app", root / "etc/apt", stubs):
+            p.mkdir(parents=True)
+        (root / "etc/sysctl.conf").write_text("# kernel settings\n#net.ipv4.conf.all.rp_filter=1\n\n"
+                                              "net.ipv4.ip_forward = 1\n; note\nnet.ipv6.conf.all.forwarding=1\n")
+        (root / "etc/sysctl.d/10-mine.conf").write_text("vm.swappiness = 10\n-net.core.somaxconn = 1024\nkernel.*.x = 1\n")
+        (root / "etc/systemd/system/app.service").write_text("[Service]\nExecStart=/usr/bin/docker-compose up\n")
+        (root / "etc/cron.d/backup").write_text("0 1 * * * root cd /opt/app && docker-compose stop\n")
+        (root / "usr/local/bin/new.sh").write_text("docker compose -f docker-compose.yml up\n")      # already new
+        (root / "opt/app/old.sh").write_text("exec docker-compose -f docker-compose.yaml pull\n")
+        (root / "etc/apt/docker-compose.list").write_text("docker-compose \n")                    # not a caller
+        state = d / "installed"
+        state.write_text("docker-compose\ndocker-compose-plugin\n")
+        (stubs / "dpkg-query").write_text(f"#!/bin/sh\ngrep -qx \"$3\" {state} && printf 'ii ' || printf 'un '\n")
+        (stubs / "dpkg").write_text(f"#!/bin/sh\necho \"$@\" >> {d}/dpkg.log\n"
+                                    f"grep -vx \"$2\" {state} > {state}.n; mv {state}.n {state}\n")
+        (stubs / "sysctl").write_text("#!/bin/sh\ncase $2 in net.ipv4.ip_forward) echo 1 ;; vm.swappiness) echo 60 ;;\n"
+                                      "net.ipv4.tcp_rmem) printf '4096\\t131072  6291456\\n' ;; *) exit 255 ;; esac\n")
+        for f in stubs.iterdir():
+            f.chmod(0o755)
+        env = {**os.environ, "HM_ROOT": str(root), "PATH": f"{stubs}:{os.environ['PATH']}"}
+        sh = lambda *a, check=True: subprocess.run(["sh", str(script), *a], env=env, capture_output=True, text=True,
+                                                   check=check)
+        found = [l.split("\t") for l in sh("check", "trixie").stdout.splitlines()]
+        self.assertEqual([f[:2] for f in found], [["sysctl-conf", "-"], ["compose-conflict", "remove:docker-compose"]])
+        self.assertIn("net.ipv4.ip_forward, net.ipv6.conf.all.forwarding, which trixie no longer reads", found[0][2])
+        self.assertIn("-e remove_conflicting=docker-compose", found[1][2])
+        self.assertTrue(found[1][2].endswith("Still calling docker-compose: /etc/cron.d/backup, "
+                                             "/etc/systemd/system/app.service, /opt/app/old.sh"), found[1][2])
+        self.assertEqual(sh("check", "bookworm").stdout, "")                      # pitfalls are per target release
+        self.assertEqual(sh("sysctl").stdout, "net.core.somaxconn = ?\nnet.ipv4.ip_forward = 1\n"
+                                              "net.ipv6.conf.all.forwarding = ?\nvm.swappiness = 60\n")
+        self.assertEqual(sh("sysctl", "net.ipv4.tcp_rmem").stdout, "net.ipv4.tcp_rmem = 4096 131072 6291456\n")
+        refused = sh("fix", "trixie", check=False)                               # no consent: docker-compose stays
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("fixed sysctl-conf", refused.stdout)
+        self.assertIn("docker-compose", state.read_text().split())
+        self.assertEqual((root / "etc/sysctl.d/99-local.conf").read_text(),
+                         "# Moved from /etc/sysctl.conf by homelab-manager before the upgrade to trixie (GitHub issue "
+                         "#263).\nnet.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding=1\n")
+        self.assertEqual((root / "etc/sysctl.conf").read_text(),
+                         "# kernel settings\n#net.ipv4.conf.all.rp_filter=1\n\n#hm-moved to sysctl.d/99-local.conf: "
+                         "net.ipv4.ip_forward = 1\n; note\n#hm-moved to sysctl.d/99-local.conf: "
+                         "net.ipv6.conf.all.forwarding=1\n")
+        out = sh("fix", "trixie", "nginx,docker-compose").stdout
+        self.assertIn("fixed compose-conflict", out)
+        self.assertEqual((d / "dpkg.log").read_text(), "--remove docker-compose\n")
+        self.assertEqual(sh("check", "trixie").stdout, "")                        # fixed: nothing left
+        self.assertEqual(sh("fix", "trixie").stdout, "")                          # and a second fix changes nothing
+        self.assertEqual(sh("sysctl").stdout.count("net.ipv4.ip_forward = 1"), 1)  # read from 99-local.conf now
+        self.assertEqual(sh("bogus", check=False).returncode, 2)
+
+    def test_dist_upgrade_release_pitfalls(self):  # GitHub issues #263, #265
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-debian.yml").read_text()
+        pre, upgrade = pb.split("\n- name: Debian release upgrade\n")
+        self.assertIn("tasks/release-pitfalls.sh check {{ target_release }}", pre)
+        self.assertLess(pre.index("tasks/release-pitfalls.sh check"), pre.index("- name: Findings"))
+        self.assertIn("remove_conflicting", pre)
+        order = [upgrade.index(t) for t in (
+            "/etc/sysctl.conf /etc/sysctl.d", "tasks/release-pitfalls.sh sysctl\n", "- name: Simulate the upgrade",
+            "- name: It removes no package installed only from a foreign",
+            "tasks/release-pitfalls.sh fix {{ target_release }}", "- name: Put the APT configuration back",
+            "- systemd-run", "ansible.builtin.reboot", "tasks/release-pitfalls.sh sysctl {{")]
+        self.assertEqual(order, sorted(order))                                    # fixed before the upgrade
+        for pat in ("'*.dpkg-bak'", "'*.dpkg-old'", "'*.dpkg-dist'"):
+            self.assertIn(pat, upgrade)
+        # inside {{ }} Ansible keeps the backslash of '\t': split on hm_tab, a real tab (GitHub issue #262)
+        self.assertNotIn("split', '\\t'", pb)
+        self.assertEqual(pb.count('    hm_tab: "\\t"'), 2)
+
     def test_dist_upgrade_playbook(self):  # GitHub issue #84
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-debian.yml").read_text()
         pre, upgrade = pb.split("\n- name: Debian release upgrade\n")

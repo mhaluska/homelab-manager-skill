@@ -200,26 +200,36 @@ when (the services on it are down during the upgrade and the reboot).
      → `archive.raspberrypi.com/debian` from trixie on (still probed first).
    - `disable` switches all of them off for the upgrade; `keep` leaves them (only when each already has a
      repository for the new release).
+   It also checks the known pitfalls of the new release (`tasks/release-pitfalls.sh`, a table per release,
+   things the simulation can't see). trixie: settings in `/etc/sysctl.conf`, which trixie no longer reads, are
+   listed and moved to `/etc/sysctl.d/99-local.conf` before the upgrade; Debian's `docker-compose` next to
+   Docker's `docker-compose-plugin` (a file conflict that stops dpkg mid-upgrade) is refused unless
+   `-e remove_conflicting=docker-compose` (it is removed before the upgrade, `docker compose` replaces it; the
+   finding lists units, cron jobs and scripts still calling `docker-compose`: update them first).
    A host with no snapshot backend (bare metal, a Raspberry Pi) stops with that said: rollback means restoring
    the disk, so image the boot medium (or take a full backup) first, then `snapshot=false` with the user's yes.
 2. The upgrade (the guard asks): the same command without `--check`, plus `-e foreign_sources=…` as agreed.
-   It snapshots (`snapshot=false` only with the user's yes), backs up the APT, SSH, PAM/NSS, SSSD, Kerberos
-   and sudo configuration to `/root/hm-dist-upgrade-<release>-<date>.tar.gz`, records the packages installed
-   only from foreign repositories, changes the foreign sources as agreed, rewrites the Debian sources
+   It snapshots (`snapshot=false` only with the user's yes), backs up the APT, SSH, PAM/NSS, SSSD, Kerberos,
+   sudo and sysctl configuration to `/root/hm-dist-upgrade-<release>-<date>.tar.gz`, records the values of the
+   sysctl keys set in `/etc/sysctl.conf` and `/etc/sysctl.d`, and the packages installed only from foreign
+   repositories, changes the foreign sources as agreed, rewrites the Debian sources
    (bookworm adds `non-free-firmware` where `non-free` was), simulates and stops, with the old sources put
    back, if the upgrade would remove a package matching `autoremove_protect` (removals the release makes by
    design, `hm_release_expected_removals` in `playbooks/vars/patch-lists.yml`, e.g. `polkitd-pkla` on trixie,
    don't count) or one of those foreign packages (an agent whose old build no longer installs: point its source
-   at the new release, or `-e allow_remove=pkg,…` when the removal is intended), then runs `upgrade
+   at the new release, or `-e allow_remove=pkg,…` when the removal is intended), fixes the known pitfalls
+   (`pitfalls_fixed`), then runs `upgrade
    --without-new-pkgs` and `full-upgrade` with `--force-confold` from `/root/hm-dist-upgrade.sh` in the
    transient unit `hm-dist-upgrade` (survives an sshd restart; needrestart suspended and the unit refuses a
    manual stop or restart, so nothing restarts it mid-dpkg; log `/var/log/hm-dist-upgrade.log`,
    `dist_upgrade_timeout` default 3600 s). The script is safe to run again: after a failure, fix the cause and
    run `sh /root/hm-dist-upgrade.sh` on the host (it finishes the interrupted dpkg run first).
    Then `dpkg --audit`, `sshd -t` before the reboot, the reboot (`reboot=false`: later), the new release,
+   the sysctl values as before (a difference fails the run: a setting the release stopped reading),
    `health_services` and no new failed units.
 3. Report `review_config` (the maintainer's versions of changed configuration files, `*.dpkg-dist`: merge what
-   matters), `autoremovable`, the upgraded and disabled sources, and `old_build` (foreign packages no source of
+   matters; `*.dpkg-bak` / `*.dpkg-old`: a changed file the release dropped or replaced, check what it set),
+   `autoremovable`, the upgraded and disabled sources, and `old_build` (foreign packages no source of
    the new release offers: they keep running on the old build). Re-enable a foreign source once it has a repository
    for the new release: change its suite, remove the `#hm-disabled ` prefix (one-line format) or the
    `#hm-disabled` and `Enabled: no` lines (deb822), and drop `.hm-disabled` from pin files; then `apt-get
