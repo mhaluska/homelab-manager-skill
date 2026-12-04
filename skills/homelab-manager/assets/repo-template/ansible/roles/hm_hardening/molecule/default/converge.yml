@@ -8,9 +8,9 @@
         cache_valid_time: 3600
       when: ansible_facts.os_family == 'Debian'
 
-    - name: An SSH server (EL test images ship without one; a real host has it)
+    - name: SSH server and client (EL test images ship without them; devsec reads the version from `ssh -V`)
       ansible.builtin.package:
-        name: openssh-server
+        name: "{{ ['openssh-server', 'openssh-clients'] if ansible_facts.os_family == 'RedHat' else ['openssh-server'] }}"
         state: present
   vars:
     hm_hardening_os: true
