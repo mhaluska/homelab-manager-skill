@@ -18,7 +18,7 @@ Default stance: **inventory and read-only checks**.
   Add the ones the user cares about to `appliances` in `hosts.yml` with `appliance_type`,
   `vendor`, and how to reach them (`ansible_network_os` / API URL).
 - OVERVIEW.md's Model column: the host var `hm_model` (e.g. `hm_model: JetKVM`), else the audit, controller,
-  BMC or QNAP data, else what `ssh_probe.py <inventory name>` read (product or OS, else hostname, kernel,
+  BMC, QNAP or Synology data, else what `ssh_probe.py <inventory name>` read (product or OS, else hostname, kernel,
   arch), else the Proxmox guest it runs as (a RouterOS CHR: `CHR (VM <vmid> on <node>)`). An nmap OS guess is never
   a model: it is shown in State as "nmap guess". Set `hm_model` when nothing else names the device.
 - Read-only checks that are fine: reachability, firmware version via API/SNMP/SSH `show`
@@ -48,6 +48,57 @@ Never configure QTS from Ansible or over SSH: its UI owns the configuration.
   installed one with `last_check`. Updating stays in the QTS UI, or needs the user's yes.
 - An LXD container running an ordinary Linux is still managed as a host of its own (its OS group, for patching)
   with `lxd_host: <the NAS>`; snapshots: references/patching.md "LXD/Incus instances".
+
+## Synology NAS (DSM)
+
+`synology_api.py` reads DSM 7 through its Web API (HTTPS) from this Mac; nothing goes through SSH and nothing is
+changed. Add the NAS to the `synology` group (child of `appliances`, `group_vars/synology.yml`) with `ansible_host`
+set to a name the DSM certificate lists. Host or group vars: `synology_port` (5001), `synology_ca_cert` (the CA of the
+DSM certificate, a path in the repo; empty: the system CAs; TLS is always verified, there is no switch to turn that
+off: a self-signed DSM certificate needs its CA exported), `synology_secret_env` (SYNOLOGY), `synology_audit_accept`.
+
+**The account.** DSM has no read-only administrator role, and most settings are readable only by an administrator.
+Ask the user to create a dedicated administrator account used only by the script (e.g. `hm-audit`, a long random
+password, no 2-step verification: the script can't answer it; exempt it if DSM enforces 2-step verification), and to
+store `user:password` in the keychain (`homelab/synology`); map it with
+`config_set.py 'secrets.synology={service: homelab/synology, kind: user_password, env: SYNOLOGY}'`. A NAS with an
+account of its own: a secret of its own (`env: SYNOLOGY_NAS2`) and `synology_secret_env: SYNOLOGY_NAS2` in its host
+vars; run with both secrets. The DSM firewall can limit the DSM ports to the management network. The script's own
+account is left out of the 2-step verification finding. A wrong password counts toward DSM's auto block: after a
+failed login, check the secret before trying again.
+
+```bash
+with_secrets.py synology -- python3 $HM/scripts/synology_api.py info [nas1]     # -> discovery/synology.json
+with_secrets.py synology -- python3 $HM/scripts/synology_api.py audit           # findings, Markdown report
+python3 $HM/scripts/synology_api.py recompute                                   # after a synology_audit_accept change
+with_secrets.py synology -- python3 $HM/scripts/synology_api.py get nas1 SYNO.Core.Terminal get
+```
+It signs in with `SYNO.API.Auth` (a POST: the password never in a URL), signs out at the end and calls only the
+(API, method) pairs of its allowlist (`READ`: `get`, `list`, `load`, `load_info`, `getinfo`, `info`, and
+`SYNO.Core.Upgrade.Server check`, which asks Synology's update server as DSM's own update page does); every other call
+is refused before it is sent. An API the NAS lacks (a package not installed) or refuses is listed as "not read", never
+as healthy.
+- `info`: model, DSM version and the offered update, storage pools, volumes and disks (status, SMART), installed
+  packages, and Container Manager's containers (image, state, addresses, ports, Compose project) into
+  `discovery/synology-containers.json` (the layout of containers.json: the drift report and OVERVIEW.md list them).
+- `audit`: the same plus security and backup settings, with findings. Each ends with its key: `dsm-update-<version>`,
+  `disk-smart-<disk>`, `disk-status-<disk>`, `disk-wear-<disk>`, `pool-status-<pool>`, `volume-status-<vol>`,
+  `volume-full-<vol>` (90 %), `scrub-overdue-<pool>` (only when DSM reports the last scrub), `telnet-enabled` (high),
+  `ssh-enabled`, `firewall-off`, `autoblock-off`, `https-redirect-off`, `hsts-off`, `quickconnect-enabled`,
+  `router-port-forwarding`, `ddns-enabled`, `reverse-proxy`, `default-admin-enabled`, `guest-enabled`,
+  `admin-no-2fa-<user>`, `password-policy-weak`, `cert-expired-<cert>`, `cert-expiring-<cert>` (`--warn-days`, 30),
+  `backup-none` (no Hyper Backup or Active Backup task), `backup-failed-<task>`, `backup-stale-<task>` (no success for
+  7 days), `backup-never-<task>`, `snapshots-none-<share>`, `snapshots-stale-<share>` (Snapshot Replication), and
+  `not-inspected` when the NAS could not be read. `security_audit.py` lists them in their own section and OVERVIEW.md
+  counts them on the NAS's row.
+- When the user keeps a finding (another backup tool, SSH needed): record the decision in `docs/decisions.md` and the
+  key in the host var `synology_audit_accept: [ssh-enabled]` (patterns such as `snapshots-none-*` accept low and
+  medium findings only), then `recompute`. Keys that match no finding any more are listed as stale.
+- `get <nas> <API> <method> [--param KEY=VALUE]`: one allowlisted read, raw, secret-like values masked: to see what a
+  DSM version answers when a section reads as empty or "not read" (send the redacted output with a skill issue).
+Fixing a finding is a change in the DSM UI (or the user's yes for anything else): turning off SSH, QuickConnect or a
+port forward can cut off whoever uses it, and a DSM update may reboot the NAS — ask first. Never configure DSM over
+SSH: its UI owns the configuration.
 
 ## BMCs (HPE iLO, Dell iDRAC, Supermicro, Lenovo XCC) over Redfish
 
