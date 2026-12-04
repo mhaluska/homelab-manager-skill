@@ -3,7 +3,8 @@
 #
 #   ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host> -e target_release=<codename> --check
 #   ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host> -e target_release=<codename> \
-#       -e hm_scripts=$HM/scripts [-e snapshot=false] [-e foreign_sources=fail|disable|keep] [-e held_ok=true]
+#       -e hm_scripts=$HM/scripts [-e snapshot=false] [-e foreign_sources=fail|upgrade|disable|keep]
+#       [-e foreign_fallback=disable|keep] [-e allow_remove=pkg,…] [-e held_ok=true]
 #       [-e reboot=false] [-e dist_upgrade_min_free_mb=2000] [-e debian_mirrors='http://cache.lan:3142/']
 #
 # --check (the guard lets it run without asking) is the pre-flight only, on every target, changing nothing but
@@ -12,15 +13,22 @@
 # on / and /var, 200 MB on /boot), the current release fully patched (patch-linux.yml first), dpkg consistent
 # (dpkg --audit), sshd -t passes, no held packages (held_ok=true: keep them held), and the APT sources:
 # foreign entries (third-party repositories, other releases such as sid, mirrors not under debian.org unless
-# listed in debian_mirrors) and pin files refuse the run unless foreign_sources=disable (switched off
-# reversibly, re-enable each once it has a repository for the new release) or keep (left as they are, at the
-# user's risk). Without --check the guard asks.
+# listed in debian_mirrors) and pin files refuse the run unless foreign_sources=upgrade (each foreign entry
+# whose repository has a target_release build, probed for dists/<suite>/InRelease after the known-repo map of
+# tasks/debian-sources.sh, is pointed at it; the missing ones are switched off, or left with
+# foreign_fallback=keep; entries naming no release are left), disable (switched off reversibly, re-enable each
+# once it has a repository for the new release) or keep (left as they are, at the user's risk). The pre-flight
+# lists, for repositories with no target_release build, the installed packages that stay on the old build.
+# No snapshot backend (bare metal, a Raspberry Pi): it says rollback means restoring the disk.
+# Without --check the guard asks.
 #
 # Then one host at a time (serial 1, stop at the first failure): a snapshot (snapshot=true by default:
 # pve_snapshot.py / lxd_snapshot.py for hosts with lxd_host; needs hm_scripts), a backup of the APT, SSH,
 # PAM/NSS, SSSD, Kerberos and sudo configuration to /root/hm-dist-upgrade-<from>-<date>.tar.gz, the sources
 # rewritten to target_release (tasks/debian-sources.sh), a simulation that refuses (and puts the sources back)
-# when the upgrade would remove a package matching autoremove_protect (the list of patch-linux.yml), then
+# when the upgrade would remove a package matching autoremove_protect (the list of patch-linux.yml; removals
+# the release makes by design, hm_release_expected_removals, don't count) or a package installed only from a
+# foreign repository (recorded before the sources changed; allow_remove=pkg,… when intended), then
 # `apt-get upgrade --without-new-pkgs` and `apt-get full-upgrade` with --force-confold (local configuration
 # kept, the maintainer's version saved as *.dpkg-dist) from /root/hm-dist-upgrade.sh (tasks/dist-upgrade-debian.sh,
 # safe to run again) in a transient systemd unit, so an SSH restart during the upgrade doesn't stop it, with
@@ -108,12 +116,23 @@
       changed_when: false
       check_mode: false
 
+    # GitHub issues #262, #264: does each foreign repository have a build for target_release? (fetches only its
+    # dists/<suite>/InRelease, with apt's proxy; the known-repo map, e.g. Raspberry Pi OS, applied first)
+    - name: Foreign APT sources for {{ target_release }} (probe, reads only)
+      ansible.builtin.script: "tasks/debian-sources.sh probe {{ hm_from }} {{ target_release }} '{{ debian_mirrors | default('') }}'"
+      register: hm_probe
+      changed_when: false
+      check_mode: false
+      when: hm_sources.stdout_lines | select('search', '\tforeign\t') | list | length > 0
+
     - name: Findings
       ansible.builtin.set_fact:
         hm_foreign: >-
           {{ hm_sources.stdout_lines | select('search', '\tforeign\t') | map('regex_replace', '\tforeign\t', ': ')
              | map('regex_replace', '\t', ' ') | list }}
         hm_pin_files: "{{ hm_pins.stdout_lines | select | list }}"
+        # file, verdict (upgrade, missing, agnostic), suites, URIs, new suites, new URIs, keyring, packages
+        hm_probed: "{{ hm_probe.stdout_lines | default([]) | select | map('split', '\t') | list }}"
         hm_preflight: >-
           {%- set out = [] -%}
           {%- for line in hm_df.stdout_lines | unique if line.split() | length >= 6 -%}
@@ -138,23 +157,50 @@
           {%- endif -%}
           {{ out }}
 
-    - name: Foreign APT sources and pins
+    - name: Foreign APT sources and pins (with what foreign_sources=upgrade would do)
       ansible.builtin.debug:
-        msg: "{{ hm_foreign + hm_pin_files | map('regex_replace', '^', 'pin file ') | list }}"
+        msg: >-
+          {%- set out = [] -%}
+          {%- for e in hm_probed -%}
+            {%- set _ = out.append(e[0] ~ ': ' ~ e[3] ~ ' ' ~ e[2] ~ ' — ' ~ (
+                ('has ' ~ target_release ~ ': upgrade → ' ~ e[5] ~ ' ' ~ e[4]) if e[1] == 'upgrade'
+                else ('no ' ~ target_release ~ ' repository (upgrade: ' ~ (foreign_fallback | default('disable'))
+                      ~ ')') if e[1] == 'missing'
+                else 'names no release: left as it is (upgrade)')) -%}
+          {%- endfor -%}
+          {{ out + hm_pin_files | map('regex_replace', '^', 'pin file ') | list }}
       when: hm_foreign | length > 0 or hm_pin_files | length > 0
+
+    # GitHub issue #262: their packages stay on the old build (the MongoDB case) — the user decides, not a refusal
+    - name: Foreign repositories with no {{ target_release }} build (warning)
+      ansible.builtin.debug:
+        msg: >-
+          {%- set out = [] -%}
+          {%- for e in hm_probed if e[1] == 'missing' -%}
+            {%- set _ = out.append(e[0] ~ ': ' ~ e[3] ~ ' ' ~ e[2] ~ ' has no ' ~ target_release ~ ' repository; '
+                ~ 'installed only from it, so staying on the ' ~ hm_from ~ ' build: ' ~ (e[7] if e[7] != '-' else 'nothing')) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: hm_probed | selectattr('1', 'equalto', 'missing') | list | length > 0
 
     - name: Pre-flight passed
       ansible.builtin.assert:
         that:
           - hm_preflight | length == 0
-          - (foreign_sources | default('fail')) in ['disable', 'keep'] or (hm_foreign + hm_pin_files) | length == 0
-          - (foreign_sources | default('fail')) in ['fail', 'disable', 'keep']
+          - (foreign_sources | default('fail')) in ['upgrade', 'disable', 'keep'] or (hm_foreign + hm_pin_files) | length == 0
+          - (foreign_sources | default('fail')) in ['fail', 'upgrade', 'disable', 'keep']
+          - (foreign_fallback | default('disable')) in ['disable', 'keep']
         fail_msg: >-
           {{ inventory_hostname }} ({{ hm_from }} → {{ target_release }}) is not ready: {{ (hm_preflight + (
-          ['foreign APT sources or pins (listed above): -e foreign_sources=disable switches them off for the
-          upgrade (re-enable each once it has a ' ~ target_release ~ ' repository), keep leaves them']
-          if (foreign_sources | default('fail')) not in ['disable', 'keep'] and (hm_foreign + hm_pin_files) | length > 0
-          else [])) | join('; ') }}. Nothing was changed.
+          ['foreign APT sources or pins (listed above): -e foreign_sources=upgrade points each that has a '
+          ~ target_release ~ ' repository at it and switches the others off (-e foreign_fallback=keep leaves them),
+          disable switches them all off for the upgrade (re-enable each once it has a ' ~ target_release ~
+          ' repository), keep leaves them']
+          if (foreign_sources | default('fail')) not in ['upgrade', 'disable', 'keep'] and (hm_foreign + hm_pin_files) | length > 0
+          else []) + (['foreign_sources is fail, upgrade, disable or keep; foreign_fallback is disable or keep']
+          if (foreign_sources | default('fail')) not in ['fail', 'upgrade', 'disable', 'keep']
+          or (foreign_fallback | default('disable')) not in ['disable', 'keep'] else [])) | join('; ') }}. Nothing
+          was changed.
 
     - name: Snapshot needs the skill's scripts
       ansible.builtin.assert:
@@ -174,15 +220,32 @@
         hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
       delegate_to: localhost
       become: false
+      register: hm_snapcheck
       changed_when: false
+      failed_when: false
       check_mode: false
+      when: snapshot | default(true) | bool
+
+    # GitHub issue #264: bare metal and a Raspberry Pi have no snapshot backend — say what rollback means there
+    - name: It can be snapshotted
+      ansible.builtin.assert:
+        that: hm_snapcheck.rc == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ ('no snapshot backend (not a Proxmox guest or LXD/Incus instance: bare metal or
+          a Raspberry Pi). Rollback then means restoring the disk: take an image of the boot medium (SD card, SSD) or
+          a full backup first, then run with -e snapshot=false once the user agrees. ')
+          if hm_snapcheck.rc == 3 or 'No VM or container' in hm_snapcheck.stdout | default('') else '' }}{{
+          (hm_snapcheck.stdout | default('') ~ ' ' ~ hm_snapcheck.stderr | default('')) | trim }}. Nothing was changed.
       when: snapshot | default(true) | bool
 
     - name: Ready
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }}: {{ hm_from }} → {{ target_release }} ready{{
-          (', foreign sources/pins: ' ~ foreign_sources) if (hm_foreign + hm_pin_files) | length > 0 else '' }}{{
+          (', foreign sources/pins: ' ~ foreign_sources ~ ((', missing ones: ' ~ foreign_fallback | default('disable'))
+            if foreign_sources == 'upgrade' else '')) if (hm_foreign + hm_pin_files) | length > 0 else '' }}{{
+          ', no snapshot: rollback means restoring the disk (an image of the boot medium)'
+          if not snapshot | default(true) | bool else '' }}{{
           ' (check mode: nothing changed)' if ansible_check_mode else '' }}.
 
 - name: Debian release upgrade
@@ -192,7 +255,7 @@
   any_errors_fatal: true
   gather_facts: false
   become: true
-  vars_files: [vars/patch-lists.yml]   # hm_autoremove_protect, lxc_failed_units_ignore
+  vars_files: [vars/patch-lists.yml]   # hm_autoremove_protect, hm_release_expected_removals, lxc_failed_units_ignore
   vars:
     snapshot: true
     reboot: true
@@ -245,10 +308,34 @@
         tar -C / -czf {{ hm_backup }} $list
         chmod 600 {{ hm_backup }}
 
+    # GitHub issue #262: recorded before any source changes; the simulation stops if the upgrade would remove one
+    - name: Packages installed only from foreign repositories
+      ansible.builtin.script: "tasks/debian-sources.sh foreign-pkgs {{ hm_from }} '{{ debian_mirrors | default('') }}'"
+      register: hm_foreign_pkgs
+      changed_when: false
+
     - name: Switch foreign APT sources and pins off (foreign_sources=disable)
       ansible.builtin.script: "tasks/debian-sources.sh disable {{ hm_from }} '{{ debian_mirrors | default('') }}'"
       register: hm_disabled
       when: (foreign_sources | default('fail')) == 'disable'
+
+    - name: Keyring packages the known-repo map names (foreign_sources=upgrade)
+      ansible.builtin.command:
+        argv: "{{ ['apt-get', '-y', '-q', 'install'] + hm_keyrings }}"
+      environment: "{{ hm_apt_env }}"
+      vars:
+        hm_keyrings: "{{ hm_probed | default([]) | selectattr('1', 'equalto', 'upgrade') | map(attribute='6')
+                         | reject('equalto', '-') | unique | list }}"
+      when: (foreign_sources | default('fail')) == 'upgrade' and hm_keyrings | length > 0
+
+    # GitHub issues #262, #264: each foreign entry with a target_release repository (probed again now) moves to
+    # it; the missing ones are switched off, or left with foreign_fallback=keep; entries naming no release stay
+    - name: Point foreign APT sources at {{ target_release }} where it exists (foreign_sources=upgrade)
+      ansible.builtin.script: >-
+        tasks/debian-sources.sh upgrade {{ hm_from }} {{ target_release }} '{{ debian_mirrors | default('') }}'
+        {{ foreign_fallback | default('disable') }}
+      register: hm_upgraded
+      when: (foreign_sources | default('fail')) == 'upgrade'
 
     - name: Point the Debian sources at {{ target_release }}
       ansible.builtin.script: "tasks/debian-sources.sh rewrite {{ hm_from }} {{ target_release }} '{{ debian_mirrors | default('') }}'"
@@ -282,7 +369,38 @@
                   {%- set _ = out.append(pkg) -%}
                 {%- endfor -%}
               {%- endfor -%}
-              {{ out | unique }}
+              {{ out | unique | difference(hm_release_expected_removals[target_release] | default([])) }}
+
+        # GitHub issue #262: an agent from a third-party repository (configuration management, monitoring) whose
+        # old build no longer installs is removed silently otherwise
+        - name: It removes no package installed only from a foreign repository
+          ansible.builtin.assert:
+            that: hm_foreign_removed | length == 0
+            fail_msg: >-
+              The upgrade to {{ target_release }} would remove {{ hm_foreign_removed | join(', ') }}, installed only
+              from foreign repositories ({{ hm_foreign_pkgs.stdout_lines | select('match', '^(' ~ hm_foreign_removed
+              | map('regex_escape') | join('|') ~ ')\t') | map('split', '\t') | map(attribute='2') | unique
+              | join(', ') }}). The APT configuration was put back; nothing was upgraded. Point those sources at
+              {{ target_release }} (-e foreign_sources=upgrade, when the repository has it), or, when the removal
+              is intended, -e allow_remove={{ hm_foreign_removed | join(',') }}.
+          vars:
+            hm_allow: >-
+              {{ (allow_remove | default('')).split(',') | map('trim') | select | list
+                 if (allow_remove | default('')) is string else allow_remove }}
+            hm_foreign_removed: >-
+              {{ hm_removes.stdout_lines | intersect(hm_foreign_pkgs.stdout_lines | map('split', '\t')
+                 | map('first') | list) | difference(hm_allow) }}
+
+        # their old build stays installed with no source left (a repository without a build of it)
+        - name: Foreign packages no {{ target_release }} source offers (they stay on the {{ hm_from }} build)
+          ansible.builtin.shell: >-
+            apt-cache madison {{ hm_names | map('quote') | join(' ') }} 2>/dev/null
+            | awk -F '|' '{gsub(/ /, "", $1); print $1}' | sort -u
+          vars:
+            hm_names: "{{ hm_foreign_pkgs.stdout_lines | map('split', '\t') | map('first') | unique | list }}"
+          register: hm_offered
+          changed_when: false
+          when: hm_names | length > 0
       rescue:
         - name: Put the APT configuration back
           ansible.builtin.shell: |
@@ -437,6 +555,11 @@
           rebooted: "{{ reboot | bool }}"
           snapshot: "{{ snapshot_name if snapshot | bool else 'none' }}"
           backup: "{{ hm_backup }}"
-          foreign_sources_disabled: "{{ hm_disabled.stdout_lines | default([]) }}"
+          foreign_sources_disabled: "{{ hm_disabled.stdout_lines | default([])
+                                        + hm_upgraded.stdout_lines | default([]) | select('match', '^disabled ') | list }}"
+          foreign_sources_upgraded: "{{ hm_upgraded.stdout_lines | default([]) | select('match', '^upgraded ') | list }}"
+          old_build: >-
+            {{ hm_foreign_pkgs.stdout_lines | map('split', '\t') | map('first') | unique
+               | difference(hm_offered.stdout_lines | default([])) | list }}
           review_config: "{{ hm_dist_files.stdout_lines }}"
           autoremovable: "{{ hm_autoremove.stdout_lines }}"

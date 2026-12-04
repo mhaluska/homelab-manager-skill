@@ -547,6 +547,121 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertEqual((d / "sources.list").read_text(),
                          "deb http://security.debian.org/debian-security bullseye-security main\n")
 
+    def test_debian_sources_upgrade(self):  # GitHub issues #262, #264: foreign_sources=upgrade
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/debian-sources.sh"
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        apt, stubs, lists = d / "apt", d / "bin", d / "lists"
+        for p in (apt / "sources.list.d", apt / "preferences.d", stubs, lists):
+            p.mkdir(parents=True)
+        (apt / "sources.list").write_text(
+            "deb http://deb.debian.org/debian bookworm main\n"
+            "deb http://archive.raspberrypi.org/debian/ bookworm main\n"           # moved for trixie (#264)
+            "deb [signed-by=/k.asc] https://download.docker.com/linux/debian bookworm stable\n"
+            "deb https://repo.example/flat ./\n"                                    # flat: agnostic
+            "deb http://deb.debian.org/debian sid main\n")                         # other release: agnostic
+        (apt / "sources.list.d/mongodb.list").write_text(
+            "deb https://repo.mongodb.org/apt/debian bookworm/mongodb-org/7.0 main\n")   # path suite, no trixie
+        (apt / "sources.list.d/rudder.sources").write_text(
+            "Types: deb\nURIs: http://repository.rudder.io/apt/8.3/\nSuites: bookworm\nComponents: main\n\n"
+            "Types: deb\nURIs: https://repo.example/stable\nSuites: stable\nComponents: main\n")
+        (apt / "preferences.d/rudder").write_text("Package: *\nPin: release n=bookworm\nPin-Priority: 600\n")
+        (apt / "preferences.d/docker").write_text("Package: docker-ce\nPin: origin download.docker.com\nPin-Priority: 900\n")
+        found = d / "found"
+        found.write_text("\n".join([
+            "http://archive.raspberrypi.com/debian/dists/trixie/InRelease",
+            "https://download.docker.com/linux/debian/dists/trixie/InRelease",
+            "http://repository.rudder.io/apt/8.3/dists/trixie/Release",           # no InRelease: Release
+            "https://repo.mongodb.org/apt/debian/dists/bookworm/mongodb-org/7.0/InRelease"]) + "\n")
+        (stubs / "apt-helper").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            echo "$@" >> {d}/helper.log
+            case $1 in
+              download-file) grep -qxF "$2" {found} && echo ok > "$3" ;;
+              cat-file) cat "$2" ;;
+            esac
+            """))
+        pkgs = {"deb": ("http://deb.debian.org/debian/", "bookworm", "Package: sudo\nVersion: 1.9.13\n\n"
+                        "Package: dhcpcd5\nVersion: 9.4.1-24\n"),
+                "rpi": ("http://archive.raspberrypi.org/debian/", "bookworm", "Package: raspi-firmware\nVersion: "
+                        "1:1.2024+rpt1\n\nPackage: dhcpcd5\nVersion: 9.4.1-24\n"),
+                "rudder": ("http://repository.rudder.io/apt/8.3/", "bookworm", "Package: rudder-agent\n"
+                           "Version: 8.3.13-debian12\n\nPackage: rudder-api-client\nVersion: 8.3.13\n"),
+                "mongo": ("https://repo.mongodb.org/apt/debian/", "bookworm/mongodb-org/7.0",
+                          "Package: mongodb-org-server\nVersion: 7.0.14\n\nPackage: mongodb-org-tools\nVersion: 7.0.1\n")}
+        targets = []
+        for name, (uri, suite, text) in pkgs.items():
+            (lists / f"{name}_Packages").write_text(text)
+            targets.append(f"{lists}/{name}_Packages\t{uri}\t{suite}")
+        (d / "targets").write_text("\n".join(targets) + "\n")
+        (stubs / "apt-get").write_text(f"#!/bin/sh\n[ \"$1\" = indextargets ] && cat {d}/targets\n")
+        (stubs / "dpkg-query").write_text("#!/bin/sh\nprintf 'ii \\tsudo\\t1.9.13\\nii \\tdhcpcd5\\t9.4.1-24\\n"
+                                          "ii \\traspi-firmware\\t1:1.2024+rpt1\\nii \\trudder-agent\\t8.3.13-debian12\\n"
+                                          "ii \\tmongodb-org-server\\t7.0.14\\nii \\trudder-api-client\\t8.3.13\\nrc \\tmongodb-org-tools\\t7.0.1\\n'\n")
+        for f in stubs.iterdir():
+            f.chmod(0o755)
+        env = {**os.environ, "HM_APT_ROOT": str(apt), "HM_APT_HELPER": str(stubs / "apt-helper"),
+               "PATH": f"{stubs}:{os.environ['PATH']}"}
+        sh = lambda *a: subprocess.run(["sh", str(script), *a], env=env, capture_output=True, text=True,
+                                       check=True).stdout
+        self.assertEqual(sh("foreign-pkgs", "bookworm").splitlines(), [   # dhcpcd5 is in Debian too; tools not installed
+            "mongodb-org-server\t7.0.14\thttps://repo.mongodb.org/apt/debian/\tbookworm/mongodb-org/7.0",
+            "raspi-firmware\t1:1.2024+rpt1\thttp://archive.raspberrypi.org/debian/\tbookworm",
+            "rudder-agent\t8.3.13-debian12\thttp://repository.rudder.io/apt/8.3/\tbookworm",
+            "rudder-api-client\t8.3.13\thttp://repository.rudder.io/apt/8.3/\tbookworm"])
+        before = {p: p.read_text() for p in apt.rglob("*") if p.is_file()}
+        probe = {(Path(l.split("\t")[0]).name, l.split("\t")[3]): l.split("\t")[1:] for l in
+                 sh("probe", "bookworm", "trixie").splitlines()}
+        self.assertEqual({p: p.read_text() for p in apt.rglob("*") if p.is_file()}, before)   # reads only
+        self.assertEqual(probe[("sources.list", "http://archive.raspberrypi.org/debian/")],
+                         ["upgrade", "bookworm", "http://archive.raspberrypi.org/debian/", "trixie",
+                          "http://archive.raspberrypi.com/debian/", "-", "raspi-firmware"])
+        self.assertEqual(probe[("sources.list", "https://download.docker.com/linux/debian")][0], "upgrade")
+        self.assertEqual(probe[("rudder.sources", "http://repository.rudder.io/apt/8.3/")],
+                         ["upgrade", "bookworm", "http://repository.rudder.io/apt/8.3/", "trixie",
+                          "http://repository.rudder.io/apt/8.3/", "-", "rudder-agent,rudder-api-client"])
+        self.assertEqual(probe[("mongodb.list", "https://repo.mongodb.org/apt/debian")],
+                         ["missing", "bookworm/mongodb-org/7.0", "https://repo.mongodb.org/apt/debian",
+                          "trixie/mongodb-org/7.0", "https://repo.mongodb.org/apt/debian", "-", "mongodb-org-server"])
+        for key in (("sources.list", "https://repo.example/flat"), ("sources.list", "http://deb.debian.org/debian"),
+                    ("rudder.sources", "https://repo.example/stable")):
+            self.assertEqual(probe[key][0], "agnostic", key)
+        self.assertEqual(len(probe), 7)                                          # foreign entries only
+        log = (d / "helper.log").read_text()
+        self.assertIn("download-file http://archive.raspberrypi.com/debian/dists/trixie/InRelease", log)  # mapped
+        self.assertNotIn("archive.raspberrypi.org/debian/dists/trixie", log)
+        self.assertNotIn("repo.example", log)                                    # agnostic: never probed
+        # the map row holds from trixie on: not for bookworm, and a missing repository is caught as missing
+        self.assertNotIn("raspberrypi.com", sh("probe", "bullseye", "bookworm"))
+        self.assertIn("\tmissing\tbookworm\thttp://archive.raspberrypi.org/debian/\tforky\t"
+                      "http://archive.raspberrypi.com/debian/\t", sh("probe", "bookworm", "forky"))
+        out = sh("upgrade", "bookworm", "trixie")
+        text = (apt / "sources.list").read_text()
+        self.assertIn("deb http://deb.debian.org/debian bookworm main\n", text)  # Debian: rewrite's job
+        self.assertIn("deb http://archive.raspberrypi.com/debian/ trixie main\n", text)
+        self.assertIn("deb [signed-by=/k.asc] https://download.docker.com/linux/debian trixie stable\n", text)
+        self.assertIn("deb https://repo.example/flat ./\n", text)
+        self.assertIn("deb http://deb.debian.org/debian sid main\n", text)
+        self.assertEqual((apt / "sources.list.d/mongodb.list").read_text(),
+                         "#hm-disabled deb https://repo.mongodb.org/apt/debian bookworm/mongodb-org/7.0 main\n")
+        self.assertEqual((apt / "sources.list.d/rudder.sources").read_text(),
+                         "Types: deb\nURIs: http://repository.rudder.io/apt/8.3/\nSuites: trixie\nComponents: main\n\n"
+                         "Types: deb\nURIs: https://repo.example/stable\nSuites: stable\nComponents: main\n")
+        self.assertEqual(sorted(f.name for f in (apt / "preferences.d").iterdir()), ["docker", "rudder.hm-disabled"])
+        self.assertIn("upgraded " + str(apt / "sources.list") + ": http://archive.raspberrypi.org/debian/ bookworm -> "
+                      "http://archive.raspberrypi.com/debian/ trixie", out)
+        self.assertIn("disabled " + str(apt / "sources.list.d/mongodb.list"), out)
+        self.assertIn("disabled pin file " + str(apt / "preferences.d/rudder"), out)
+        self.assertNotIn("changed", sh("upgrade", "bookworm", "trixie"))       # a second run changes nothing
+        (apt / "sources.list.d/mongodb.list").write_text(
+            "deb https://repo.mongodb.org/apt/debian bookworm/mongodb-org/7.0 main\n")
+        sh("upgrade", "bookworm", "trixie", "", "keep")                           # foreign_fallback=keep
+        self.assertEqual((apt / "sources.list.d/mongodb.list").read_text(),
+                         "deb https://repo.mongodb.org/apt/debian bookworm/mongodb-org/7.0 main\n")
+        bad = subprocess.run(["sh", str(script), "upgrade", "bookworm", "trixie", "", "switch"], env=env,
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 2)
+
     def test_dist_upgrade_playbook(self):  # GitHub issue #84
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-debian.yml").read_text()
         pre, upgrade = pb.split("\n- name: Debian release upgrade\n")
@@ -560,6 +675,29 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertIn("--force-confold", (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/"
                                                            "dist-upgrade-debian.sh").read_text())
         self.assertIn("ansible/playbooks/dist-upgrade-debian.yml", (SCRIPTS / "init_repo.py").read_text())
+
+    def test_dist_upgrade_foreign_sources_upgrade(self):  # GitHub issues #262, #264
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        pb = (pbs / "dist-upgrade-debian.yml").read_text()
+        pre, upgrade = pb.split("\n- name: Debian release upgrade\n")
+        self.assertIn("tasks/debian-sources.sh probe {{ hm_from }} {{ target_release }}", pre)
+        self.assertIn("in ['fail', 'upgrade', 'disable', 'keep']", pre)
+        self.assertIn("(foreign_fallback | default('disable')) in ['disable', 'keep']", pre)
+        self.assertIn("so staying on the ' ~ hm_from ~ ' build: '", pre)        # missing repository warning
+        self.assertIn("Rollback then means restoring the disk", pre)             # no snapshot backend (#264)
+        order = [upgrade.index(t) for t in (
+            "- name: Back up the APT", "tasks/debian-sources.sh foreign-pkgs", "tasks/debian-sources.sh disable",
+            "tasks/debian-sources.sh upgrade {{ hm_from }} {{ target_release }}", "- name: Point the Debian sources",
+            "- name: It removes nothing protected", "- name: It removes no package installed only from a foreign",
+            "- name: Put the APT configuration back", "- systemd-run")]
+        self.assertEqual(order, sorted(order))                                    # recorded before any source changes
+        self.assertIn("{{ foreign_fallback | default('disable') }}", upgrade)
+        self.assertIn("| difference(hm_allow)", upgrade)
+        self.assertIn("{{ out | unique | difference(hm_release_expected_removals[target_release] | default([])) }}", upgrade)
+        lists = (pbs / "vars/patch-lists.yml").read_text()
+        self.assertIn("hm_release_expected_removals:\n  trixie: [polkitd-pkla, policykit-1]\n", lists)
+        self.assertIn("archive.raspberrypi.org/debian archive.raspberrypi.com/debian trixie",
+                      (pbs / "tasks/debian-sources.sh").read_text())
 
     def test_dist_upgrade_survives_needrestart(self):  # GitHub issue #261
         pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"

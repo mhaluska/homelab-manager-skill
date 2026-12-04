@@ -189,13 +189,28 @@ when (the services on it are down during the upgrade and the reboot).
    pending updates of the current release (patch-linux.yml first), `dpkg --audit` problems, held packages
    (`held_ok=true` keeps them held), a failing `sshd -t`, and foreign APT sources or pin files: third-party
    repositories, other releases (sid, testing), mirrors outside debian.org (list a local mirror or cache in
-   `debian_mirrors`). Show them to the user: `foreign_sources=disable` switches them off for the upgrade,
-   `keep` leaves them (only when each already has a repository for the new release).
+   `debian_mirrors`). For each foreign entry it shows whether its repository has the new release (it fetches
+   `<uri>/dists/<suite>/InRelease` with apt's proxy; a suite naming the old release, path suites such as
+   `bookworm/mongodb-org/7.0` included) and, for those that don't, the installed packages that stay on the
+   old build. Show them to the user and agree on `foreign_sources`:
+   - `upgrade` (usual choice): each entry whose repository has the new release is pointed at it, the others
+     are switched off (`foreign_fallback=keep` leaves them), entries naming no release (`stable`, flat
+     repositories) and pin files not naming the old release stay. A built-in known-repo map in
+     `tasks/debian-sources.sh` follows repositories that moved: Raspberry Pi OS `archive.raspberrypi.org/debian`
+     → `archive.raspberrypi.com/debian` from trixie on (still probed first).
+   - `disable` switches all of them off for the upgrade; `keep` leaves them (only when each already has a
+     repository for the new release).
+   A host with no snapshot backend (bare metal, a Raspberry Pi) stops with that said: rollback means restoring
+   the disk, so image the boot medium (or take a full backup) first, then `snapshot=false` with the user's yes.
 2. The upgrade (the guard asks): the same command without `--check`, plus `-e foreign_sources=…` as agreed.
    It snapshots (`snapshot=false` only with the user's yes), backs up the APT, SSH, PAM/NSS, SSSD, Kerberos
-   and sudo configuration to `/root/hm-dist-upgrade-<release>-<date>.tar.gz`, rewrites the Debian sources
+   and sudo configuration to `/root/hm-dist-upgrade-<release>-<date>.tar.gz`, records the packages installed
+   only from foreign repositories, changes the foreign sources as agreed, rewrites the Debian sources
    (bookworm adds `non-free-firmware` where `non-free` was), simulates and stops, with the old sources put
-   back, if the upgrade would remove a package matching `autoremove_protect`, then runs `upgrade
+   back, if the upgrade would remove a package matching `autoremove_protect` (removals the release makes by
+   design, `hm_release_expected_removals` in `playbooks/vars/patch-lists.yml`, e.g. `polkitd-pkla` on trixie,
+   don't count) or one of those foreign packages (an agent whose old build no longer installs: point its source
+   at the new release, or `-e allow_remove=pkg,…` when the removal is intended), then runs `upgrade
    --without-new-pkgs` and `full-upgrade` with `--force-confold` from `/root/hm-dist-upgrade.sh` in the
    transient unit `hm-dist-upgrade` (survives an sshd restart; needrestart suspended and the unit refuses a
    manual stop or restart, so nothing restarts it mid-dpkg; log `/var/log/hm-dist-upgrade.log`,
@@ -204,7 +219,8 @@ when (the services on it are down during the upgrade and the reboot).
    Then `dpkg --audit`, `sshd -t` before the reboot, the reboot (`reboot=false`: later), the new release,
    `health_services` and no new failed units.
 3. Report `review_config` (the maintainer's versions of changed configuration files, `*.dpkg-dist`: merge what
-   matters), `autoremovable` and the disabled sources. Re-enable a foreign source once it has a repository
+   matters), `autoremovable`, the upgraded and disabled sources, and `old_build` (foreign packages no source of
+   the new release offers: they keep running on the old build). Re-enable a foreign source once it has a repository
    for the new release: change its suite, remove the `#hm-disabled ` prefix (one-line format) or the
    `#hm-disabled` and `Enabled: no` lines (deb822), and drop `.hm-disabled` from pin files; then `apt-get
    update`. Then `check-updates.yml`, patch-linux.yml for the autoremove, and the next release in a new run.
