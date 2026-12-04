@@ -763,6 +763,14 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         (repos / "vendor.repo").write_text(
             "[erlang]\nbaseurl=\n  https://packagecloud.io/rabbitmq/erlang/el/8/$basearch\nenabled=1\n\n"
             "[old]\nbaseurl=https://repo.example/el8/\nenabled = 1\n\n[plain]\nbaseurl=https://repo.example/noarch/\n")
+        (repos / "rpmfusion-free-updates.repo").write_text(   # GitHub issue #266: the release in the query
+            "[rpmfusion-free-updates]\nname=RPM Fusion for EL 8 - Free - Updates\n"
+            "#baseurl=http://download1.rpmfusion.org/free/el/updates/8/$basearch/\n"
+            "mirrorlist=http://mirrors.rpmfusion.org/mirrorlist?repo=free-el-updates-released-8&arch=$basearch\n"
+            "enabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-el-8\n\n"
+            "[rpmfusion-free-updates-debuginfo]\n"
+            "mirrorlist=http://mirrors.rpmfusion.org/mirrorlist?repo=free-el-updates-released-debug-8&arch=$basearch\n"
+            "enabled=0\n")
         (root / "etc/dnf/modules.d/nodejs.module").write_text(
             "[nodejs]\nname=nodejs\nstream=18\nprofiles=\nstate=enabled\n")
         (root / "etc/dnf/modules.d/php.module").write_text("[php]\nname=php\nstream=\nprofiles=\nstate=\n")
@@ -779,11 +787,27 @@ case "$1" in
          *) echo "file $4 is not owned by any package"; exit 1 ;; esac ;;
   -qa) case "$*" in
          *python39*) [ -f "$D/python39-gone" ] || printf 'python39\npython39-six\n' ;;
+         *rpmfusion*) echo rpmfusion-free-release ;;
          *VENDOR*) printf 'kerio\tKerio Technologies\nbash\tRocky Enterprise Software Foundation\n' ;;
-         *ARCH*) printf 'spax\t1.5.3-13.el8.x86_64\nmailx\t12.5-30.el8_10.x86_64\nlibcroco\t0.6-4.el8_2.x86_64\n'
-                 printf 'bash\t5.1.8-9.el9.x86_64\ngpg-pubkey\t1-1.el8\n' ;;
+         *RSAHEADER*) printf 'bash\tRSA/SHA256, Mon 01 Jan 2024, Key ID 15af5dac6d745a60\n'
+                      printf 'x264-libs\tRSA/SHA1, Tue 08 Jan 2019, Key ID 979f0c69158b3811\n'
+                      printf 'ffmpeg-libs\tRSA/SHA1, Tue 08 Jan 2019, Key ID 979f0c69158b3811\n'
+                      printf 'oldsha\tRSA/SHA1, Tue 08 Jan 2019, Key ID 979f0c69158b3811\n'
+                      printf 'gone-pkg\tRSA/SHA1, Tue 08 Jan 2019, Key ID 979f0c69158b3811\n'
+                      printf 'rpmfusion-free-release\tRSA/SHA1, Tue 29 Jan 2019, Key ID 979f0c69158b3811\n'   # swapped
+                      printf 'gpg-pubkey\t(none)\nunsigned\t(none)\n' ;;
+         # --nosignature: every package; plain rpm -qa (EL9) skips the SHA-1 signed x264-libs
+         *nosignature*) printf 'spax\t1.5.3-13.el8.x86_64\nmailx\t12.5-30.el8_10.x86_64\nlibcroco\t0.6-4.el8_2.x86_64\n'
+                        printf 'bash\t5.1.8-9.el9.x86_64\ngpg-pubkey\t1-1.el8\nnotel8\t1-1.el80.x86_64\n'
+                        printf 'python2-pip-wheel\t9.0.3-22.module+el8.10.0+1234+abcd.noarch\n'
+                        printf 'ilmbase\t2.2.0-13.el8.x86_64\nx264-libs\t0.157-12.20190717git3759fcb.el8.x86_64\n' ;;
+         *"NAME} "*) echo 'spax mailx libcroco bash gpg-pubkey notel8 python2-pip-wheel ilmbase ' ;;
        esac ;;
   -e) case "$*" in
+        *--test*ilmbase*) echo 'error: Failed dependencies:'
+                          echo '	libIex-2_2.so.12()(64bit) is needed by (installed) ImageMagick-libs-6.9.13.25-1.el9.x86_64'
+                          echo '	ilmbase is needed by (installed) spax-1.5.3-13.el8.x86_64'; exit 1 ;;
+        *--test*spax*foo*) exit 0 ;;
         *--test*spax*) echo 'error: Failed dependencies:'; echo '	spax is needed by (installed) foo-1-1.el9.x86_64'; exit 1 ;;
         *--test*) exit 0 ;;
         *python39*) touch "$D/python39-gone" ;;
@@ -798,7 +822,8 @@ case "$1" in
         --qf) case "$4" in rocky-release) echo 8.10 ;; gpg-pubkey-*) echo "$4" ;; esac ;;
         gpg-pubkey) printf 'gpg-pubkey-2f86d6a1-5cf7cefb\t2f86d6a1\tgpg(Fedora EPEL (8))\n'
                     printf 'gpg-pubkey-350d275d-6279464b\t350d275d\tgpg(Rocky 9)\n'
-                    printf 'gpg-pubkey-a14fe591-578876fd\ta14fe591\tgpg(Zabbix old)\n' ;;
+                    printf 'gpg-pubkey-a14fe591-578876fd\ta14fe591\tgpg(Zabbix old)\n'
+                    printf 'gpg-pubkey-158b3811-5c33874c\t158b3811\tgpg(RPM Fusion free repository for EL (8) <x@y>)\n' ;;
       esac ;;
 esac
 case "$*" in *--nodeps*iptables-ebtables*) touch "$D/ebtables-gone" ;; esac
@@ -813,8 +838,10 @@ case "$*" in
 Dependencies resolved.
 Installing:
  python3                       x86_64   3.9.25-17.el9_9               hm-baseos      24 k
+     replacing  oldsha.x86_64 1-1.el8
 Upgrading:
  bash                          x86_64   5.1.8-9.el9                   hm-baseos     1.6 M
+ ffmpeg-libs                   x86_64   6.1.2-1.el9                   rpmfusion-free-updates  7 M
  a-very-long-package-name-that-wraps-the-table
                                noarch   1.0-1.el9                     hm-appstream   10 k
 Removing dependent packages:
@@ -826,7 +853,9 @@ Operation aborted.
 EOF
     exit 1 ;;
   *--downloadonly*) mkdir -p "$dir"; touch "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
-  *repoquery*) echo https://dl.example/rocky-release-9.9-1.0.el9.noarch.rpm
+  *--installed*) printf 'gone-pkg rpmfusion-free-updates\niptables baseos\n' ;;
+  *repoquery*) echo https://dl.example/rpmfusion-free-release-9-1.noarch.rpm
+               echo https://dl.example/rocky-release-9.9-1.0.el9.noarch.rpm
                echo https://dl.example/rocky-repos-9.9-1.0.el9.noarch.rpm
                echo https://dl.example/epel-release-9-11.el9.noarch.rpm ;;
 esac
@@ -857,21 +886,41 @@ esac
         repos = {l.split("\t")[0]: l.split("\t")[1] for l in sh("repos", "8").splitlines()}
         self.assertEqual(repos, {"baseos": "os", "powertools": "powertools", "epel": "epel", "zabbix": "hardcoded",
                                  "zabbix-non-supported": "hardcoded", "docker-ce-stable": "releasever",
-                                 "erlang": "hardcoded", "old": "hardcoded", "plain": "plain"})
+                                 "erlang": "hardcoded", "old": "hardcoded", "plain": "plain",
+                                 "rpmfusion-free-updates": "hardcoded"})                 # ?repo=…-released-8
         self.assertEqual(sh("conflicts"), "python39\tpython39 python39-six\tremovable\nebtables\tiptables-ebtables\n")
         self.assertEqual(sh("vendor"), "kerio\tlibcrypt.so.1\tlibxcrypt-compat\nkerio\tlibssl.so.1.1\tcompat-openssl11\n")
         self.assertEqual(sh("piptools"), "/usr/local/bin/certbot\t/usr/bin/python3.9\n")
         self.assertEqual(sh("keys", "8"), "gpg-pubkey-2f86d6a1-5cf7cefb\tel8,sha1,nofile\tgpg(Fedora EPEL (8))\n"
                                           "gpg-pubkey-350d275d-6279464b\tok\tgpg(Rocky 9)\n"
-                                          "gpg-pubkey-a14fe591-578876fd\tnofile\tgpg(Zabbix old)\n")
-        self.assertEqual(sh("leftovers", "8").splitlines(), ["libcroco\t0.6-4.el8_2.x86_64", "mailx\t12.5-30.el8_10.x86_64",
-                                                             "spax\t1.5.3-13.el8.x86_64"])
-        self.assertEqual(sh("removable", "8", "spax", "libcroco", "python2-*-wheel").split(), ["libcroco"])   # spax is needed
+                                          "gpg-pubkey-a14fe591-578876fd\tnofile\tgpg(Zabbix old)\n"
+                                          "gpg-pubkey-158b3811-5c33874c\tel8,nofile\t"
+                                          "gpg(RPM Fusion free repository for EL (8) <x@y>)\n")     # named EL (8)
+        # .el8 and module+el8 builds (not .el80), the SHA-1 signed one EL9's rpm skips marked, and what else needs
+        # each one, the other leftovers aside (GitHub issue #266)
+        self.assertEqual(sh("leftovers", "8").splitlines(), [
+            "ilmbase\t2.2.0-13.el8.x86_64\tneeded by ImageMagick-libs", "libcroco\t0.6-4.el8_2.x86_64\t",
+            "mailx\t12.5-30.el8_10.x86_64\t", "python2-pip-wheel\t9.0.3-22.module+el8.10.0+1234+abcd.noarch\t",
+            "spax\t1.5.3-13.el8.x86_64\tneeded by foo", "x264-libs\t0.157-12.20190717git3759fcb.el8.x86_64\thidden"])
+        self.assertEqual(sh("hidden"), "x264-libs\t0.157-12.20190717git3759fcb.el8.x86_64\n")
+        # accepted SHA-1 signed packages: what needs them joins when the upgrade removes it anyway, else blocked
+        self.assertEqual(sh("dropset", "foo,x", "spax").splitlines(), ["drop\tspax", "drop\tfoo"])
+        self.assertEqual(sh("dropset", "spax", "ilmbase").splitlines(), ["blocked\tilmbase\tImageMagick-libs"])
+        self.assertEqual(sh("dropset", "", "libcroco"), "drop\tlibcroco\n")
+        self.assertEqual(sh("removable", "8", "spax", "libcroco", "python2-*-wheel", "x264-*").split(),
+                         ["libcroco", "python2-pip-wheel"])     # spax is needed, x264-libs can't be erased by name
+        self.assertNotIn("rpm -qa --qf %{NAME}\t%{VERSION}", log.read_text())   # every rpm -qa reads --nosignature
         # the dry run: only the EL9 repositories (third-party ones rewritten, DISABLE switched off), the removals,
         # and the file conflicts of rpm --test minus those with packages the transaction removes anyway
         out = sh("dryrun", "8", "9", "rocky", "old", "test")
+        # removals of packages from another repository (gone-pkg from RPM Fusion; iptables is the distribution's), and
+        # the SHA-1 signed packages the transaction keeps (x264-libs; ffmpeg-libs is upgraded, oldsha replaced)
         self.assertEqual(out.splitlines(), ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
+                                            "foreign\tgone-pkg\trpmfusion-free-updates\tthird",
+                                            "hidden\tx264-libs\t158b3811",
                                             "download\tok", "conflict\tpython39-six\tpython3-six"])
+        self.assertIn("dnf -q --disablerepo=* repoquery --installed --qf %{name} %{from_repo} gone-pkg iptables",
+                      log.read_text())
         dnf = [l for l in log.read_text().splitlines() if l.startswith("dnf ") and "--assumeno" in l][0]
         for opt in ("--releasever=9", "--setopt=module_platform_id=platform:el9", "--exclude=iptables-legacy*",
                     "--allowerasing", "--nogpgcheck"):
@@ -883,7 +932,13 @@ esac
         self.assertIn("baseurl=https://dl.rockylinux.org/pub/rocky/$releasever/CRB/$basearch/os/", own)
         self.assertIn("[hm-epel]", own)
         self.assertEqual(sorted(p.name for p in tgt.iterdir()),
-                         ["docker-ce.repo", "hm-el-target.repo", "vendor.repo", "zabbix.repo"])   # no EL8 vendor files
+                         ["docker-ce.repo", "hm-el-target.repo", "rpmfusion-free-updates.repo", "vendor.repo",
+                          "zabbix.repo"])                                                 # no EL8 vendor files
+        fusion = (tgt / "rpmfusion-free-updates.repo").read_text()
+        self.assertIn("mirrorlist?repo=free-el-updates-released-9&arch=$basearch\n", fusion)
+        self.assertIn("mirrorlist?repo=free-el-updates-released-debug-9&arch=$basearch\n", fusion)
+        self.assertIn("#baseurl=http://download1.rpmfusion.org/free/el/updates/8/", fusion)  # comments stay
+        self.assertIn("RPM-GPG-KEY-rpmfusion-free-el-8\n", fusion)       # the swapped release package brings el-9
         self.assertIn("baseurl=https://repo.zabbix.com/zabbix/7.0/rhel/9/$basearch/", (tgt / "zabbix.repo").read_text())
         self.assertIn("gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX\n", (tgt / "zabbix.repo").read_text())
         vendor = (tgt / "vendor.repo").read_text()
@@ -895,14 +950,25 @@ esac
 
     def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
-        out = sh("prepare", "8", "9", "rocky", "plain")
-        self.assertEqual([l.split("\t")[1] for l in out.splitlines() if l.startswith("done\t")],
-                         ["module reset", "removed", "removed", "swapped", "rewritten", "rewritten", "enabled"])
+        out = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs")
+        done = [l.split("\t")[1:] for l in out.splitlines() if l.startswith("done\t")]
+        self.assertEqual([d[0] for d in done][:6], ["module reset", "removed", "removed", "removed", "swapped", "rewritten"])
+        self.assertEqual(sorted(tuple(d) for d in done if d[0] in ("rewritten", "disabled")), [
+            ("disabled", "/etc/yum.repos.d/rpmfusion-free-updates.repo"),   # disabled only: not reported as rewritten
+            ("disabled", "/etc/yum.repos.d/vendor.repo"),
+            ("rewritten", "/etc/yum.repos.d/rpmfusion-free-updates.repo"),  # the stub's swap leaves the EL8 file
+            ("rewritten", "/etc/yum.repos.d/vendor.repo"), ("rewritten", "/etc/yum.repos.d/zabbix.repo")])
+        self.assertEqual(done[-1][0], "enabled")
+        self.assertIn(["removed", "x264-libs"], done)                     # an accepted SHA-1 signed package
+        self.assertIn("rpmfusion-free-release-9-1.noarch.rpm", done[4][1])  # RPM Fusion swapped with the release
         calls = log.read_text().splitlines()
         order = [next(i for i, c in enumerate(calls) if c.startswith(p)) for p in
                  ("dnf -y -q module reset nodejs", "rpm -e python39 python39-six", "rpm -e --nodeps iptables-ebtables",
-                  "dnf -q --releasever=9", "rpm -Uvh --replacepkgs")]
+                  "rpm -e x264-libs", "dnf -q --releasever=9", "rpm -Uvh --replacepkgs")]
         self.assertEqual(order, sorted(order))
+        query = next(c for c in calls if c.startswith("dnf -q --releasever=9"))
+        self.assertIn("--setopt=skip_if_unavailable=True", query)
+        self.assertTrue(query.endswith("--location rocky-release rocky-repos rocky-gpg-keys epel-release rpmfusion-free-release"))
         repos = root / "etc/yum.repos.d"
         self.assertIn("/rhel/9/", (repos / "zabbix.repo").read_text())
         self.assertIn("/rhel/8/", (repos / "zabbix.repo.hm-el8").read_text())                # the original kept
@@ -911,9 +977,9 @@ esac
         self.assertEqual((repos / "docker-ce.repo").read_text().count("$releasever"), 1)    # untouched
         # a second run (after a failed transaction test) changes nothing the first one did: the stubbed rpm still
         # reports release 8, so the swap (and the CRB its repo file brings) comes again
-        again = sh("prepare", "8", "9", "rocky", "plain")
+        again = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs")
         self.assertEqual([l.split("\t")[1] for l in again.splitlines() if l.startswith("done\t")],
-                         ["module reset", "swapped", "enabled"])
+                         ["module reset", "removed", "swapped", "enabled"])   # the stub still lists x264-libs
         logf = root.parent / "sync.log"
         logf.write_text("old errors\n")
         sh("sync", "9", str(logf), "libxcrypt-compat")

@@ -11,48 +11,70 @@
 #   el-upgrade.sh keys FROM                        imported GPG keys: <nvr> TAB <flags> TAB <summary>
 #   el-upgrade.sh dryrun FROM TO VENDOR DISABLE [test]
 #                                                  dnf --assumeno distro-sync against the TO repositories only (temporary
-#                                                  cache, deleted afterwards): result/modular/remove/problem lines; with
-#                                                  test also downloads them and runs rpm --test for file conflicts
-#   el-upgrade.sh leftovers FROM                   packages still built for FROM: <name> TAB <version-release.arch>
+#                                                  cache, deleted afterwards): result/modular/remove/problem lines,
+#                                                  foreign TAB <pkg> TAB <repo> TAB <kind> for a removal of a package
+#                                                  installed from a repository that is not the distribution's, hidden
+#                                                  TAB <pkg> TAB <key> for a SHA-1 signed package the transaction leaves
+#                                                  as it is (TO's rpm skips its header); with test also downloads them
+#                                                  and runs rpm --test for file conflicts
+#   el-upgrade.sh leftovers FROM                   packages still built for FROM (.el8, module+el8): <name> TAB
+#                                                  <version-release.arch> TAB <note>: hidden (SHA-1 signed header TO's rpm
+#                                                  skips), needed by <pkg>… (other installed packages need it), or empty
+#   el-upgrade.sh hidden                           installed packages rpm skips (SHA-1 signed headers on TO):
+#                                                  <name> TAB <version-release.arch>
 #   el-upgrade.sh removable FROM PATTERN…          installed FROM packages matching the patterns that rpm -e --test allows
+#   el-upgrade.sh dropset REMOVES PKG…             the SHA-1 signed packages PKG… accepted for removal, with what needs
+#                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
+#                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
+#                                                  package the upgrade keeps needs one (rpm -e --test)
 #   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc newer than the file SINCE
 #
 # Changing (the upgrade itself, after the snapshot):
 #
-#   el-upgrade.sh prepare FROM TO VENDOR DISABLE   module streams reset, the known conflicting packages removed, the
-#                                                  release, repos and gpg-keys packages (and epel-release) swapped
-#                                                  for TO, hard-coded third-party URLs rewritten, CRB enabled
+#   el-upgrade.sh prepare FROM TO VENDOR DISABLE [REMOVE]
+#                                                  module streams reset, the known conflicting packages and REMOVE
+#                                                  (comma-separated, accepted SHA-1 signed packages) removed, the
+#                                                  release, repos and gpg-keys packages (and epel-release, RPM Fusion's
+#                                                  release packages) swapped for TO, hard-coded third-party URLs
+#                                                  rewritten, DISABLE switched off, CRB enabled
 #   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then the
 #                                                  compat packages PKG… and rpm --rebuilddb; output to LOG (truncated)
 #   el-upgrade.sh leapp preupgrade|upgrade LOG     leapp in the transient unit (VMs: ELevate), output to LOG
 #
 # kind of a repository: os (the distribution's own), powertools (CRB on 9), epel, releasever (third-party, uses
-# $releasever: works as is), hardcoded (third-party with el/8, rhel/8, RHEL_8, el8 … in its URL: rewritten),
-# plain (third-party without a release in its URL: kept). DISABLE: comma-separated repository ids switched off
+# $releasever: works as is), hardcoded (third-party with el/8, rhel/8, RHEL_8, el8 … in its URL path, or a
+# mirrorlist query value such as repo=free-el-updates-released-8: rewritten), plain (third-party without a release
+# in its URL: kept). DISABLE: comma-separated repository ids switched off
 # (enabled=0, marked #hm-disabled) for the dry run and the upgrade, e.g. a third-party repository with no EL9 build.
 # A rewritten file keeps its original next to it as <file>.hm-el<FROM> (not read by dnf). VENDOR: rocky|almalinux.
-# HM_EL_ROOT (default /) lets tests run the file-based parts on a copy, with rpm, dnf and gpg stubbed in PATH.
+# rpm's warnings go to /dev/null: on TO it warns about every SHA-1 signed header, and Ansible's script module would
+# read them as output. HM_EL_ROOT (default /) lets tests run the file-based parts on a copy, with rpm, dnf and gpg
+# stubbed in PATH.
 set -eu
 root=${HM_EL_ROOT:-}
 repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|removable|review|prepare|sync|leapp …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removable|review|prepare|sync|leapp …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
 
-# the hard-coded release in a URL: /el/8/, /rhel/8/, /centos/8/, /RHEL_8/, /el8/ … (path segments only)
-hard_re() { echo "/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/$1(/|\$)|/(el|EL|rhel|RHEL)_$1(/|\$)|/(el|rhel|centos)$1(/|\$)"; }
+# the hard-coded release in a URL: path segments /el/8/, /el/updates/8/, /rhel/8/, /centos/8/, /RHEL_8/, /el8/ …,
+# or a query value ending in it: ?repo=free-el-updates-released-8&…, ?release=8 (RPM Fusion's mirrorlist, GitHub #266)
+hard_re() {
+  echo "/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/([a-z]+/)?$1(/|\$)|/(el|EL|rhel|RHEL)_$1(/|\$)|/(el|rhel|centos)$1(/|\$)|[?&][A-Za-z_]+=([^&#]*[-_]|[^&#]*(el|EL))?$1(&|\$)"
+}
 
-rewrite_file() {   # FROM TO FILE: hard-coded release paths on URL lines move to TO
+rewrite_file() {   # FROM TO FILE: hard-coded releases on URL lines move to TO (a query value only on mirrorlist/metalink)
   sed -E \
     -e "/^[[:space:]]*(baseurl|mirrorlist|metalink|gpgkey)[[:space:]]*=|^[[:space:]]+[a-z]+:\\//{
-          s#/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/$1(/|\$)#/\\1/$2\\2#g
+          s#/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/([a-z]+/)?$1(/|\$)#/\\1/\\2$2\\3#g
           s#/(el|EL|rhel|RHEL)_$1(/|\$)#/\\1_$2\\2#g
           s#/(el|rhel|centos)$1(/|\$)#/\\1$2\\2#g
-        }" "$3"
+        }" \
+    -e "/^[[:space:]]*(mirrorlist|metalink)[[:space:]]*=/s#([?&][A-Za-z_]+=([^&#]*[-_]|[^&#]*(el|EL))?)$1(&|\$)#\\1$2\\4#g" "$3"
 }
 
 disable_sections() {   # IDS(comma) FILE: enabled=0 in those sections
@@ -105,6 +127,25 @@ file_kind() {   # FILE → os | epel | third
   esac
 }
 
+repo_file() {   # ID → the repository file that defines it, enabled or not
+  for f in "$repodir"/*.repo; do
+    [ -f "$f" ] || continue
+    if awk -v id="$1" '/^[ \t]*\[[^]]+\][ \t]*$/ { s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); if (s == id) { hit = 1; exit } }
+                       END { exit !hit }' "$f"; then echo "$f"; return 0; fi
+  done
+  return 1
+}
+
+origin_kind() {   # REPO (dnf's from_repo of an installed package) → os | epel | third | local | gone
+  case $1 in anaconda|System|@System|'<unknown>'|'') echo os; return 0 ;; commandline|@commandline) echo local; return 0 ;; esac
+  if f=$(repo_file "$1"); then file_kind "$f"; return 0; fi
+  # a distribution repository renamed since (CentOS BaseOS → baseos, a migration to Rocky or Alma)
+  case $(echo "$1" | tr 'A-Z' 'a-z') in
+    baseos|appstream|powertools|crb|extras|plus|devel|ha|resilientstorage|rt|nfv|centosplus|fasttrack|cr|base|updates) echo os ;;
+    *) echo gone ;;
+  esac
+}
+
 repos() {   # FROM
   re=$(hard_re "$1")
   for f in "$repodir"/*.repo; do
@@ -133,6 +174,10 @@ vendor_urls() {   # VENDOR → name TAB baseurl lines of the TO repositories ($r
   esac
   for r in BaseOS AppStream CRB; do printf 'hm-%s\t%s/%s/$basearch/os/\n' "$(echo $r | tr 'A-Z' 'a-z')" "$b" "$r"; done
 }
+
+# RPM Fusion's repository files hard-code the release (…-released-8, RPM-GPG-KEY-rpmfusion-free-el-8): prepare swaps
+# these release packages for the TO ones, which bring the TO files and keys (GitHub issue #266)
+third_release() { rpm -qa --qf '%{NAME}\n' 'rpmfusion-*-release*' 2>/dev/null | sort -u; }
 
 has_epel() { for f in "$repodir"/*.repo; do [ -f "$f" ] && [ "$(file_kind "$f")" = epel ] && return 0; done; return 1; }
 
@@ -164,11 +209,19 @@ parse_dnf() {   # the output of dnf --assumeno distro-sync → result/modular/re
     err { if (n++ < 40) { l = $0; sub(/^[ \t]+/, "", l); if (l != "") print "problem\t" l }; next }
     /nothing provides module\(platform:el/ { modular++ }
     /^[A-Z][A-Za-z ]*:$/ { sec = $0; next }
+    /^[ \t]+replacing[ \t]/ { n = $2; sub(/\.[^.]*$/, "", n); print "change\t" n; next }
     sec ~ /^Removing/ && /^ [^ ]/ { print "remove\t" $1 }
+    sec ~ /^(Upgrading|Downgrading|Reinstalling)/ && /^ [^ ]/ { print "change\t" $1 }
     END { print "modular\t" modular + 0; print "result\t" ((ok && !err) ? "ok" : "failed") }'
 }
 
 nevra_name() { awk '{ n = $0; sub(/\.[^.]*$/, "", n); sub(/-[^-]*$/, "", n); sub(/-[^-]*$/, "", n); print n }'; }
+
+sha1_pkgs() {   # installed packages whose header is signed with SHA-1: <name> TAB <key id>
+  rpm -qa --qf '%{NAME}\t%|RSAHEADER?{%{RSAHEADER:pgpsig}}:{%|DSAHEADER?{%{DSAHEADER:pgpsig}}:{(none)}|}|\n' 2>/dev/null |
+    awk -F'\t' '$1 != "gpg-pubkey" && $2 ~ /\/SHA1,/ { k = $2; sub(/.*Key ID /, "", k); print $1 "\t" substr(k, length(k) - 7) }' |
+    sort -u
+}
 
 dryrun() {   # FROM TO VENDOR DISABLE [test]
   tmp=$(mktemp -d "${HM_EL_TMP:-/var/tmp}/hm-el-dryrun.XXXXXX")
@@ -180,7 +233,23 @@ dryrun() {   # FROM TO VENDOR DISABLE [test]
          --setopt=persistdir="$tmp/persist" --setopt=logdir="$tmp" --setopt=module_platform_id="platform:el$2" \
          --exclude='iptables-legacy*' --nogpgcheck --noplugins --allowerasing
   LC_ALL=C dnf "$@" --assumeno distro-sync > "$tmp/out" 2>&1 || true
-  parse_dnf < "$tmp/out" | tee "$tmp/parsed"
+  parse_dnf < "$tmp/out" > "$tmp/parsed"
+  grep -v '^change	' "$tmp/parsed" || true
+  awk -F'\t' '$1 == "remove" { print $2 }' "$tmp/parsed" | sort -u > "$tmp/removed"
+  { awk -F'\t' '$1 == "remove" || $1 == "change" { print $2 }' "$tmp/parsed"; third_release; } | sort -u > "$tmp/changed"
+  # a removal of a package from another repository: one with no TO build here (or disabled)
+  if [ -s "$tmp/removed" ]; then
+    # shellcheck disable=SC2046
+    LC_ALL=C dnf -q --disablerepo='*' repoquery --installed --qf '%{name} %{from_repo}' $(cat "$tmp/removed") 2>/dev/null |
+      sort -u | while read -r n r; do
+        k=$(origin_kind "$r")
+        [ "$k" = os ] || printf 'foreign\t%s\t%s\t%s\n' "$n" "$r" "$k"
+      done
+  fi
+  # a SHA-1 signed package the transaction neither upgrades nor removes: TO's rpm skips its header
+  sha1_pkgs | while IFS="$(printf '\t')" read -r n k; do
+    grep -qxF "$n" "$tmp/changed" || printf 'hidden\t%s\t%s\n' "$n" "$k"
+  done
   grep -q '^result	ok' "$tmp/parsed" && [ "$test" = test ] || return 0
   # file conflicts show only at the transaction test: download the set, then rpm --test (nothing installed)
   if ! LC_ALL=C dnf "$@" -y --downloadonly --downloaddir="$tmp/rpms" distro-sync > "$tmp/dl" 2>&1; then
@@ -188,7 +257,6 @@ dryrun() {   # FROM TO VENDOR DISABLE [test]
     return 0
   fi
   ls "$tmp"/rpms/*.rpm >/dev/null 2>&1 || { printf 'download\tnone\n'; return 0; }
-  awk -F'\t' '$1 == "remove" { print $2 }' "$tmp/parsed" > "$tmp/removed"
   LC_ALL=C rpm -U --test --nodeps --nosignature --nodigest --noplugins --oldpackage --replacepkgs "$tmp"/rpms/*.rpm \
     > "$tmp/test" 2>&1 || true
   printf 'download\tok\n'
@@ -218,7 +286,7 @@ conflicts() {
 }
 
 vendor() {
-  rpm -qa --qf '%{NAME}\t%{VENDOR}\n' | while IFS="$(printf '\t')" read -r name ven; do
+  rpm -qa --qf '%{NAME}\t%{VENDOR}\n' 2>/dev/null | while IFS="$(printf '\t')" read -r name ven; do
     case $ven in *Rocky*|*AlmaLinux*|*CloudLinux*|*Fedora*|*CentOS*|*'Red Hat'*) continue ;; esac
     rpm -q --requires "$name" 2>/dev/null | awk -v p="$name" '
       { l = $1; c = "" }
@@ -262,14 +330,49 @@ keys() {   # FROM
   rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{VERSION}\t%{SUMMARY}\n' 2>/dev/null | grep '^gpg-pubkey' |
   while IFS="$(printf '\t')" read -r nvr ver summary; do
     flags=""
-    case $old in *" $ver "*) flags="el$1" ;; esac
+    case $old in
+      *" $ver "*) flags="el$1" ;;
+      # a key that names the release: gpg(RPM Fusion free repository for EL (8) …), EL8, RHEL 8
+      *) if printf '%s\n' "$summary" | grep -Eq "(^|[^A-Za-z])(EL|RHEL|EPEL)[ -]?(\\($1\\)|$1([^0-9.]|\$))"; then flags="el$1"; fi ;;
+    esac
     if rpm -q --qf '%{DESCRIPTION}' "$nvr" 2>/dev/null | sha1_key "$g"; then flags="${flags:+$flags,}sha1"; fi
     case $ids in *" $ver "*) ;; *) flags="${flags:+$flags,}nofile" ;; esac
     printf '%s\t%s\t%s\n' "$nvr" "${flags:-ok}" "$summary"
   done
 }
 
-leftovers() { rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}.%{ARCH}\n' | awk -F'\t' -v t=".el$1" 'index($2, t) && $1 != "gpg-pubkey"' | sort; }
+visible() { printf ' %s ' "$(rpm -qa --qf '%{NAME} ' 2>/dev/null)"; }   # the names rpm lists (not the skipped headers)
+
+# every package built for FROM: .el8, .el8_10, module+el8.10.0+…; --nosignature: also the ones TO's rpm skips
+built_for() {
+  rpm -qa --nosignature --nodigest --qf '%{NAME}\t%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null |
+    awk -F'\t' -v re="[.+]el$1([._+]|\$)" '$1 != "gpg-pubkey" && $2 ~ re' | sort -u
+}
+
+leftovers() {   # FROM
+  all=$(built_for "$1")
+  [ -n "$all" ] || return 0
+  vis=$(visible)
+  names=" $(printf '%s\n' "$all" | cut -f1 | tr '\n' ' ') "
+  printf '%s\n' "$all" | while IFS="$(printf '\t')" read -r n v; do
+    case $vis in
+      *" $n "*)   # what else needs it, leftovers aside: not removable alone
+        need=$(LC_ALL=C rpm -e --test "$n" 2>&1 | sed -n 's/.* is needed by (installed) //p' | nevra_name | sort -u |
+               while read -r d; do case $names in (*" $d "*) ;; (*) printf '%s ' "$d" ;; esac; done)
+        note=${need:+needed by ${need% }} ;;
+      *) note=hidden ;;
+    esac
+    printf '%s\t%s\t%s\n' "$n" "$v" "$note"
+  done
+}
+
+hidden() {
+  vis=$(visible)
+  rpm -qa --nosignature --nodigest --qf '%{NAME}\t%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null | sort -u |
+    while IFS="$(printf '\t')" read -r n v; do
+      case $vis in *" $n "*) ;; *) [ "$n" = gpg-pubkey ] || printf '%s\t%s\n' "$n" "$v" ;; esac
+    done
+}
 
 matching() {   # NAME PATTERN…: print NAME when a shell pattern matches it
   n=$1; shift
@@ -283,7 +386,10 @@ matching() {   # NAME PATTERN…: print NAME when a shell pattern matches it
 
 removable() {   # FROM PATTERN…: the installed FROM packages matching a pattern, minus what other packages still need
   from=$1; shift
-  cand=$(leftovers "$from" | cut -f1 | while read -r n; do matching "$n" "$@"; done | sort -u | tr '\n' ' ')
+  vis=$(visible)   # a hidden package can't be erased by name: leftovers reports it
+  cand=$(built_for "$from" | cut -f1 | while read -r n; do
+           case $vis in (*" $n "*) matching "$n" "$@" ;; esac
+         done | sort -u | tr '\n' ' ')
   i=0
   while [ -n "${cand% }" ] && [ $i -lt 8 ]; do
     # shellcheck disable=SC2086
@@ -303,11 +409,33 @@ removable() {   # FROM PATTERN…: the installed FROM packages matching a patter
   for n in $cand; do echo "$n"; done
 }
 
+dropset() {   # REMOVES PKG…
+  rmv=",$1,"; shift
+  set=" $* " i=0
+  while [ $i -lt 8 ]; do
+    # shellcheck disable=SC2086
+    out=$(LC_ALL=C rpm -e --test $set 2>&1) && break
+    deps=$(printf '%s\n' "$out" | sed -n 's/.* is needed by (installed) //p' | nevra_name | sort -u)
+    [ -n "$deps" ] || { printf 'blocked\t%s\t%s\n' "$(echo $set)" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"; return 0; }
+    added=no
+    for d in $deps; do
+      case $set in *" $d "*) continue ;; esac
+      case $rmv in
+        *",$d,"*) set="$set$d " added=yes ;;
+        *) printf 'blocked\t%s\t%s\n' "$(echo $set)" "$d"; return 0 ;;
+      esac
+    done
+    [ $added = yes ] || { printf 'blocked\t%s\t%s\n' "$(echo $set)" "$(echo $deps)"; return 0; }
+    i=$((i + 1))
+  done
+  for p in $set; do printf 'drop\t%s\n' "$p"; done
+}
+
 review() { find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) -newer "$1" 2>/dev/null | sed "s#^$root##" | sort; }
 
 # --- the upgrade --------------------------------------------------------------------------------------------------
-prepare() {   # FROM TO VENDOR DISABLE
-  from=$1 to=$2 ven=$3 dis=$4
+prepare() {   # FROM TO VENDOR DISABLE [REMOVE]
+  from=$1 to=$2 ven=$3 dis=$4 drop=$(echo "${5:-}" | tr ',' ' ')
   epel=no; has_epel && epel=yes
   crb=$epel
   repos "$from" | awk -F'\t' '$2 == "powertools"' | grep -q . && crb=yes
@@ -324,16 +452,28 @@ prepare() {   # FROM TO VENDOR DISABLE
   if rpm -q iptables-ebtables >/dev/null 2>&1; then
     rpm -e --nodeps iptables-ebtables && printf 'done\tremoved\tiptables-ebtables (--nodeps)\n'
   fi
+  gone=""   # SHA-1 signed packages accepted for removal (el_allow_remove): TO's rpm could not see them any more
+  for p in $drop; do rpm -q "$p" >/dev/null 2>&1 && gone="$gone $p"; done
+  if [ -n "$gone" ]; then
+    # shellcheck disable=SC2086
+    rpm -e $gone && printf 'done\tremoved\t%s\n' "${gone# }"
+  fi
   if [ "$(rpm -q --qf '%{VERSION}' "$ven-release" 2>/dev/null | cut -d. -f1)" != "$to" ]; then
     tmp=$(mktemp -d "${HM_EL_TMP:-/var/tmp}/hm-el-release.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT INT TERM
-    targetrepos "$from" "$to" "$ven" "$dis" "$tmp/repos.d"
+    # every repository, the disabled ones too: their release packages (RPM Fusion) are swapped all the same
+    targetrepos "$from" "$to" "$ven" "" "$tmp/repos.d"
     pkgs="$ven-release $ven-repos $ven-gpg-keys"
     [ $epel = yes ] && pkgs="$pkgs epel-release"
+    third=$(third_release | tr '\n' ' ')
     # shellcheck disable=SC2086
     LC_ALL=C dnf -q --releasever="$to" --setopt=reposdir="$tmp/repos.d" --setopt=cachedir="$tmp/cache" \
-      --setopt=persistdir="$tmp/persist" --noplugins repoquery --latest-limit=1 --location $pkgs > "$tmp/urls"
+      --setopt=persistdir="$tmp/persist" --setopt=skip_if_unavailable=True --noplugins \
+      repoquery --latest-limit=1 --location $pkgs $third > "$tmp/urls"
     grep -q "/$ven-release-$to" "$tmp/urls" || { echo "no $ven-release $to found in the $to repositories" >&2; exit 1; }
+    for p in $third; do
+      grep -q "/$p-$to[-.]" "$tmp/urls" || { echo "no $p $to found in the $to repositories (RPM Fusion)" >&2; exit 1; }
+    done
     while read -r u; do
       case $u in http*://*) curl -fsSL -o "$tmp/${u##*/}" "$u" ;; esac
     done < "$tmp/urls"
@@ -343,11 +483,18 @@ prepare() {   # FROM TO VENDOR DISABLE
   for f in "$repodir"/*.repo; do
     [ -f "$f" ] && [ "$(file_kind "$f")" = third ] || continue
     rewrite_file "$from" "$to" "$f" > "$f.hm-new"
-    if [ -n "$dis" ]; then disable_sections "$dis" "$f.hm-new" > "$f.hm-new2"; mv "$f.hm-new2" "$f.hm-new"; fi
-    if cmp -s "$f" "$f.hm-new"; then rm -f "$f.hm-new"; continue; fi
+    rw=no off=no
+    cmp -s "$f" "$f.hm-new" || rw=yes
+    if [ -n "$dis" ]; then
+      disable_sections "$dis" "$f.hm-new" > "$f.hm-new2"
+      cmp -s "$f.hm-new" "$f.hm-new2" || off=yes
+      mv "$f.hm-new2" "$f.hm-new"
+    fi
+    if [ $rw = no ] && [ $off = no ]; then rm -f "$f.hm-new"; continue; fi
     [ -e "$f.hm-el$from" ] || cp -p "$f" "$f.hm-el$from"
     cat "$f.hm-new" > "$f" && rm -f "$f.hm-new"
-    printf 'done\trewritten\t%s\n' "${f#"$root"}"
+    [ $rw = no ] || printf 'done\trewritten\t%s\n' "${f#"$root"}"
+    [ $off = no ] || printf 'done\tdisabled\t%s\n' "${f#"$root"}"
   done
   if [ $crb = yes ]; then
     for f in "$repodir"/*.repo; do
@@ -400,7 +547,9 @@ case $mode in
   targetrepos) [ $# -ge 5 ] || usage; targetrepos "$@" ;;
   dryrun) [ $# -ge 4 ] || usage; dryrun "$@" ;;
   leftovers) [ $# -ge 1 ] || usage; leftovers "$1" ;;
+  hidden) hidden ;;
   removable) [ $# -ge 2 ] || usage; removable "$@" ;;
+  dropset) [ $# -ge 2 ] || usage; dropset "$@" ;;
   review) [ $# -ge 1 ] || usage; review "$1" ;;
   prepare) [ $# -ge 4 ] || usage; prepare "$@" ;;
   sync) [ $# -ge 2 ] || usage; sync "$@" ;;
