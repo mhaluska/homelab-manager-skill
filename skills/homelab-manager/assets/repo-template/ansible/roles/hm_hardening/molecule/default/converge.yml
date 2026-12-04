@@ -12,6 +12,11 @@
       ansible.builtin.package:
         name: "{{ ['openssh-server', 'openssh-clients'] if ansible_facts.os_family == 'RedHat' else ['openssh-server'] }}"
         state: present
+
+    - name: SSH host keys (a real host makes them when sshd first starts)
+      ansible.builtin.command: ssh-keygen -A
+      args:
+        creates: /etc/ssh/ssh_host_ed25519_key
   vars:
     hm_hardening_os: true
     hm_hardening_ssh: true
