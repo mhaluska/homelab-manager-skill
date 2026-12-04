@@ -2393,6 +2393,14 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
     "eaff90db656cb671e085a3c085a9538e1571a53dbffd2be8a5c833712845c7f4": "roles/zabbix_agent2/tasks/linux.yml",
 }
+# Shell scripts of check_mode: false tasks reviewed as reads, by the SHA-256 of the task's command text exactly as
+# written (Jinja included: its variables come from the repository's data, and -e can't set them, extra_vars_ok):
+# loops and `$(…)` the remote-read rules don't parse, wherever a role or playbook uses them.
+REVIEWED_READ_SCRIPTS: dict[str, str] = {
+    "c5c48fb46270fd3e0d04b5835d260723c6275b3e939bf615a46f1071655f6224": "roles/hm_firewall/tasks/main.yml: Firewall services active now",
+    "b835008b63308817739d609e36c41ff3c8d9c57e447474d9ac37aee1327a2ecf": "roles/hm_hardening/tasks/ssh.yml: Accounts with a password and a login shell but no SSH key",
+    "b7d8c0cb755495da732fe83c05e3f24409963999d3b8ea1f6f5b1955f5b0331c": "roles/hm_storage/tasks/signature.yml: Signatures on {{ hm_storage_dev }}",
+}
 ROUTEROS_COMMAND_PLAYBOOK = "playbooks/routeros-command.yml"   # its routeros_commands are checked (routeros_play_read)
 
 # task keywords: everything else in a task is its module
@@ -2435,9 +2443,9 @@ def _jinja_words(text: str) -> str | None:
     return JINJA_EXPR_RE.sub("HMVAR", text)
 
 
-def _task_command(name: str, value, task: dict) -> str | None:
+def _task_command(name: str, value, task: dict, raw: bool = False) -> str | None:
     """The command line of a command, shell or raw task; None when it can't be read (argv built by Jinja, stdin,
-    another shell)."""
+    another shell). raw: as written, Jinja and all."""
     args = dict(task["args"]) if isinstance(task.get("args"), dict) else {}
     if isinstance(value, dict):
         args.update(value)
@@ -2453,7 +2461,9 @@ def _task_command(name: str, value, task: dict) -> str | None:
             value = " ".join(shlex.quote(str(x)) for x in argv)
         else:
             value = args.get("cmd")
-    return _jinja_words(value) if isinstance(value, str) else None
+    if not isinstance(value, str):
+        return None
+    return value if raw else _jinja_words(value)
 
 
 def task_reads(task, ctx: "ReadContext | None") -> bool:
@@ -2482,6 +2492,9 @@ def task_reads(task, ctx: "ReadContext | None") -> bool:
     if not _changed_false(task):
         return False
     if name in ("command", "shell", "raw"):
+        written = _task_command(name, value, task, raw=True)
+        if written is not None and hashlib.sha256(written.encode()).hexdigest() in REVIEWED_READ_SCRIPTS:
+            return True
         command = _task_command(name, value, task)
         return command is not None and remote_readonly(command, ctx)
     if module == "community.routeros.command":
@@ -2585,7 +2598,8 @@ def playbook_check_mode(playbook: Path, repo: Path, ctx: "ReadContext | None" = 
         for name, d in roles.items():
             if name not in scanned_roles and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text):
                 scanned_roles.add(name)
-                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")]
+                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")
+                         and "molecule" not in p.relative_to(d).parts]   # role tests: no part of a run
     return state, labels
 
 
@@ -2732,7 +2746,7 @@ def _kubectl(args: list[str], ctx: ReadContext) -> bool:
 
 # files a remote read may print: logs, kernel state and a few system files; never keys, passwords or the environment
 REMOTE_FILES_OK = ("/var/log/", "/proc/", "/sys/", "/etc/pve/", "/etc/apt/sources.list", "/etc/os-release",
-                   "/etc/ssh/sshd_config",
+                   "/etc/ssh/sshd_config", "/etc/sudoers",
                    "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/fstab", "/etc/network/interfaces",
                    "/etc/debian_version", "/etc/redhat-release", "/etc/timezone")
 REMOTE_FILES_DENY_RE = re.compile(r"(?i)priv|secret|passw|token|credential|key|\.pem|\.psk|shadow|environ|auth|"
@@ -2785,6 +2799,11 @@ def _ip(words: list[str], globs: list[bool]) -> bool:
     changes = {"add", "del", "delete", "change", "replace", "set", "flush", "append", "prepend", "save", "restore",
                "exec", "netns"}
     return bool(pos) and pos[0] in objects and not set(pos) & changes
+
+
+def _sh_c(words: list[str], globs: list[bool]) -> bool:
+    """sh -c '<a command that only reads>' (no arguments after it)."""
+    return len(words) == 2 and words[0] == "-c" and remote_readonly(words[1], None)
 
 
 def _pct(words: list[str], globs: list[bool]) -> bool:
@@ -2896,6 +2915,19 @@ REMOTE_READS = {
     "apt-mark": _verbs("showhold", "showauto", "showmanual"), "ufw": lambda w, g: w[:1] == ["status"],
     "sshd": lambda w, g: w in (["-T"], ["-t"]), "lvs": _remote_any, "vgs": _remote_any, "pvs": _remote_any,
     "needs-restarting": lambda w, g: w in ([], ["-r"], ["-s"]), "test": _remote_any,
+    "sh": _sh_c, "bash": _sh_c, "command": lambda w, g: bool(w) and w[0] in ("-v", "-V"),
+    "firewall-cmd": lambda w, g: bool(w) and all(re.fullmatch(r"--(state|list-[\w-]+|get-[\w-]+|query-[\w-]+(=\S+)?|"
+                                                              r"zone=[\w-]+|permanent)", a) for a in w),
+    "printenv": lambda w, g: bool(w) and all(re.fullmatch(r"SSH_(CLIENT|CONNECTION|TTY)", a) for a in w),
+    "nft": lambda w, g: _options_ok(w, ("-f", "--file", "-i", "--interactive"))
+    and [a for a in w if not a.startswith("-")][:1] == ["list"],
+    "aa-status": _remote_any, "getenforce": _remote_none, "sestatus": _remote_any, "findmnt": _remote_any,
+    "blkid": _remote_any, "pacman": lambda w, g: bool(w) and re.fullmatch(r"-Q\w*", w[0]) is not None,
+    "zypper": lambda w, g: [a for a in w if not a.startswith("-")][:1] in (
+        ["locks"], ["ll"], ["search"], ["se"], ["info"], ["if"], ["list-updates"], ["lu"], ["repos"], ["lr"]),
+    "swapon": lambda w, g: any(a.startswith("--show") or a == "-s" for a in w),
+    "readlink": _remote_any, "getent": lambda w, g: bool(w) and w[0] in ("passwd", "group", "hosts"),
+    "rpm": lambda w, g: bool(w) and re.fullmatch(r"-q\w*", w[0]) is not None,
     "smartctl": _smartctl, "sensors": _remote_none, "timedatectl": _verbs("status", "show"),
     "hostnamectl": lambda w, g: not w or w == ["status"], "kubectl": lambda w, g: _kubectl(w, None),
 }

@@ -1577,6 +1577,10 @@ class ReadonlyTests(unittest.TestCase):
                       run.format("reads") + " -e probe=reboot", run.format("reads") + " -e @vars.yml",
                       run.format("reads") + " -v", run.format("reads") + " -e target=x -vvv",
                       "ansible-playbook ansible/playbooks/reads.yml"])
+        Path(role.parent, "molecule", "default").mkdir(parents=True)   # role tests: no part of a playbook run
+        Path(role.parent, "molecule", "default", "converge.yml").write_text(
+            "- hosts: all\n  tasks:\n    - ansible.builtin.command: reboot\n      check_mode: false\n")
+        self.check(allowed=[run.format("templated")])
         (role / "os-RedHat.yml").write_text("- ansible.builtin.command: reboot\n  changed_when: false\n"
                                             "  check_mode: false\n")   # every file of the role is scanned
         self.check(refused=[run.format("templated")])
@@ -1611,6 +1615,22 @@ class ReadonlyTests(unittest.TestCase):
                  if h not in guard.REVIEWED_CHECK_MODE_READS]
         self.assertEqual(stale, [], "\n" + "\n".join(stale))
         self.assertIn(guard.ROUTEROS_COMMAND_PLAYBOOK, current)
+        # REVIEWED_READ_SCRIPTS: each reviewed script is still a check_mode: false task's command in the template
+        scripts = set()
+        for f in ans.rglob("*.yml"):
+            if not guard.CHECK_MODE_OFF_RE.search(f.read_text()):
+                continue
+            off = []
+            guard._check_mode_off_tasks(guard.yaml_data(f), False, off)
+            for t in off:
+                mods = [k for k in t if k not in guard.TASK_KEYWORDS and not k.startswith("with_")]
+                name = guard._builtin_module(mods[0]) if len(mods) == 1 else None
+                if name in ("command", "shell", "raw"):
+                    text = guard._task_command(name, t[mods[0]], t, raw=True)
+                    if text is not None:
+                        scripts.add(hashlib.sha256(text.encode()).hexdigest())
+        gone = [label for h, label in guard.REVIEWED_READ_SCRIPTS.items() if h not in scripts]
+        self.assertEqual(gone, [], "changed or removed; review the new text and update its hash:\n" + "\n".join(gone))
 
     def test_remote_reads(self):  # GitHub issue #244, phase 4
         managed = {"pve1": {"ansible_host": "10.0.10.5"}, "router1": {"ansible_host": "10.0.10.2"}}
@@ -1630,6 +1650,10 @@ class ReadonlyTests(unittest.TestCase):
             "ssh pve1 'systemctl show --property=ActiveState x'", "ssh pve1 /usr/sbin/sshd -T",
             "ssh pve1 'dpkg --audit'", "ssh pve1 'apt-mark showhold'", "ssh pve1 lvs", "ssh pve1 'ufw status'",
             "ssh pve1 'grep -i include /etc/ssh/sshd_config'", "ssh pve1 'needs-restarting -r'",
+            "ssh pve1 'firewall-cmd --state'", "ssh pve1 'nft list table inet x'", "ssh pve1 getenforce",
+            "ssh pve1 'swapon --show=NAME --noheadings'", "ssh pve1 \"sh -c 'command -v zpool'\"",
+            "ssh pve1 'printenv SSH_CLIENT'", "ssh pve1 'rpm -qa'", "ssh pve1 'zypper --quiet locks'",
+            "ssh pve1 'pacman -Q x'", "ssh pve1 'findmnt -rno TARGET'", "ssh pve1 'aa-status --json'",
             "ansible all -m ping", "ansible pve -m setup -a 'filter=ansible_distribution*'",
             "ansible pve -m ansible.builtin.ping -i ansible/inventory",
             "ansible pve -b -m shell -a 'zpool status | head'", "ansible web -a 'systemctl is-active nginx'",
@@ -1648,6 +1672,10 @@ class ReadonlyTests(unittest.TestCase):
             "ssh pve1 'pct exec 101 -- reboot'", "ssh pve1 'pct exec 101 -- cat /etc/shadow'",
             "ssh pve1 'pct exec 101 uptime'", "ssh pve1 'ufw disable'", "ssh pve1 'sshd -D'",
             "ssh pve1 'apt-mark hold x'", "ssh pve1 'dpkg -i x.deb'", "ssh pve1 'needs-restarting -x'",
+            "ssh pve1 'firewall-cmd --reload'", "ssh pve1 'nft flush ruleset'", "ssh pve1 'nft -f /tmp/x list'",
+            "ssh pve1 'swapon /dev/sdb'", "ssh pve1 \"sh -c 'reboot'\"", "ssh pve1 \"sh -c 'uptime' x\"",
+            "ssh pve1 printenv", "ssh pve1 'printenv API_TOKEN'", "ssh pve1 'rpm -e x'",
+            "ssh pve1 'zypper install x'", "ssh pve1 'pacman -S x'", "ssh pve1 'getent shadow root'",
             "ssh pve1 'journalctl --vacuum-time=1d'", "ssh pve1 'ip addr add 10.0.10.9/24 dev vmbr0'",
             "ssh pve1 'ip route flush all'", "ssh pve1 'pvesh set /nodes/pve1/config'",
             "ssh pve1 'pvesh get /nodes/pve1/qemu/101/agent/file-read'", "ssh pve1 'zpool scrub tank'",
