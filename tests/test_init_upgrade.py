@@ -837,30 +837,39 @@ class PythonCacheTests(unittest.TestCase):  # GitHub issue #220: the template ha
         self.assertIsNone(init_repo.pycache_ignore(d))                       # no Ansible, nothing to cache
 
 
-    def test_gitignore_keeps_routeros_ca_certificates(self):  # GitHub issue #259
+    def test_gitignore_keeps_ca_certificates(self):  # GitHub issues #259, #268
         import init_repo
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         run("init_repo.py", str(d), "--components", "ansible,appliances", cwd=d)
         ignore = d / ".gitignore"
         lines = ignore.read_text().splitlines()
-        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/routeros/*.pem")
-        ignore.write_text(ignore.read_text().replace("!ca/routeros/*.pem\n", "") + "my-own/\n")   # edited: patched
+        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/**/*.pem")
+        self.assertIsNone(init_repo.ca_certs_ignore(d))                      # a new repo has it
+        # a 0.75.0 repo: the RouterOS-only line is replaced, not kept next to the new one
+        ignore.write_text(ignore.read_text().replace("!ca/**/*.pem\n", "!ca/routeros/*.pem\n") + "my-own/\n")
         out = run("init_repo.py", str(d), "--sync-managed", "--dry-run", cwd=d).stdout
-        self.assertIn(".gitignore: add !ca/routeros/*.pem", out)
+        self.assertIn(".gitignore: replace !ca/routeros/*.pem with !ca/**/*.pem", out)
         run("init_repo.py", str(d), "--sync-managed", cwd=d)
         lines = ignore.read_text().splitlines()
-        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/routeros/*.pem")
+        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/**/*.pem")
+        self.assertNotIn("!ca/routeros/*.pem", lines)
         self.assertIn("my-own/", lines)
-        self.assertIsNone(init_repo.routeros_ca_ignore(d))                   # once
-        if shutil.which("git"):                                               # git keeps the CA, not other keys
+        self.assertIsNone(init_repo.ca_certs_ignore(d))                      # once
+        # an older repo without either line gets it added after *.pem
+        ignore.write_text(ignore.read_text().replace("!ca/**/*.pem\n", ""))
+        self.assertIn("add !ca/**/*.pem", init_repo.ca_certs_ignore(d)[0])
+        init_repo.ca_certs_ignore(d)[1]()
+        lines = ignore.read_text().splitlines()
+        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/**/*.pem")
+        if shutil.which("git"):                                               # git keeps the CAs, not other keys
             subprocess.run(["git", "init", "-q", str(d)], check=True)
-            (d / "ca/routeros").mkdir(parents=True)
-            (d / "ca/routeros/r1.pem").write_text("x")
-            (d / "server.pem").write_text("x")
-            r = subprocess.run(["git", "-C", str(d), "check-ignore", "ca/routeros/r1.pem", "server.pem"],
-                               capture_output=True, text=True)
-            self.assertEqual(r.stdout.split(), ["server.pem"])
+            for f in ["ca/routeros/r1.pem", "ca/home-root.pem", "server.pem", "ca/ca.key"]:
+                (d / f).parent.mkdir(parents=True, exist_ok=True)
+                (d / f).write_text("x")
+            r = subprocess.run(["git", "-C", str(d), "check-ignore", "ca/routeros/r1.pem", "ca/home-root.pem",
+                                "server.pem", "ca/ca.key"], capture_output=True, text=True)
+            self.assertEqual(r.stdout.split(), ["server.pem", "ca/ca.key"])
 
 
 class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68
@@ -1128,6 +1137,88 @@ class PreCommitHookTests(unittest.TestCase):
         git("commit", "-qm", "gone")
         self.assertEqual(self.hook().returncode, 0)
         self.assertEqual(self.hook("--history").returncode, 1)   # still in an old commit
+
+    # PEM samples; the markers are split so this file itself never looks like it holds a key
+    CERT = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQk9n\nZmFrZQ==\n-----END CERTIFICATE-----\n"
+    KEY = "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END " + "PRIVATE KEY-----\n"
+    EC_KEY = "-----BEGIN EC " + "PRIVATE KEY-----\nMHcCAQEEI\n-----END EC " + "PRIVATE KEY-----\n"
+    CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIBWjCB\n-----END CERTIFICATE REQUEST-----\n"
+
+    def test_public_ca_certificates_under_ca(self):  # GitHub issue #268
+        for name in ["ca/routeros/r1.pem", "ca/home-root.pem", "ca/a/b/c.crt", "ca/x.cer", "ca/with space.pem"]:
+            self.assertEqual(self.staged(name, self.CERT), 0, name)
+        self.assertEqual(self.staged("ca/chain.pem", self.CERT + "\n" + self.CERT), 0)      # a chain
+        self.assertEqual(self.staged("ca/crlf.pem", self.CERT.replace("\n", "\r\n")), 0)   # Windows line ends
+        for text in [self.KEY, self.EC_KEY, self.CERT + self.KEY, self.KEY + self.CERT, self.CSR, "", "x\n",
+                     "subject=CN=x\n" + self.CERT, self.CERT[:-len("-----END CERTIFICATE-----\n")],
+                     self.CERT.replace("ZmFrZQ==", "not base64!")]:
+            self.assertEqual(self.staged("ca/ca-key.pem", text), 1, text)
+            self.assertEqual(self.staged("ca/routeros/r1.crt", text), 1, text)
+        for name in ["server.pem", "certs/ca.pem", "x/ca/y.pem", "cafe/r.pem"]:   # outside ca/: refused by name
+            self.assertEqual(self.staged(name, self.CERT), 1, name)
+        self.assertEqual(self.staged("ca/ca.key", self.CERT), 1)                   # a key name stays refused
+
+    def test_public_ca_checks_the_staged_copy(self):  # GitHub issue #268
+        p = self.d / "ca" / "r.pem"
+        p.parent.mkdir()
+        p.write_text(self.KEY)
+        subprocess.run(["git", "add", "-f", "ca/r.pem"], cwd=self.d, check=True)
+        p.write_text(self.CERT)                       # the working tree looks fine, the index holds the key
+        r = self.hook()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ca/r.pem (ca/ holds public CA certificates only", r.stdout)
+        p.write_text(self.CERT)
+        subprocess.run(["git", "add", "-f", "ca/r.pem"], cwd=self.d, check=True)
+        p.write_text(self.KEY)                        # and the other way round
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_public_ca_history(self):  # GitHub issue #268
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                                        cwd=self.d, check=True, capture_output=True)
+        (self.d / "ca").mkdir()
+        (self.d / "ca/r.pem").write_text(self.CERT)
+        git("add", "-f", "ca/r.pem")
+        git("commit", "-qm", "ca")
+        self.assertEqual(self.hook("--history").returncode, 0)
+        (self.d / "ca/r.pem").write_text(self.CERT + self.KEY)
+        git("add", "-f", "ca/r.pem")
+        git("commit", "-qm", "oops", "--no-verify")
+        (self.d / "ca/r.pem").write_text(self.CERT)
+        git("add", "-f", "ca/r.pem")
+        git("commit", "-qm", "fixed")
+        self.assertEqual(self.hook("--history").returncode, 1)   # an older version held a key
+        git("rm", "-q", "ca/r.pem")
+        git("commit", "-qm", "gone")
+        self.assertEqual(self.hook("--history").returncode, 1)   # deleted now, still in history
+
+    def test_hook_agrees_with_gitignore(self):  # GitHub issue #268: two lists, one rule
+        """Every file the template .gitignore lets through again (a `!` line) is committable when its content is
+        harmless and refused when it holds a key; every secret name the hook refuses is also ignored, so
+        `git add -A` and the hook never disagree. A change to one of the two lists alone fails here."""
+        shutil.copy(SCRIPTS.parent / "assets" / "repo-template" / ".gitignore", self.d / ".gitignore")
+
+        def ignored(name):
+            p = self.d / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x")
+            r = subprocess.run(["git", "check-ignore", "-q", "--", name], cwd=self.d)
+            p.unlink()
+            return r.returncode == 0
+
+        negations = [l[1:] for l in (self.d / ".gitignore").read_text().splitlines() if l.startswith("!")]
+        self.assertIn("ca/**/*.pem", negations)
+        for pat in negations:
+            examples = {pat.replace("**/", "").replace("*", "x"), pat.replace("**/", "sub/").replace("*", "x")}
+            for name in examples:
+                self.assertFalse(ignored(name), f"{name} (from !{pat}) is still ignored")
+                harmless = self.CERT if name.endswith((".pem", ".crt", ".cer")) else "ssh-ed25519 AAAAC3Nz x\n"
+                self.assertEqual(self.staged(name, harmless), 0, f"the hook refuses {name}, .gitignore keeps it")
+                self.assertEqual(self.staged(name, self.KEY), 1, f"the hook lets a key through as {name}")
+        for name in ["x.pem", "sub/x.pem", "x.key", "ca/x.key", "x.p12", "x.pfx", "id_rsa", "keys/id_ed25519",
+                     ".env", ".env.local", "a.secret.yml", ".vault_pass", "ansible/vault-password.txt",
+                     "x.tfstate", "x.tfstate.backup", "x.tfplan", "x.tfplan.json"]:
+            self.assertTrue(ignored(name), f".gitignore lets {name} through, the hook refuses it")
+            self.assertEqual(self.staged(name, self.CERT), 1, f"the hook lets {name} through")
 
 
 class PluginVersionGuardTests(unittest.TestCase):  # GitHub issue #111

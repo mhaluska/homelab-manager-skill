@@ -376,7 +376,7 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
     tokens = token_user_acls(target)
     if tokens:
         out.append(tokens)
-    for ignore in (site_pkrvars_ignore(target), pycache_ignore(target), routeros_ca_ignore(target)):
+    for ignore in (site_pkrvars_ignore(target), pycache_ignore(target), ca_certs_ignore(target)):
         if ignore:
             out.append(ignore)
     site_files = discovery_site_files(target)
@@ -425,15 +425,29 @@ def pycache_ignore(target: Path):
     return gitignore_line(target, PYCACHE_IGNORE, "*.retry", "ansible", "Python's cache of the Ansible timing plugin")
 
 
-ROUTEROS_CA_KEEP = "!ca/routeros/*.pem"
+CA_KEEP = "!ca/**/*.pem"
+CA_KEEP_OLD = ("!ca/routeros/*.pem",)   # 0.75.0 kept only the RouterOS CAs
 
 
-def routeros_ca_ignore(target: Path):
-    """Until 0.74.2 `*.pem` also kept out the public CA certificates routeros-api-setup.yml writes to
-    ca/routeros/<host>.pem, which routeros_api.py verifies www-ssl against and the play says to commit (GitHub
-    issue #259)."""
-    return gitignore_line(target, ROUTEROS_CA_KEEP, "*.pem", "ansible",
-                          "commit the RouterOS REST API's public CA certificates")
+def ca_certs_ignore(target: Path):
+    """`*.pem` keeps keys out of Git, but ca/ holds the public CA certificates the repo verifies TLS against
+    (ca/routeros/<host>.pem from routeros-api-setup.yml, ca_cert paths such as ca/home-root.pem): .gitignore keeps
+    them (`!ca/**/*.pem`, replacing 0.75.0's `!ca/routeros/*.pem`) and the pre-commit hook lets them through when they
+    hold certificates only (GitHub issues #259, #268)."""
+    f = target / ".gitignore"
+    if not f.is_file():
+        return None
+    cur = f.read_text().splitlines()
+    if CA_KEEP in cur or "*.pem" not in cur:
+        return None
+    old = [line for line in cur if line in CA_KEEP_OLD]
+
+    def patch():
+        lines = [line for line in f.read_text().splitlines() if line not in CA_KEEP_OLD]
+        at = lines.index("*.pem") + 1 if "*.pem" in lines else len(lines)
+        hmlib.atomic_write(f, "\n".join(lines[:at] + [CA_KEEP] + lines[at:]) + "\n")
+    what = f"replace {old[0]} with {CA_KEEP}" if old else f"add {CA_KEEP}"
+    return (f".gitignore: {what} (commit the public CA certificates under ca/)", patch)
 
 
 def discovery_site_files(target: Path):
