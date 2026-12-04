@@ -862,6 +862,8 @@ answers = set(filter(None, os.environ.get("FAKE_ICMP", "").split(",")))
 def fake_icmp(addrs, **kw):
     if os.environ.get("FAKE_ICMP") == "none":   # no unprivileged ICMP socket
         return None
+    if os.environ.get("FAKE_ICMP") == "blocked":   # macOS Local Network privacy (GitHub issue #253)
+        raise nmap_scan.SweepBlocked("the ICMP sweep could not send to 9 of 9 addresses (No route to host (9)).")
     with open(os.environ["FAKE_NMAP_LOG"] + ".icmp", "a") as f:
         f.write(json.dumps(addrs) + "\n")
     return {a for a in addrs if a in answers}
@@ -871,6 +873,8 @@ if "FAKE_ROUTE" in os.environ:
     iface, _, gw = os.environ["FAKE_ROUTE"].partition(",")
     nmap_scan.route_get = lambda ip: (iface or None, gw == "gw")
 nmap_scan.reverse_names = lambda ips, **kw: {}
+nmap_scan.hmlib.local_network_app = lambda *a, **kw: json.loads(os.environ.get("FAKE_LN_APP") or "null")
+sys.executable = os.environ.get("FAKE_PYTHON") or sys.executable
 sys.argv = ["nmap_scan.py", *sys.argv[1:]]
 sys.exit(nmap_scan.main())
 '''
@@ -892,7 +896,8 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
         (bin_ / "nmap").chmod(0o755)
         self.log = self.d / "nmap.log"
         self.env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "FAKE_NMAP_LOG": str(self.log),
-                    "HM_SCRIPTS": str(SCRIPTS), "FAKE_ICMP": "10.0.0.5,10.0.0.9"}
+                    "HM_SCRIPTS": str(SCRIPTS), "FAKE_ICMP": "10.0.0.5,10.0.0.9",
+                    "FAKE_PYTHON": "/opt/homebrew/bin/python3"}
         self.runner = bin_ / "nmap_scan_runner.py"
         self.runner.write_text(NMAP_SCAN_RUNNER)
         sys.path.insert(0, str(SCRIPTS))
@@ -1119,9 +1124,9 @@ class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their 
         self.assertIn("ARP table has no entry on en0", r.stderr)               # e.g. Local Network privacy
         self.assertIn("reached the network (ICMP answered), but macOS still hides the ARP table", r.stderr)  # #135
         self.assertIn("Re-run with the system Python: /usr/bin/python3 ", r.stderr)
-        self.assertNotIn("allow it in System Settings", r.stderr)              # already allowed: nothing to do there
+        self.assertNotIn("Turn it on in System Settings", r.stderr)            # already allowed: nothing to do there
         r = self.nmap("10.0.0.0/24", "--site", "home", "--arp", FAKE_ROUTE="en0", FAKE_ARP="", FAKE_ICMP="none")
-        self.assertIn("allow it in System Settings", r.stderr)                 # no ICMP: maybe not allowed yet
+        self.assertIn("Turn it on in System Settings", r.stderr)               # no ICMP: maybe not allowed yet
         self.assertIn("re-run with the system Python: /usr/bin/python3 ", r.stderr)
         r = self.nmap("10.0.0.0/24", "--site", "home", "--arp", FAKE_ROUTE="en0", FAKE_ARP=arp, FAKE_ICMP="10.0.0.9")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1349,10 +1354,9 @@ class NmapLocalProbeTests(unittest.TestCase):  # GitHub issue #128
             self.assertEqual(Sock.sent.count("10.0.0.1"), 2)                    # unanswered: asked twice
             self.assertEqual(Sock.sent.count("10.0.0.2"), 1)
             Sock.fail = errno.EHOSTUNREACH
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                self.assertIsNone(n.icmp_sweep(addrs, rate=10000, wait=0))      # nothing went out
-            self.assertIn("Local Network privacy", err.getvalue())
+            with self.assertRaises(n.SweepBlocked) as cm:                       # nothing went out (#253)
+                n.icmp_sweep(addrs, rate=10000, wait=0)
+            self.assertIn("could not send to 5 of 5 addresses (No route to host (5))", str(cm.exception))
             Sock.fail = errno.EHOSTDOWN                                         # own segment, ARP found nobody
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
@@ -1415,6 +1419,76 @@ class NmapReguessTests(unittest.TestCase):  # GitHub issue #252: every host of t
         h = self.h.site_part(net, home)["hosts"]["10.0.0.7"]
         self.assertEqual(h["device_type_guess"], "macos")                         # not reached, guessed again
         self.assertEqual(h["missing_since"], "2026-01-02T03:04:05+00:00")         # still missing since then
+
+
+class NmapLocalNetworkTests(unittest.TestCase):  # GitHub issues #253, #251: macOS Local Network privacy
+    setUp = PerSiteScanTests.setUp
+    nmap = PerSiteScanTests.nmap
+    CLAUDE_CODE = {"name": "Claude Code", "id": "com.anthropic.claude-code", "allowed": False, "decided": False}
+    CLT = "/Library/Developer/CommandLineTools/usr/bin/python3"
+
+    def hosts(self):
+        return self.h.site_part(self.h.network_file(self.d), self.h.site(self.h.load_config(self.d), "home"))["hosts"]
+
+    def test_blocked_sweep_marks_nothing_missing(self):
+        home = self.h.site(self.h.load_config(self.d), "home")
+        self.h.write_site_part(self.h.network_file(self.d), home, {"hosts": {
+            "10.0.0.7": {"ip": "10.0.0.7", "discovered_by": ["icmp"]}}})
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_LN_APP=json.dumps(self.CLAUDE_CODE))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("-PS22,80,443", " ".join(json.loads(self.log.read_text().splitlines()[-1])))  # TCP fallback
+        self.assertEqual(self.hosts()["10.0.0.5"]["discovered_by"], ["tcp"])
+        self.assertNotIn("missing_since", self.hosts()["10.0.0.7"])               # not trusted as down
+        self.assertIn("could not send to 9 of 9 addresses", r.stderr)
+        self.assertIn("Local Network privacy probably blocks Claude Code (com.anthropic.claude-code) (never asked",
+                      r.stderr)
+        self.assertIn("restart Claude Code", r.stderr)
+        self.assertIn("Terminal panel", r.stderr)                                 # undecided: the workaround
+        self.assertIn("don't conclude that a host is down or answers only ARP", r.stderr)
+        self.assertIn("marks no host missing", r.stderr)
+        self.assertIn("re-run with the system Python: /usr/bin/python3 ", r.stderr)  # a Homebrew Python
+        self.assertIn("Unreliable:", r.stdout)
+        self.assertNotIn("marked missing_since", r.stdout)
+        self.assertNotIn("Re-run with", r.stdout)                                # more probes don't help
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_PYTHON=self.CLT,
+                      FAKE_LN_APP=json.dumps({**self.CLAUDE_CODE, "decided": True}))
+        self.assertIn("(turned off there)", r.stderr)
+        self.assertNotIn("Terminal panel", r.stderr)
+        self.assertNotIn("/usr/bin/python3", r.stderr)                            # already the system Python (#251)
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5")       # a working sweep marks again
+        self.assertIn("missing_since", self.hosts()["10.0.0.7"])
+
+    def test_empty_arp_table_is_no_probe(self):
+        home = self.h.site(self.h.load_config(self.d), "home")
+        self.h.write_site_part(self.h.network_file(self.d), home, {"hosts": {
+            "10.0.0.20": {"ip": "10.0.0.20", "discovered_by": ["arp"]}}})
+        r = self.nmap("10.0.0.0/24", "--site", "home", "--arp", FAKE_ROUTE="en0", FAKE_ARP="", FAKE_PYTHON=self.CLT,
+                      FAKE_LN_APP=json.dumps(self.CLAUDE_CODE))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ARP is left out of this sweep's probes", r.stderr)
+        self.assertIn("(ICMP: 2)", r.stdout)
+        self.assertNotIn("missing_since", self.hosts()["10.0.0.20"])              # only ARP saw it, ARP not read
+        self.assertEqual(self.hosts()["10.0.0.20"]["discovered_by"], ["arp"])
+
+    def test_hint(self):
+        import nmap_scan as n
+        head = "nmap_scan: the ARP table has no entry on en0, not even the router's."
+        with unittest.mock.patch.object(n.sys, "executable", self.CLT):
+            text = n.local_network_hint(head, app=self.CLAUDE_CODE)
+            self.assertNotIn("/usr/bin/python3", text)
+            self.assertIn("Turn it on in System Settings > Privacy & Security > Local Network, then restart Claude "
+                          "Code", text)
+            text = n.local_network_hint(head, icmp_answered=True, app={**self.CLAUDE_CODE, "allowed": True})
+            self.assertIn("macOS lists Claude Code (com.anthropic.claude-code) as allowed", text)
+            self.assertNotIn("Turn it on", text)
+            text = n.local_network_hint(head, app={})                          # no app found
+            self.assertIn("probably blocks the app this runs in and every program", text)
+        with unittest.mock.patch.object(n.sys, "executable", "/opt/homebrew/bin/python3.13"):
+            text = n.local_network_hint(head, app=self.CLAUDE_CODE)
+            self.assertIn("This Python (/opt/homebrew/bin/python3.13) may need the permission itself", text)
+            self.assertIn("re-run with the system Python: /usr/bin/python3", text)
+            text = n.local_network_hint(head, icmp_answered=True, app=self.CLAUDE_CODE)   # #135: only that helps
+            self.assertIn("macOS still hides the ARP table", text)
 
 
 class NmapInterfaceTests(unittest.TestCase):  # issue 18

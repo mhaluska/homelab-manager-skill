@@ -45,7 +45,9 @@ discovery/network.json under the site. Banners, hostnames and OS strings are UNT
 A ping sweep marks the known hosts inside its targets (not excluded) that did not answer with `missing_since`
 (the first sweep they missed); any scan they answer clears it. A host found before only by probes the sweep
 didn't send (e.g. by --tcp, when this sweep is ICMP only) is not marked. drift_report.py and overview.py list them apart
-from current devices (GitHub issue #127). The deeper profiles never mark: with --open they leave out hosts that
+from current devices (GitHub issue #127). When macOS Local Network privacy blocks the sweep ("No route to host"), nmap's
+TCP probes still run but nothing is marked, and the output names the app to allow (GitHub issue #253); an empty ARP
+table leaves ARP out of the sweep's probes. The deeper profiles never mark: with --open they leave out hosts that
 are up without open ports. --forget-missing DAYS scans nothing: it drops the site's hosts missing for more than
 DAYS days (--dry-run: only list them).
 """
@@ -333,12 +335,17 @@ def icmp_reply_type(data: bytes) -> int | None:
     return data[0] if data else None
 
 
+class SweepBlocked(Exception):
+    """Nearly every ICMP request failed to go out ("No route to host"): on macOS, Local Network privacy blocks this
+    process (GitHub issue #253). The message says how many failed and why."""
+
+
 def icmp_sweep(addrs: list[str], rate: int = 400, rounds: int = 2, wait: float = 1.5) -> set[str] | None:
     """Addresses that answered an ICMP echo request, sent from Python's unprivileged ICMP socket (macOS; Linux
     when net.ipv4.ping_group_range allows it): nmap sends ICMP only as root (GitHub issue #128). Unanswered
-    addresses get a second request. None when the socket cannot be opened, or when nearly every request
-    failed to go out (e.g. macOS Local Network privacy blocking this Python: "No route to host"). "Host is down"
-    is no failure: on the Mac's own segment it means ARP found no host at that address."""
+    addresses get a second request. None when the socket cannot be opened; SweepBlocked when nearly every request
+    failed to go out (e.g. macOS Local Network privacy: "No route to host"). "Host is down" is no failure: on the
+    Mac's own segment it means ARP found no host at that address."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
     except OSError as e:
@@ -385,11 +392,8 @@ def icmp_sweep(addrs: list[str], rate: int = 400, rounds: int = 2, wait: float =
             drain(time.monotonic() + wait)
             if rnd == 0 and todo and sum(failed.values()) >= 0.9 * len(todo):
                 why = ", ".join(f"{err} ({n})" for err, n in failed.items())
-                print(f"nmap_scan: the ICMP sweep could not send to {sum(failed.values())} of {len(todo)} addresses "
-                      f"({why}). On macOS, Local Network privacy may block this Python ({sys.executable}): allow it "
-                      "in System Settings > Privacy & Security > Local Network, or use /usr/bin/python3.",
-                      file=sys.stderr)
-                return None
+                raise SweepBlocked(f"the ICMP sweep could not send to {sum(failed.values())} of {len(todo)} "
+                                   f"addresses ({why}).")
     return answered
 
 
@@ -777,13 +781,18 @@ def main():
     extra += ["--stats-every", "30s"]   # a --tcp sweep of routed ranges takes minutes too
 
     nmap = shutil.which("nmap") or "/opt/homebrew/bin/nmap"
-    icmp, addrs, use_nmap = None, [], a.profile != "ping" or a.tcp
+    icmp, addrs, use_nmap, blocked = None, [], a.profile != "ping" or a.tcp, False
     if a.profile == "ping":   # ICMP first; nmap's TCP probes (--tcp) and the ARP table (--arp) when asked (#128)
         addrs = sweep_addresses(targets, excluded)
         print(f"ICMP echo sweep of {len(addrs)} address(es), no root…", file=sys.stderr)
-        icmp = icmp_sweep(addrs)
+        try:
+            icmp = icmp_sweep(addrs)
+        except SweepBlocked as e:   # GitHub issue #253: still try nmap, but trust no "down"
+            blocked = True
+            print(local_network_hint(f"nmap_scan: {e}") + " nmap's TCP probes run instead, and macOS blocks them "
+                  "the same way: this scan is unreliable and marks no host missing.", file=sys.stderr)
         if icmp is None:
-            use_nmap = True   # no ICMP socket: nmap's TCP probes instead of finding nothing
+            use_nmap = True   # no ICMP socket, or blocked: nmap's TCP probes instead of finding nothing
     hosts, raw = [], None
     if use_nmap:
         raw = raw_file(root / "discovery" / "nmap", hmlib.site_key(net_site), a.profile)
@@ -820,8 +829,9 @@ def main():
         hosts = parse_xml(raw, ping=a.profile == "ping")
     probes = set()
     if a.profile == "ping":
-        probes = {p for p, sent in (("icmp", icmp is not None), ("tcp", use_nmap), ("arp", a.arp)) if sent}
-        hosts = add_local_probes(hosts, icmp, addrs, routes if a.arp else {}, nmap, where)
+        hosts, arp_read = add_local_probes(hosts, icmp, addrs, routes if a.arp else {}, nmap, where)
+        probes = {p for p, sent in (("icmp", icmp is not None), ("tcp", use_nmap), ("arp", a.arp and arp_read))
+                  if sent}
     if "--disable-arp-ping" in extra:
         flag_shared_os(hosts)
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -836,7 +846,8 @@ def main():
             merged.pop("discovered_by", None)
         db["hosts"][h["ip"]] = merged
         h["device_type_guess"] = merged["device_type_guess"]
-    gone = mark_missing(db, targets, excluded, {h["ip"] for h in hosts}, now, probes) if a.profile == "ping" else []
+    gone = (mark_missing(db, targets, excluded, {h["ip"] for h in hosts}, now, probes)
+            if a.profile == "ping" and not blocked else [])
     reguess(db["hosts"])
     db["updated_at"] = now
     db.pop("site", None)   # the key in network.json says it (files before 0.29.0 had it here)
@@ -852,7 +863,10 @@ def main():
     if gone:
         print(f"{len(gone)} known host(s) did not answer (marked missing_since; `--forget-missing DAYS` drops old "
               f"ones): {', '.join(gone)}\n")
-    if a.profile == "ping":
+    if blocked:
+        print("Unreliable: macOS Local Network privacy blocked this scan (see above), so hosts that did not answer may "
+              "well be up. No known host was marked missing. Allow the app, restart it, then scan again.\n")
+    elif a.profile == "ping":
         nxt = [] if use_nmap else [f"--tcp (nmap's TCP probes to ports {DISCOVERY_PORTS})"]
         if not a.arp and any(i and not gw for i, gw in (route_get(probe_ip(t)) for t in a.targets)):
             nxt.append("--arp (the Mac's ARP table: these targets are on its own network segment)")
@@ -869,27 +883,46 @@ def main():
 SYSTEM_PYTHON = "/usr/bin/python3"
 
 
-def arp_empty_hint(ifaces: set, icmp_answered: bool) -> str:
-    """Why the ARP table came back empty and what the user can do (GitHub issue #135). macOS hides it from
-    programs a Python without Local Network access starts, and from those Homebrew's Python starts even when
-    that Python is allowed (its own ICMP then works): only the system Python reads it there."""
+def local_network_hint(head: str, icmp_answered: bool = False, app=None) -> str:
+    """What blocks the scan and what the user can do, for a blocked ICMP sweep and an empty ARP table alike
+    (GitHub issues #253, #251, #135). macOS Local Network privacy judges the app the script runs in (Claude Code,
+    Terminal…) and blocks every program it starts; a decision made later reaches only processes started after it.
+    Homebrew's Python is judged too, and macOS hides the ARP table from the programs it starts even when it is
+    allowed (its own ICMP then works): only the system Python reads it there. app: hmlib.local_network_app()."""
     rerun = " ".join(shlex.quote(x) for x in [SYSTEM_PYTHON, *sys.argv])
-    head = f"nmap_scan: the ARP table has no entry on {', '.join(sorted(ifaces))}, not even the router's."
-    if os.path.realpath(sys.executable) == os.path.realpath(SYSTEM_PYTHON):
-        return (head + f" On macOS, allow {SYSTEM_PYTHON} (or the app running it) in System Settings > Privacy & "
-                "Security > Local Network.")
-    if icmp_answered:
+    system = hmlib.is_system_python()
+    if icmp_answered and not system:
         return (head + f" This Python ({sys.executable}) reached the network (ICMP answered), but macOS still hides the "
                 "ARP table from programs it starts, even with Local Network access allowed. Re-run with the system "
                 f"Python: {rerun}")
-    return (head + f" On macOS, Local Network privacy may hide it from this Python ({sys.executable}): allow it in "
-            f"System Settings > Privacy & Security > Local Network, or re-run with the system Python: {rerun}")
+    app = hmlib.local_network_app() if app is None else app
+    name = (app or {}).get("name") or "the app this runs in"
+    who = f"{name} ({app['id']})" if app and app.get("id") else name
+    where = hmlib.LOCAL_NETWORK_SETTINGS
+    restart = f"restart {name}: macOS keeps the decision a process started with"
+    if app and app.get("allowed"):
+        text = (f"{head} macOS lists {who} as allowed under {where}. If it was turned on during this session, "
+                f"{restart}.")
+    else:
+        state = {False: " (never asked: it may be missing from that list)",
+                 True: " (turned off there)"}.get(app.get("decided") if app else None, "")
+        text = (f"{head} On macOS, Local Network privacy probably blocks {who}{state} and every program it starts "
+                f"(Python, nmap, ping). Turn it on in {where}, then {restart}.")
+        if app and app.get("decided") is False:
+            text += (" If it isn't listed there, run the scan in the Claude desktop app's Terminal panel: the desktop "
+                     "app's permission covers that shell.")
+    if not system:
+        text += (f" This Python ({sys.executable}) may need the permission itself: allow it there too, or re-run "
+                 f"with the system Python: {rerun}")
+    return text + " Until then, don't conclude that a host is down or answers only ARP."
 
 
 def add_local_probes(hosts: list[dict], icmp: set | None, addrs: list[str], routes: dict, nmap: str,
-                     where: str) -> list[dict]:
-    """A ping sweep's hosts plus those only the ICMP sweep or, for targets on the Mac's own segment (no gateway),
-    the ARP table found; each with `discovered_by` (GitHub issue #128)."""
+                     where: str) -> tuple[list[dict], bool]:
+    """(a ping sweep's hosts plus those only the ICMP sweep or, for targets on the Mac's own segment (no gateway),
+    the ARP table found, each with `discovered_by` (GitHub issue #128); whether the ARP table was read: an empty
+    one isn't (GitHub issue #253))."""
+    arp_read = False
     by_ip = {h["ip"]: h for h in hosts}
 
     def rec(ip):
@@ -903,8 +936,11 @@ def add_local_probes(hosts: list[dict], icmp: set | None, addrs: list[str], rout
     ifaces = {iface for iface, gw in routes.values() if iface and not gw}
     if ifaces:
         table = arp_table()
-        if not any(iface in ifaces for _, iface in table.values()):
-            print(arp_empty_hint(ifaces, bool(icmp)), file=sys.stderr)
+        arp_read = any(iface in ifaces for _, iface in table.values())
+        if not arp_read:
+            print(local_network_hint(f"nmap_scan: the ARP table has no entry on {', '.join(sorted(ifaces))}, not "
+                                     "even the router's.", icmp_answered=bool(icmp))
+                  + " ARP is left out of this sweep's probes.", file=sys.stderr)
         found, proxy = arp_hosts(table, ifaces, set(addrs), set())
         if proxy:
             print(f"nmap_scan: one MAC ({proxy}) is in the ARP table for nearly every address — proxy ARP, not real "
@@ -922,7 +958,7 @@ def add_local_probes(hosts: list[dict], icmp: set | None, addrs: list[str], rout
     for h in by_ip.values():
         h["discovered_by"] = sorted(set(h["discovered_by"]))
         h["device_type_guess"] = guess_type(h)
-    return list(by_ip.values())
+    return list(by_ip.values()), arp_read
 
 
 def cmd_forget(a) -> int:

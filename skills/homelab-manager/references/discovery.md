@@ -99,12 +99,20 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   Each host records the probes that answered it in `discovered_by` (`icmp`, `tcp`, `arp`). Then scan a host found
   this way with `--profile services --no-ping` (nmap `-Pn`, at most 16 addresses): nmap's own ping misses it too.
   `--only-live` skips nmap's ping the same way for the known hosts of a range (not those marked missing).
-- macOS Local Network privacy can block a Python that has no permission from the Mac's own network: the ICMP
-  sweep then fails to send ("No route to host") and falls back to nmap's TCP probes, and `--arp` reads an empty
-  ARP table; both say so. Tell the user to allow that Python in System Settings > Privacy & Security > Local
-  Network, or run the script with `/usr/bin/python3`. Homebrew's Python may be allowed (its ICMP sweep works) and
-  `--arp` still read nothing, because macOS hides the ARP table from the programs it starts: then only
-  `/usr/bin/python3` helps, and the script prints that command. Never work around it.
+- macOS Local Network privacy judges the **app** the scripts run in (Claude Code, the Claude desktop app,
+  Terminal) and blocks it and every program it starts (Python, nmap, ping, nc, ssh) from the Mac's own network,
+  while the default gateway may still answer. Signs: the ICMP sweep can't send ("No route to host"), `--arp` reads an
+  empty ARP table, nmap shows every port `filtered` (`host-unreach`). `nmap_scan.py` then names the app and its
+  state from the macOS setting (`check_env.py` reports it too, without touching the network). A blocked sweep still
+  runs nmap's TCP probes, which macOS blocks the same way: the scan says it is unreliable and marks **no** host
+  missing; an empty ARP table is left out of the sweep's probes. Tell the user to turn the named app on in System
+  Settings > Privacy & Security > Local Network, then **restart it**: a running process keeps the old decision.
+  An app that was never asked (no decision recorded, as for Claude Code on a Mac without a screen) may be missing
+  from that list: then run the scan in the Claude desktop app's Terminal panel, whose shell the desktop app's
+  permission covers. Under a Python other than Apple's (`/usr/bin/python3`, e.g. Homebrew's) that Python may need
+  the permission too, and macOS hides the ARP table from the programs it starts even when it is allowed (its ICMP
+  sweep works): then only `/usr/bin/python3` helps, and the script prints that command. While blocked, never
+  conclude that a host is down or "answers only ARP", and never work around the setting.
 - A ping sweep marks the known hosts inside its targets that did not answer with `missing_since` (the deeper
   profiles never mark: `--open` hides hosts without open ports); answering clears it. A host found before only
   by probes this sweep didn't send (a `--tcp`-only host in a plain ICMP sweep, or one with no `discovered_by`,
