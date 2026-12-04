@@ -984,6 +984,19 @@ def runner_parse(tok: list[str]) -> tuple[str, str]:
 
 
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/opt/homebrew/", "/System/", "/Library/", "/Applications/", "/nix/")
+# pipx puts a tool's entry point in ~/.local/bin as a link into its own venv (pipx install ansible-core)
+PIPX_VENVS = (os.path.join(os.path.expanduser("~"), ".local", "pipx", "venvs") + os.sep,)
+
+
+def system_program(found: str) -> bool:
+    """A program in the system or Homebrew directories, or a pipx-installed tool (its ~/.local/bin entry links into
+    the pipx venv): no script of the user's own."""
+    if found.startswith(SYSTEM_DIRS):
+        return True
+    try:
+        return os.path.realpath(found).startswith(SYSTEM_DIRS + PIPX_VENVS)
+    except OSError:
+        return False
 
 
 def is_text_file(p: Path) -> bool:
@@ -1013,7 +1026,7 @@ def script_target(tok: list[str], cwd: str | None, assigned: dict[str, str]) -> 
         cand = first
     else:
         found = shutil.which(expand(first, assigned))
-        if not found or found.startswith(SYSTEM_DIRS) or not is_text_file(Path(found)):
+        if not found or system_program(found) or not is_text_file(Path(found)):
             return None, None
         return "file", Path(found)
     word = expand(cand, assigned)
@@ -2108,7 +2121,7 @@ def installed_program(name: str) -> bool:
     """The program a bare name runs is no script of the user's own outside the system and Homebrew directories (a
     generated ~/bin/cat would read anything)."""
     found = shutil.which(name)
-    return not found or found.startswith(SYSTEM_DIRS) or not is_text_file(Path(found))
+    return not found or system_program(found) or not is_text_file(Path(found))
 
 
 # --- common local reads (phase 3): {program: test of its arguments} -----------------------------------------------

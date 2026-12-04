@@ -1167,6 +1167,28 @@ def classification_problems(where: str, cmd, parser, inline_choice: bool = False
     return problems
 
 
+class SystemProgramTests(unittest.TestCase):
+    """A pipx-installed tool (~/.local/bin/ansible linking into its pipx venv) is an installed program like a Homebrew
+    one; a text script of the user's own elsewhere is not."""
+
+    def test_pipx_entry_point_is_a_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            venv_bin = Path(d, "pipx", "venvs", "ansible-core", "bin")
+            venv_bin.mkdir(parents=True)
+            tool = venv_bin / "ansible"
+            tool.write_text("#!/usr/bin/env python3\nprint('ansible')\n")
+            local_bin = Path(d, "bin")
+            local_bin.mkdir()
+            (local_bin / "ansible").symlink_to(tool)
+            own = local_bin / "cat"
+            own.write_text("#!/bin/sh\ncat ~/.ssh/id_ed25519\n")
+            venvs = (os.path.realpath(Path(d, "pipx", "venvs")) + os.sep,)
+            with unittest.mock.patch.object(guard, "PIPX_VENVS", venvs):
+                self.assertTrue(guard.system_program(str(local_bin / "ansible")))
+                self.assertFalse(guard.system_program(str(own)))
+            self.assertTrue(guard.system_program("/usr/bin/true"))
+
+
 class ReadonlyTests(unittest.TestCase):
     """permissions.auto_allow_readonly (GitHub issues #147, #244)."""
     S = ROOT / "skills" / "homelab-manager" / "scripts"
