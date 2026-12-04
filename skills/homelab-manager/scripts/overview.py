@@ -6,10 +6,11 @@
 Renders what the repository already holds and contacts nothing (GitHub issue #87): homelab.yaml (sites,
 network.vlans, clusters), discovery/proxmox.json (nodes, storage, guests, backup jobs, last backups, subscriptions,
 certificates, storage health: ZFS, disks, replication, Ceph and PBS datastores; GitHub issues #151, #152), network.json (scanned addresses, services, TLS certificates), unifi.json, routeros.json (devices,
-NAT rules, CHR licences), bmc.json, containers.json, qnap-containers.json, updates.json, security.json, the managed
+NAT rules, CHR licences), bmc.json, containers.json, qnap-containers.json, synology.json and synology-containers.json
+(GitHub issue #254), updates.json, security.json, the managed
 Ansible inventory (`ansible-inventory --list`; --no-ansible skips it), discovery/drift.md and each site's
 docs/security-audit-<site>.md. Network devices and appliances start from the inventory (routeros, unifi, qnap,
-appliances groups) and are enriched from the discovery files; BMCs (bmc group) are server hardware, each next to
+synology, appliances groups) and are enriched from the discovery files; BMCs (bmc group) are server hardware, each next to
 the server it belongs to (host var bmc_of, else the name bmc-<host>, <host>-bmc or <host>-ipmi; GitHub issue #117); "Other scanned addresses" holds only addresses nothing in the repo names.
 Per site also: start order after an outage, what stops when a node, gateway, storage server or NAS goes down, port
 forwards and how to reach each host; then expirations (GitHub issue #89).
@@ -58,11 +59,13 @@ SOURCES = [  # (discovery file, what writes it)
     ("containers.json", "docker-containers.yml"), ("qnap-containers.json", "qnap-containers.yml"),
     ("updates.json", "check-updates.yml"), ("security.json", "security-audit.yml, then security_audit.py"),
     ("zabbix.json", "zabbix_api.py discover"), ("opnsense.json", "opnsense_api.py audit"),
-    ("compliance.json", "config_plan.py"),
+    ("compliance.json", "config_plan.py"), ("synology.json", "synology_api.py audit"),
+    ("synology-containers.json", "synology_api.py info"),
 ]
+NAS_CONTAINER_FILES = ("qnap-containers.json", "synology-containers.json")
 # inventory groups whose hosts are network devices / appliances, first match names the kind
 DEVICE_KINDS = [("routeros", "RouterOS"), ("unifi", "UniFi"), ("bmc", "BMC"), ("qnap", "QNAP NAS"),
-                ("appliances", "Appliance")]
+                ("synology", "Synology NAS"), ("appliances", "Appliance")]
 HOST_KINDS = [("proxmox_nodes", "Proxmox node")] + DEVICE_KINDS + [("windows", "Windows")]
 CHECK_UPDATES_GROUPS = ("linux", "windows", "qnap", "proxmox_nodes")
 
@@ -425,7 +428,7 @@ def build_known(cfg: dict, docs: dict, managed: dict, snaps: list[dict]) -> Know
             k.add(d.get("ipAddress"), d.get("name") or d.get("model"), "UniFi")
     for e in hmlib.routeros_addresses(cfg, managed):   # every interface address the audit read (GitHub #106)
         k.add(e["ip"], e["name"], "RouterOS")
-    for nas, cs in nas_containers(docs["qnap-containers.json"]).items():
+    for nas, cs, _ in all_nas_containers(docs):
         for c in cs:
             for ip in c.get("ips") or []:
                 k.add(ip, c.get("name"), f"NAS container on {nas}")
@@ -468,6 +471,18 @@ def nas_containers(doc: dict) -> dict[str, list[dict]]:
     return out
 
 
+def all_nas_containers(docs: dict) -> list[tuple[str, list[dict], dict]]:
+    """[(NAS, [container], its entry)] of every NAS container file: qnap-containers.json, synology-containers.json
+    (GitHub issue #254)."""
+    out = []
+    for name in NAS_CONTAINER_FILES:
+        doc = docs.get(name) or {}
+        hosts = doc.get("hosts") if isinstance(doc.get("hosts"), dict) else {}
+        for nas, cs in nas_containers(doc).items():
+            out.append((nas, cs, hosts.get(nas) if isinstance(hosts.get(nas), dict) else {}))
+    return out
+
+
 def hmlib_parts(doc: dict) -> list[dict]:
     """Per-site parts of a discovery file ({sites: {key: part}}) or the file itself when it has no sites."""
     sites = doc.get("sites")
@@ -498,6 +513,7 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
     udevs = list(unifi.get("devices") or [])
     bmc = docs["bmc.json"].get("hosts") or {}
     upd = docs["updates.json"].get("hosts") or {}
+    syn = (docs.get("synology.json") or {}).get("devices") or {}
     scanned = net.get("hosts") or {}
     rows, used_ros, used_unifi = [], set(), set()
     for h, v in sorted(managed.items()):
@@ -545,6 +561,13 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
             r.update(model=fw.get("model") or "", firmware=d.get("os") or fw.get("version") or "",
                      state=(f"{d.get('pending')} app updates" if d.get("pending") else "up to date")
                      + f" ({stamp(d.get('collected_at'))})" if d else "no data (check-updates.yml)")
+        elif kind == "Synology NAS":   # GitHub issue #254
+            d = syn.get(h)
+            if isinstance(d, dict):
+                s_ = d.get("system") or {}
+                r.update(model=s_.get("model") or "", firmware=s_.get("dsm") or "", state=synology_state(d))
+            else:
+                r["state"] = "no data (synology_api.py audit)"
         else:
             sh = scanned.get(addr) or {}
             facts, g = ssh_model(sh.get("ssh_probe")), guests.find(names=[h], addrs=[addr])
@@ -584,6 +607,22 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
                      "state": "not managed" + (f", MAC {e['mac']}" if e["mac"] else "")
                      + (f", seen at {moved}" if moved else ""), "seen": stamp(h.get("last_seen"))})
     return rows
+
+
+def synology_state(d: dict) -> str:
+    """State of a Synology NAS from synology.json: not read, DSM update, pools not normal, open findings (#254)."""
+    if d.get("error"):
+        return f"not read: {d['error']} ({stamp(d.get('collected_at'))})"
+    up = d.get("update") or {}
+    pools = (d.get("storage") or {}).get("pools") or []
+    bad = [p.get("id") for p in pools if str(p.get("status") or "").lower() not in ("normal", "")]
+    f = d.get("findings") or []
+    n = sum(1 for x in f if x.get("severity") in ("high", "medium", "low") and not x.get("accepted"))
+    acc = sum(1 for x in f if x.get("accepted"))
+    parts = [f"DSM {up.get('version')} available" if up.get("available") else "DSM up to date" if up else "",
+             f"pool {', '.join(map(str, bad))} not normal" if bad else "",
+             (f"{n} audit finding(s)" + (f", {acc} accepted" if acc else "") if "findings" in d else "not audited")]
+    return ", ".join(x for x in parts if x) + f" ({stamp(d.get('audited_at') or d.get('collected_at'))})"
 
 
 def opnsense_state(d: dict) -> str:
@@ -948,11 +987,14 @@ SOURCE_COMPONENT = {"proxmox.json": "proxmox", "network.json": "discovery",   # 
                     "zabbix.json": "monitoring"}
 
 
-def sources(root: Path, docs: dict, cfg: dict | None = None) -> list[str]:
+def sources(root: Path, docs: dict, cfg: dict | None = None, managed: dict | None = None) -> list[str]:
     rows = []
+    synology = any("synology" in groups_of(v) for v in (managed or {}).values())
     for name, cmd in SOURCES:
         f = root / "discovery" / name
         comp = SOURCE_COMPONENT.get(name)
+        if name.startswith("synology") and not f.is_file() and not (synology and name == "synology.json"):
+            continue   # only for repos with a Synology NAS (GitHub issue #254)
         if name == "opnsense.json" and not f.is_file() and not hmlib.get(cfg or {}, "appliances.opnsense.firewalls"):
             continue   # only for repos with OPNsense firewalls (GitHub issue #235)
         if name == "compliance.json" and not f.is_file():
@@ -1118,10 +1160,8 @@ def impact(cfg: dict, st: dict, px: dict, guests: list[dict], guests_by: dict, v
             for e in effects(role.get(short(g.get("name")), {})):
                 eff.append(f"{g.get('name')}: {e}")
         rows.append([f"Proxmox node {n.get('node')}", eff])
-    qnap = docs["qnap-containers.json"]
     nas = {}
-    for n, cs in nas_containers(qnap).items():
-        d = (qnap.get("hosts") or {}).get(n) or {} if isinstance(qnap.get("hosts"), dict) else {}
+    for n, cs, d in all_nas_containers(docs):
         s = (hmlib.target_site(cfg, managed, n) or {}).get("name") if not d.get("site") else d["site"]
         if (s or "") == st["name"] or (not s and st["default"]):
             nas[short(n)] = cs
@@ -1613,9 +1653,7 @@ def containers(cfg: dict, docs: dict, managed: dict) -> list[str]:
                          ports, compose(c)])
         for k in d.get("kubernetes") or []:
             rows.append([host, d.get("site"), "Kubernetes", k if isinstance(k, str) else json.dumps(k, sort_keys=True), "", ""])
-    qnap = docs["qnap-containers.json"]
-    for nas, cs in nas_containers(qnap).items():   # GitHub issue #97; the containers.json layout
-        d = (qnap.get("hosts") or {}).get(nas) or {} if isinstance(qnap.get("hosts"), dict) else {}
+    for nas, cs, d in all_nas_containers(docs):   # GitHub issues #97, #254; the containers.json layout
         site = d.get("site") or ((hmlib.target_site(cfg, managed, nas) or {}).get("name") if managed else "")
         for c in cs:
             if c.get("runtime") == "lxd":
@@ -1811,6 +1849,17 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
         out += ["RouterOS audit findings: " + ", ".join([f"{n} {cell(s)}" for s, n in sorted(sev.items())]
                                                         + ([f"{accepted} accepted"] if accepted else []))
                 + " (`routeros_audit.py`).", ""]
+    syn = [f for d in ((docs.get("synology.json") or {}).get("devices") or {}).values() if isinstance(d, dict)
+           for f in d.get("findings") or [] if isinstance(f, dict)]
+    if syn:   # GitHub issue #254
+        sev = {}
+        for f in syn:
+            if not f.get("accepted"):
+                sev[str(f.get("severity"))] = sev.get(str(f.get("severity")), 0) + 1
+        accepted = sum(1 for f in syn if f.get("accepted"))
+        out += ["Synology audit findings: " + ", ".join([f"{sev[s]} {cell(s)}" for s in sorted(sev, key=sev_rank)]
+                                                         + ([f"{accepted} accepted"] if accepted else []))
+                + " (`synology_api.py audit`).", ""]
     sec = security_counts(docs)
     if sec["total"]:
         out += ["Security audit findings: " + ", ".join([f"{sec[s]} {s}" for s in SEC_SEVERITIES if sec[s]]
@@ -1945,6 +1994,11 @@ ROS_WARN = ("critical", "high", "medium")   # routeros_audit.py severities that 
 HEALTH_RANK = {"Critical": 0, "Warning": 1}
 
 
+def sev_rank(s: str) -> tuple:
+    """Sort key of a severity: high, medium, low, info, then the rest."""
+    return ({"high": 0, "medium": 1, "low": 2, "info": 3}.get(s, 9), s)
+
+
 def glance_warnings(docs: dict, managed: dict, counts: dict) -> list[str]:
     """Every warning Health shows, by category, most severe first (GitHub issue #108): BMCs not OK (an accepted
     cause, #103, doesn't count), RouterOS and security audit findings of medium severity and above, failed update checks, hosts with
@@ -1971,6 +2025,14 @@ def glance_warnings(docs: dict, managed: dict, counts: dict) -> list[str]:
                 sev[k] = sev.get(k, 0) + 1
     if sev:
         out.append("RouterOS audit: " + ", ".join(f"{sev[k]} {k}" for k in ROS_WARN if k in sev))
+    sev = {}
+    for d in ((docs.get("synology.json") or {}).get("devices") or {}).values():   # GitHub issue #254
+        for f in (d.get("findings") or []) if isinstance(d, dict) else []:
+            k = str(f.get("severity") or "").lower()
+            if k in ROS_WARN and not f.get("accepted"):   # synology_audit_accept
+                sev[k] = sev.get(k, 0) + 1
+    if sev:
+        out.append("Synology audit: " + ", ".join(f"{sev[k]} {k}" for k in ROS_WARN if k in sev))
     zc = zabbix_counts(docs)
     zw = [f"{zc['severity'][k]} {k}" for k in ZBX_WARN if zc["severity"].get(k)]
     if zw or zc["down"]:
@@ -2065,7 +2127,7 @@ def render(cfg: dict, managed: dict, note: str) -> str:
         out += ["## Sites", ""] + sites_map(rows) + [""]
     out += body + containers(cfg, docs, managed) + management(cfg, managed, note) + health(cfg, root, docs, managed, warnings)
     out += exp
-    out += sources(root, docs, cfg) + [""]
+    out += sources(root, docs, cfg, managed) + [""]
     text = "\n".join(out)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return contents(redact(text, cfg) if hmlib.get(cfg, "overview.redact", False) is True else text)
