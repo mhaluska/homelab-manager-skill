@@ -1,0 +1,32 @@
+# hm_hardening: CIS-style hardening that fixes what the security audit reports, class `hardening` (GitHub issue
+# #249). It owns sshd's own settings and PAM. README.md maps every security_audit.py finding to the fix.
+# Empty defaults: nothing on, no fixes: the role changes nothing.
+
+# devsec.hardening.os_hardening (login.defs, PAM, permissions, sysctl, kernel modules, auditd, ...), wrapped: the
+# sections another class of this skill owns on the host, fstab mounts and ufw's defaults are off; a fresh login (and
+# sudo) is tested afterwards and PAM is put back when it fails.
+hm_hardening_os: false
+# devsec.hardening.ssh_hardening (sshd_config and the SSH client config), wrapped: the current session is kept, a
+# fresh login is tested, sshd_config is put back when it fails.
+hm_hardening_ssh: false
+
+# devsec variables over the role's safe base (vars/main.yml: hm_hardening_os_base, hm_hardening_ssh_base), e.g.
+# {os_auth_pw_max_age: 99999} or {ssh_allow_tcp_forwarding: "local", ssh_allow_agent_forwarding: true}.
+hm_hardening_os_vars: {}
+hm_hardening_ssh_vars: {}
+
+# security_audit.py findings to fix with sshd lines in /etc/ssh/sshd_config.d/01-hm-hardening.conf (read before the
+# other files, so it wins): ssh-password-auth, ssh-empty-passwords, ssh-x11-forwarding. Works without
+# hm_hardening_ssh. The other findings belong to other classes: README.md.
+hm_hardening_fix: []
+
+# Setting ids this host keeps as they are: finding ids (ssh-password-auth, ...) and devsec sections (os-pam,
+# os-sysctl, ...: README.md). * and ? match like the audit's accept patterns.
+hm_hardening_exceptions: []
+# The audit's accept lists count as exceptions too: security_audit_accept and every security_audit_accept_<name>
+# (a finding the user decided to keep is not fixed behind their back).
+hm_hardening_honor_audit_accept: true
+
+# Turning SSH passwords off stops when an account with a password and a login shell has no SSH key (it could not log
+# in over SSH any more). true: the user's yes to go on anyway.
+hm_hardening_keys_only_confirm: false

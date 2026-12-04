@@ -1,0 +1,49 @@
+# devsec os_hardening with a safety net for PAM: PAM, /etc/security and login.defs are saved to /run first; after the
+# role a fresh SSH login (and sudo where it needs no password) must work, else they are put back.
+- name: Save PAM and login settings
+  ansible.builtin.shell: |
+    rm -rf /run/hm-hardening/os && mkdir -p /run/hm-hardening/os && chmod 700 /run/hm-hardening
+    for p in /etc/pam.d /etc/security /etc/login.defs; do
+      if [ -e "$p" ]; then cp -a "$p" /run/hm-hardening/os/; fi
+    done
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: OS hardening with a tested login
+  block:
+    - name: The devsec switches for this host
+      ansible.builtin.set_fact:
+        "{{ item.key }}": "{{ item.value }}"  # noqa: var-naming[no-role-prefix]
+      loop: "{{ hm_hardening_os_effective | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}={{ item.value }}"
+
+    - name: Devsec os_hardening
+      ansible.builtin.include_role:
+        name: devsec.hardening.os_hardening
+
+    - name: A fresh SSH login (and sudo) still works
+      ansible.builtin.command:
+        argv: "{{ hm_hardening_ssh_argv + [ansible_host | default(inventory_hostname)]
+                  + (['sudo', '-n', 'true'] if hm_hardening_test_sudo | bool else ['true']) }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: hm_hardening_over_ssh | bool and not ansible_check_mode
+
+  rescue:
+    - name: Put PAM and the login settings back
+      ansible.builtin.shell: |
+        for p in pam.d security login.defs; do
+          if [ -e "/run/hm-hardening/os/$p" ]; then cp -a "/run/hm-hardening/os/$p" /etc/; fi
+        done
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Rolled back
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: {{ ansible_failed_task.name }} failed ({{ (ansible_failed_result.stderr
+          | default('', true) or ansible_failed_result.msg | default('?')) | trim | truncate(300) }}); PAM,
+          /etc/security and login.defs are back as they were. Other devsec changes stay: check the host, then set the
+          section that broke it as an exception (hm_hardening_exceptions, e.g. os-pam) or fix it in hm_hardening_os_vars.

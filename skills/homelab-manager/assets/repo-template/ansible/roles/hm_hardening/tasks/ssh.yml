@@ -1,0 +1,227 @@
+# sshd: devsec ssh_hardening (sshd_config) and the finding fixes (a drop-in read first). The current session stays
+# open; sshd -t and sshd -T are checked before sshd restarts; a fresh SSH login must work, else everything is put back.
+# noqa risky-shell-pipe: POSIX sh (dash, busybox) has no pipefail; an empty list from a failed `getent` stops nothing
+# the user could not see in the output
+- name: Accounts with a password and a login shell but no SSH key  # noqa: risky-shell-pipe
+  ansible.builtin.shell: |
+    akf=$(sshd -T 2>/dev/null | awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }')
+    [ -n "$akf" ] || akf=".ssh/authorized_keys .ssh/authorized_keys2"
+    getent passwd | while IFS=: read -r u _ _ _ _ home shell; do
+      case "$shell" in ""|*/nologin|*/false|*/sync|*/shutdown|*/halt) continue ;; esac
+      pw=$(getent shadow "$u" | cut -d: -f2)
+      case "$pw" in ""|'!'*|'*'*) continue ;; esac
+      has=no
+      for f in $akf; do
+        f=$(printf '%s' "$f" | sed "s|%h|$home|g; s|%u|$u|g; s|%%|%|g")
+        case "$f" in /*) ;; *) f="$home/$f" ;; esac
+        if [ -s "$f" ] && grep -qE '^[^#[:space:]]' "$f"; then has=yes; break; fi
+      done
+      [ "$has" = yes ] || echo "$u"
+    done
+  register: hm_hardening_keyless
+  changed_when: false
+  check_mode: false
+  when: hm_hardening_passwords_off | bool
+
+- name: Stop when an account would lose SSH access
+  ansible.builtin.assert:
+    that: hm_hardening_keyless.stdout_lines | default([]) | length == 0 or hm_hardening_keys_only_confirm | bool
+    fail_msg: >-
+      {{ hm_hardening_keyless.stdout_lines | join(', ') }} on {{ inventory_hostname }} have a password and a login
+      shell but no SSH key: with SSH passwords off they can no longer log in over SSH (the console still works).
+      Nothing was changed. Add their keys first (class users), keep passwords with the exception ssh-password-auth,
+      or with the user's yes set hm_hardening_keys_only_confirm: true.
+    quiet: true
+  when: hm_hardening_passwords_off | bool
+
+- name: The sshd configuration before
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: [/etc/ssh/sshd_config, "{{ hm_hardening_dropin }}"]
+  register: hm_hardening_before
+  failed_when: false
+  check_mode: false
+
+- name: SSH changes with a tested login
+  block:
+    - name: Privilege separation directory for the config tests (Debian family)
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: ansible_facts.os_family == 'Debian' and not ansible_check_mode
+
+    - name: The devsec switches for this host
+      ansible.builtin.set_fact:
+        "{{ item.key }}": "{{ item.value }}"  # noqa: var-naming[no-role-prefix]
+      loop: "{{ hm_hardening_ssh_effective | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: hm_hardening_ssh | bool
+
+    - name: Drop-in directory (sshd_config includes it)
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: hm_hardening_ssh | bool
+
+    - name: Devsec ssh_hardening
+      ansible.builtin.include_role:
+        name: devsec.hardening.ssh_hardening
+      when: hm_hardening_ssh | bool
+
+    - name: Does sshd_config include sshd_config.d?
+      ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+      register: hm_hardening_include
+      changed_when: false
+      failed_when: hm_hardening_include.rc > 1
+      check_mode: false
+
+    - name: Finding fixes, read before every other file
+      ansible.builtin.copy:
+        dest: "{{ hm_hardening_dropin }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (hm_hardening): change the data, not this file.
+          # hm_hardening (homelab-manager): fixes for {{ hm_hardening_fixes | join(', ') }}. Read first, so it wins.
+          {% for id in hm_hardening_fixes %}
+          {% for line in hm_hardening_fix_lines[id] %}
+          {{ line }}
+          {% endfor %}
+          {% endfor %}
+      when: hm_hardening_fixes | length > 0 and (hm_hardening_include.rc == 0 or ansible_check_mode)
+      register: hm_hardening_dropin_written
+
+    - name: The same lines at the top of sshd_config (no sshd_config.d)
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        insertbefore: BOF
+        marker: "# {mark} hm_hardening finding fixes (sshd uses the first value it reads)"
+        block: "{{ hm_hardening_fixes | map('extract', hm_hardening_fix_lines) | flatten | join('\n') }}"
+        state: "{{ 'present' if hm_hardening_fixes | length > 0 else 'absent' }}"
+        validate: /usr/sbin/sshd -t -f %s
+      when: hm_hardening_include.rc != 0 and not ansible_check_mode
+      register: hm_hardening_top_written
+
+    - name: No fixes left, no drop-in
+      ansible.builtin.file:
+        path: "{{ hm_hardening_dropin }}"
+        state: absent
+      when: hm_hardening_fixes | length == 0
+      register: hm_hardening_dropin_removed
+
+    - name: The sshd configuration after
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: hm_hardening_after
+      check_mode: false
+
+    - name: Apply and verify
+      when: hm_hardening_changed | bool and not ansible_check_mode
+      vars:
+        hm_hardening_changed: >-
+          {{ hm_hardening_dropin_written is changed or hm_hardening_top_written is changed
+             or hm_hardening_dropin_removed is changed
+             or hm_hardening_after.content != (hm_hardening_before.results[0].content | default('')) }}
+        hm_hardening_expect: "{{ hm_hardening_fixes | map('extract', hm_hardening_fix_expect) | combine }}"
+        # `keyword=value` of each expected keyword sshd -T prints with another value
+        hm_hardening_wrong: >-
+          {%- set eff = {} -%}
+          {%- for line in hm_hardening_effective.stdout_lines | default([]) if line.split() | length > 1 -%}
+            {%- set _ = eff.update({line.split()[0] | lower: line.split(None, 1)[1] | trim | lower}) -%}
+          {%- endfor -%}
+          {%- set wrong = [] -%}
+          {%- for k, v in hm_hardening_expect.items() if k in eff and eff[k] != v -%}
+            {%- set _ = wrong.append(k ~ '=' ~ eff[k]) -%}
+          {%- endfor -%}
+          {{ wrong }}
+      block:
+        - name: Test the full sshd configuration
+          ansible.builtin.command: /usr/sbin/sshd -t
+          changed_when: false
+
+        - name: The values sshd will use
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: hm_hardening_effective
+          changed_when: false
+          failed_when: hm_hardening_effective.rc != 0 or hm_hardening_wrong | length > 0
+
+        - name: Restart (socket-triggered) or reload sshd
+          ansible.builtin.shell: |
+            if ! command -v systemctl >/dev/null 2>&1; then
+              rc-service {{ hm_hardening_sshd_service }} reload 2>/dev/null || service {{ hm_hardening_sshd_service }} reload
+              exit
+            fi
+            for unit in ssh sshd; do
+              systemctl is-active --quiet "$unit.service" || continue
+              if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
+                systemctl try-restart "$unit.service"
+              else
+                systemctl reload "$unit.service"
+              fi
+            done
+          changed_when: true
+
+        - name: A fresh connection logs in with a key
+          ansible.builtin.command:
+            argv: "{{ hm_hardening_ssh_argv + [ansible_host | default(inventory_hostname), 'true'] }}"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          when: hm_hardening_over_ssh | bool
+
+  rescue:
+    - name: Put sshd_config back
+      ansible.builtin.copy:
+        content: "{{ hm_hardening_before.results[0].content | b64decode }}"
+        dest: /etc/ssh/sshd_config
+        owner: root
+        group: root
+        mode: "0600"
+      when: hm_hardening_before.results[0].content is defined and not ansible_check_mode
+
+    - name: Put the drop-in back
+      ansible.builtin.copy:
+        content: "{{ hm_hardening_before.results[1].content | b64decode }}"
+        dest: "{{ hm_hardening_dropin }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: hm_hardening_before.results[1].content is defined and not ansible_check_mode
+
+    - name: Remove the new drop-in
+      ansible.builtin.file:
+        path: "{{ hm_hardening_dropin }}"
+        state: absent
+      when: hm_hardening_before.results[1].content is not defined and not ansible_check_mode
+
+    - name: Restart (socket-triggered) or reload sshd with the previous configuration
+      ansible.builtin.shell: |
+        if ! command -v systemctl >/dev/null 2>&1; then
+          rc-service {{ hm_hardening_sshd_service }} reload 2>/dev/null || service {{ hm_hardening_sshd_service }} reload
+          exit
+        fi
+        for unit in ssh sshd; do
+          systemctl is-active --quiet "$unit.service" || continue
+          if [ -n "$(systemctl show -p TriggeredBy --value "$unit.service")" ]; then
+            systemctl try-restart "$unit.service"
+          else
+            systemctl reload "$unit.service"
+          fi
+        done
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Rolled back
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: {{ ansible_failed_task.name }} failed ({{ (ansible_failed_result.stderr
+          | default('', true) or ansible_failed_result.msg | default('?')) | trim | truncate(300) }}), so the previous
+          SSH configuration is back. Check sshd on the host before trying again.

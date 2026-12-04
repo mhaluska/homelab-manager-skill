@@ -1,0 +1,3 @@
+# hm_hardening restarts sshd inline, after `sshd -t` and `sshd -T`, inside the rollback block (tasks/ssh.yml), so a
+# fresh login can be tested before the run goes on. devsec's own roles bring their handlers (Restart sshd) along.
+[]

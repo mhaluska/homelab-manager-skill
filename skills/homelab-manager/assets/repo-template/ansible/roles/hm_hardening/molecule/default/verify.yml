@@ -1,0 +1,35 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Privilege separation directory (Debian family)
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        mode: "0755"
+      changed_when: false
+
+    - name: The values sshd uses
+      ansible.builtin.command: sshd -T
+      register: hm_hardening_verify_sshd
+      changed_when: false
+
+    - name: The drop-in and login.defs
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: [/etc/ssh/sshd_config.d/01-hm-hardening.conf, /etc/login.defs, /etc/ssh/sshd_config]
+      register: hm_hardening_verify_files
+
+    - name: Fixes applied, exceptions kept
+      ansible.builtin.assert:
+        that:
+          - "'passwordauthentication no' in hm_hardening_verify_sshd.stdout_lines"
+          - "'permitemptypasswords no' in hm_hardening_verify_sshd.stdout_lines"
+          - "'x11forwarding yes' in hm_hardening_verify_sshd.stdout_lines"
+          - "'permitrootlogin without-password' in hm_hardening_verify_sshd.stdout_lines
+             or 'permitrootlogin prohibit-password' in hm_hardening_verify_sshd.stdout_lines"
+          - "'PasswordAuthentication no' in hm_hardening_verify_files.results[0].content | b64decode"
+          - "'X11Forwarding' not in hm_hardening_verify_files.results[0].content | b64decode"
+          - hm_hardening_verify_files.results[1].content | b64decode is search('(?m)^PASS_MAX_DAYS\\s+120')
+          - "'Include /etc/ssh/sshd_config.d/*.conf' in hm_hardening_verify_files.results[2].content | b64decode"
