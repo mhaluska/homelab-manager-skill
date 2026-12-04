@@ -235,8 +235,8 @@ when (the services on it are down during the upgrade and the reboot).
    `#hm-disabled` and `Enabled: no` lines (deb822), and drop `.hm-disabled` from pin files; then `apt-get
    update`. Then `check-updates.yml`, patch-linux.yml for the autoremove, and the next release in a new run.
    Remove the snapshot after a good run (the user's yes).
-Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). Ubuntu: the
-next section.
+Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). Ubuntu and
+EL (Rocky, Alma): the next sections.
 
 ## Ubuntu release upgrade (e.g. 22.04 → 24.04)
 
@@ -264,6 +264,43 @@ offered only from its first point release (24.04.1): before that, wait, don't fo
 3. Report `removed`, `sources_disabled` (re-enable each PPA once it has a build for the new release: uncomment
    the line or drop `Enabled: no`, then `apt-get update`), `review_config` and `autoremovable`, as for Debian.
    Remove the snapshot after a good run (the user's yes).
+
+## EL release upgrade (Rocky, Alma)
+
+`playbooks/dist-upgrade-el.yml` upgrades Rocky Linux and AlmaLinux 8 to 9, one host per run; plan the order and
+time with the user as for Debian. RHEL (subscription repositories) is refused: Red Hat's own leapp. An LXC
+container gets `dnf --allowerasing distro-sync` (leapp needs its own kernel and bootloader); a VM gets
+leapp/ELevate. Every option is listed in the playbook's header.
+1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9
+   -e hm_scripts=$HM/scripts --check`. It refuses other distributions, short space (`dist_upgrade_min_free_mb`,
+   default 3000), pending updates, `dnf check` problems, version locks and a failing `sshd -t`. In a container
+   it also reports the module streams it resets, the repositories (PowerTools becomes CRB, a hard-coded el/8 URL
+   is rewritten, one without an EL9 build needs `el_disable_repos`), known file conflicts (the python39 stack,
+   iptables-ebtables), packages needing a compat library, pip tools in /usr/local/bin and SHA-1 or EL8 GPG keys,
+   then dry-runs the transaction against the EL9 repositories in a temporary cache: the depsolve plus `rpm
+   --test` on the downloaded set (`el_conflict_test=false` skips that). It refuses removals matching
+   `autoremove_protect` until the user accepts each one (`el_allow_remove`). Show the user the report.
+2. A container (the guard asks): the same command without `--check`. `stop_services` stops data services for a
+   consistent snapshot; it snapshots, backs up repositories, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo to
+   `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, conflicting packages
+   removed, release packages swapped, repositories rewritten) and runs distro-sync from `/root/hm-el-upgrade.sh`
+   in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
+   -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
+   transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
+   EL 9, `sshd -t` and the reboot.
+3. A VM: the first run without `--check` installs ELevate and runs `leapp preupgrade`; report its inhibitors and
+   high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). Then
+   `-e leapp_upgrade=true` (the user's yes): snapshot, backup, `leapp upgrade`, the reboot into the upgrade
+   (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
+4. After either run (or `-e el_after_only=true` on a host already on 9): it lists packages still built for EL8,
+   `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
+   `el_cleanup=true` (the user's yes) removes the known orphans, swaps mailx for s-nail and deletes SHA-1 and EL8
+   keys. An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file
+   only when port, addresses and key settings stay the same. Then `health_services`, the stopped services, no
+   new failed units and the listening ports compared with before. Move the host's inventory group yourself (with
+   the user), and remove the snapshot after a good run (the user's yes).
+Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). The backup
+archive helps only to compare configuration files.
 
 ## Patch Proxmox nodes
 

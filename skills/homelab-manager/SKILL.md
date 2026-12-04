@@ -209,7 +209,7 @@ Read the reference that matches the task (only that one):
 | OpenTofu state, backend, modules, imports, plan review details | `references/opentofu.md` |
 | Ansible inventory, onboarding existing hosts, roles, playbooks, installing software (e.g. Zabbix Agent 2) | `references/ansible.md` |
 | Linux desired state (users, packages, services, firewall, hardening, storage, backups…), compliance, migrating from Rudder/Puppet | `references/config-management.md` |
-| Patching, missing updates, reboots, rolling cluster procedures, Debian and Ubuntu release upgrades | `references/patching.md` |
+| Patching, missing updates, reboots, rolling cluster procedures, Debian, Ubuntu and EL (Rocky, Alma) release upgrades | `references/patching.md` |
 | Windows hosts and appliances (NAS incl. Synology DSM, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
 | Zabbix: hosts, templates, every API object as code (dashboards, maps, users…), history/events, maintenance, Agent 2 | `references/monitoring.md` |
