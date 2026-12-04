@@ -1,0 +1,47 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Mounts now
+      ansible.builtin.command: findmnt -rno TARGET,FSTYPE
+      register: hm_storage_verify_mounts
+      changed_when: false
+
+    - name: The file system on the image
+      ansible.builtin.command: blkid -p -o value -s TYPE /srv/hm-disk.img
+      register: hm_storage_verify_fs
+      changed_when: false
+
+    - name: The swap file was not made in a container
+      ansible.builtin.stat:
+        path: /swapfile
+      register: hm_storage_verify_swap
+
+    - name: As in the data
+      ansible.builtin.assert:
+        that:
+          - "'/mnt/hm-scratch tmpfs' in hm_storage_verify_mounts.stdout_lines"
+          - hm_storage_verify_mounts.stdout_lines | select('match', '^/mnt/hm-bind ') | list | length == 1
+          - hm_storage_verify_mounts.stdout_lines | select('match', '^/mnt/hm-gone ') | list | length == 0
+          - hm_storage_verify_fs.stdout | trim == 'ext4'
+          - not hm_storage_verify_swap.stat.exists
+
+    - name: A device with a file system is never formatted again
+      block:
+        - name: Ask for another file system on the image
+          ansible.builtin.include_role:
+            name: hm_storage
+          vars:
+            hm_storage_filesystems:
+              - dev: /srv/hm-disk.img
+                fstype: xfs
+        - name: Not refused
+          ansible.builtin.fail:
+            msg: The role formatted, or tried to format, a device that has a file system.
+      rescue:
+        - name: Still ext4
+          ansible.builtin.command: blkid -p -o value -s TYPE /srv/hm-disk.img
+          register: hm_storage_verify_fs_after
+          changed_when: false
+          failed_when: hm_storage_verify_fs_after.stdout | trim != 'ext4'

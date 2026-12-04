@@ -1,1 +1,57 @@
----
+# hm_hardening: devsec.hardening os/ssh wrapped so it never locks the managing session out, plus sshd fixes for the
+# security audit's findings. Exceptions (hm_hardening_exceptions and the audit's accept lists) keep a setting as is.
+- name: Hardening
+  when: hm_hardening_os | bool or hm_hardening_ssh | bool or hm_hardening_fix | length > 0
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined or ansible_facts.virtualization_type is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_hardening_vars_files) }}"
+      vars:
+        hm_hardening_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Known fixes
+      ansible.builtin.assert:
+        that: hm_hardening_unknown | length == 0
+        fail_msg: >-
+          hm_hardening_fix names {{ hm_hardening_unknown | join(', ') }}, which this role does not fix. It fixes
+          {{ hm_hardening_fix_lines.keys() | join(', ') }}; {{ hm_hardening_fix_elsewhere.items()
+          | map('join', ': ') | join('; ') }}; the role's README.md maps every other finding.
+        quiet: true
+      vars:
+        hm_hardening_unknown: "{{ hm_hardening_fix | difference(hm_hardening_fix_lines.keys()) }}"
+
+    - name: Settings kept as they are on this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: exceptions {{ hm_hardening_skip | join(', ') or 'none' }}; devsec os sections off:
+          {{ hm_hardening_os_sections | dict2items | selectattr('value', 'in', hm_hardening_off_switches)
+             | map(attribute='key') | join(', ') or 'none' }}
+      vars:
+        hm_hardening_off_switches: "{{ hm_hardening_os_effective | dict2items | rejectattr('value') | map(attribute='key') | list }}"
+      when: hm_hardening_skip | length > 0 or hm_hardening_auto_off | length > 0
+
+    # SSH first: ssh_hardening installs OpenSSH, whose setuid ssh-keysign os_hardening then judges
+    - name: SSH hardening and the finding fixes
+      ansible.builtin.include_tasks: ssh.yml
+      when: hm_hardening_ssh | bool or hm_hardening_fix | length > 0
+
+    - name: OS hardening
+      ansible.builtin.include_tasks: os.yml
+      when: hm_hardening_os | bool and hm_hardening_os_supported | bool
+
+    - name: OS hardening is not available here
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: devsec.hardening os_hardening does not support {{ ansible_facts.distribution }};
+          only the SSH part runs.
+      when: hm_hardening_os | bool and not hm_hardening_os_supported | bool

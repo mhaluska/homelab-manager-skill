@@ -1,0 +1,65 @@
+# AppArmor: each profile's mode, from `aa-status --json`; aa-enforce, aa-complain or aa-disable only when it differs.
+- name: Is AppArmor on in the kernel?
+  ansible.builtin.slurp:
+    src: /sys/module/apparmor/parameters/enabled
+  register: hm_mac_apparmor_kernel
+  failed_when: false
+  check_mode: false
+
+- name: No AppArmor here
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: AppArmor is not enabled in this kernel{{ ' (a container shares the host kernel)'
+      if ansible_facts.virtualization_role | default('') == 'guest' and ansible_facts.virtualization_type | default('')
+      in ['lxc', 'docker', 'podman', 'container'] else '' }}; hm_mac_apparmor_profiles is skipped.
+  when: hm_mac_apparmor_kernel.content | default('') | b64decode | trim != 'Y'
+
+- name: AppArmor profiles
+  when: hm_mac_apparmor_kernel.content | default('') | b64decode | trim == 'Y'
+  block:
+    - name: AppArmor tools
+      ansible.builtin.package:
+        name: "{{ hm_mac_apparmor_packages }}"
+        state: present
+      register: hm_mac_apparmor_package
+
+    - name: Profiles and their modes now
+      ansible.builtin.command: aa-status --json
+      register: hm_mac_aa_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: What differs
+      ansible.builtin.set_fact:
+        hm_mac_apparmor_todo: >-
+          {%- set now = (hm_mac_aa_status.stdout | default('{}', true) | from_json).profiles | default({}) -%}
+          {%- set todo = [] -%}
+          {%- for p in hm_mac_apparmor_profiles -%}
+            {%- set cur = now.get(p.name, 'unloaded') -%}
+            {%- if (p.mode == 'disabled' and cur != 'unloaded') or (p.mode != 'disabled' and cur != p.mode) -%}
+              {%- set _ = todo.append({'name': p.name, 'mode': p.mode, 'now': cur,
+                                       'file': p.file | default('/etc/apparmor.d/' ~ (p.name | regex_replace('^/', '')
+                                                                                       | replace('/', '.')))}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ todo }}
+
+    - name: Profiles that would change
+      ansible.builtin.debug:
+        msg: "{{ item.name }}: {{ item.now }} -> {{ item.mode }}"
+      loop: "{{ hm_mac_apparmor_todo }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+      when: ansible_check_mode
+
+    - name: Profile modes
+      ansible.builtin.command:
+        argv: ["{{ {'enforce': 'aa-enforce', 'complain': 'aa-complain', 'disabled': 'aa-disable'}[item.mode] }}",
+               "{{ item.file }}"]
+      loop: "{{ hm_mac_apparmor_todo }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.now }} -> {{ item.mode }}"
+      changed_when: true
+      when: not ansible_check_mode

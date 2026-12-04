@@ -1,0 +1,4 @@
+# Alpine: OpenRC and syslog log files
+hm_fail2ban_packages: [fail2ban]
+hm_fail2ban_os_backend: auto
+hm_fail2ban_epel: false

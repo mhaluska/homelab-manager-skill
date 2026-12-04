@@ -1,0 +1,15 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: A copy of the self-signed test CA outside the trust store
+      ansible.builtin.copy:
+        src: files/test-ca.pem
+        dest: /tmp/hm-test-ca.pem
+        mode: "0644"
+      changed_when: false
+
+    - name: Verify the test CA against the system store
+      ansible.builtin.command: openssl verify /tmp/hm-test-ca.pem
+      changed_when: false

@@ -1,0 +1,6 @@
+# Debian and Ubuntu
+hm_storage_packages:
+  nfs: [nfs-common]
+  cifs: [cifs-utils]
+  lvm: [lvm2]
+  fs: {ext2: [e2fsprogs], ext3: [e2fsprogs], ext4: [e2fsprogs], xfs: [xfsprogs], btrfs: [btrfs-progs]}

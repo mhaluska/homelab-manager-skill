@@ -1,0 +1,29 @@
+# hm_storage: mounts (NFS, SMB, local), swap, LVM and file systems, class `storage` (GitHub issue #249). README.md
+# has examples. Empty defaults: the role changes nothing.
+# It never destroys data: no shrinking, no force, no wiping; it refuses to format a device that has any signature
+# (file system, partition table, LVM, RAID) and never removes a volume group, a logical volume or a file system.
+
+# Mounts in /etc/fstab: [{path, src, fstype, opts, state, credentials, allow_nonempty}]
+#   path, src, fstype   e.g. /srv/media, nas.example.com:/export/media, nfs (nfs, nfs4, cifs, ext4, xfs, btrfs, ...)
+#   opts           mount options (default "defaults"; network file systems add _netdev)
+#   state          mounted (default), present (fstab only), unmounted, absent (unmounted and out of fstab; the
+#                  data on the share or device stays)
+#   credentials    cifs: {username, password, domain}, written to /etc/hm-storage/<name>.cred (0600) and passed as
+#                  credentials=; take the values from the vault or with_secrets.py, never plain in the data
+#   allow_nonempty mount over a directory that has files (hidden while mounted); default false: refused
+hm_storage_mounts: []
+
+# A swap file: null, or {file, size_mb}. An existing swap file of another size is left as it is (reported).
+hm_storage_swap: null
+
+# LVM: [{vg, pvs, lvs: [{name, size, fs, mount}]}]
+#   pvs   devices for the volume group (added, never removed; each must be empty or already in this group)
+#   lvs   logical volumes: size as lvcreate takes it (10G, 50%FREE); a larger size grows the volume (and with fs, the
+#         file system), a smaller one is refused; fs formats a new, empty volume; mount: a path to mount it on
+hm_storage_lvm: []
+
+# File systems on devices: [{dev, fstype, opts, resize}]
+#   dev     e.g. /dev/vdb or /dev/disk/by-id/...; refused when it holds any signature other than this file system
+#   opts    mkfs options
+#   resize  grow the file system to the device's size (never shrinks)
+hm_storage_filesystems: []

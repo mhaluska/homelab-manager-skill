@@ -1,0 +1,27 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: The loaded table
+      ansible.builtin.command: nft list table inet hm_firewall
+      register: hm_firewall_verify_table
+      changed_when: false
+
+    - name: Policy, SSH from the management sources and every rule
+      ansible.builtin.assert:
+        that:
+          - "'policy drop' in hm_firewall_verify_table.stdout"
+          - "'192.0.2.10' in hm_firewall_verify_table.stdout"
+          - "'2001:db8::10' in hm_firewall_verify_table.stdout"
+          - "'comment \"http\"' in hm_firewall_verify_table.stdout"
+          - "'comment \"dns-udp\"' in hm_firewall_verify_table.stdout"
+          - "'198.51.100.0/24' in hm_firewall_verify_table.stdout"
+          - "'9100-9101' in hm_firewall_verify_table.stdout"
+          - "'ct state established,related accept' in hm_firewall_verify_table.stdout"
+
+    - name: The rules file is valid and included at boot
+      ansible.builtin.shell: >-
+        nft -c -f /etc/nftables.d/hm-firewall.nft 2>/dev/null || nft -c -f /etc/nftables/hm-firewall.nft;
+        grep -rqs 'hm-firewall.nft' /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft
+      changed_when: false

@@ -1,0 +1,40 @@
+# A local fact (ansible_local.hm_backup) and the age of the last successful run; stale or missing is reported, not
+# failed: the compliance report counts it.
+- name: Local facts directory
+  ansible.builtin.file:
+    path: /etc/ansible/facts.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Local fact hm_backup (tool, last success, maximum age)
+  ansible.builtin.template:
+    src: hm_backup.fact.j2
+    dest: /etc/ansible/facts.d/hm_backup.fact
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The last successful run
+  ansible.builtin.slurp:
+    src: "{{ hm_backup_marker }}"
+  register: hm_backup_last
+  failed_when: false
+  check_mode: false
+
+- name: Backup age
+  ansible.builtin.set_fact:
+    hm_backup_age_hours: >-
+      {{ (((now(utc=true).timestamp() | int) - (hm_backup_last.content | b64decode | trim | int)) / 3600) | round(1)
+         if hm_backup_last.content is defined and hm_backup_last.content | b64decode | trim is match('^[0-9]+$')
+         else none }}
+
+- name: The backup is stale or has not run yet
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ 'no successful backup recorded yet (' ~ hm_backup_marker ~ ')'
+      if hm_backup_age_hours is none else 'the last successful backup is ' ~ hm_backup_age_hours ~ ' hours old' }};
+      the limit is {{ hm_backup_max_age_hours }} hours. `journalctl -u hm-backup` (or /var/log/hm-backup.log) shows
+      the last runs.
+  when: hm_backup_age_hours is none or hm_backup_age_hours | float > hm_backup_max_age_hours | float

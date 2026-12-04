@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# hm_firewall (homelab-manager): this host's incoming filter, in its own table. Change the Ansible data, not this file.
+# Other tables (Docker, libvirt, the distribution's own) stay as they are; a packet must pass every input chain.
+{% set v4 = hm_firewall_ssh_sources | reject('search', ':') | list %}
+{% set v6 = hm_firewall_ssh_sources | select('search', ':') | list %}
+table inet hm_firewall
+delete table inet hm_firewall
+
+table inet hm_firewall {
+  chain input {
+    type filter hook input priority 0; policy {{ 'accept' if hm_firewall_default_policy == 'accept' else 'drop' }};
+    ct state established,related accept
+    ct state invalid drop
+    iifname "lo" accept
+{% if hm_firewall_allow_icmp | bool %}
+    meta l4proto { icmp, ipv6-icmp } accept
+{% endif %}
+{% if hm_firewall_ssh_sources | length == 0 %}
+    tcp dport {{ hm_firewall_ssh_port }} accept comment "SSH"
+{% endif %}
+{% if v4 %}
+    ip saddr { {{ v4 | join(', ') }} } tcp dport {{ hm_firewall_ssh_port }} accept comment "management SSH"
+{% endif %}
+{% if v6 %}
+    ip6 saddr { {{ v6 | join(', ') }} } tcp dport {{ hm_firewall_ssh_port }} accept comment "management SSH"
+{% endif %}
+{% for rule in hm_firewall_rules if rule.state | default('present') == 'present' %}
+    {% if rule.source is defined %}{{ 'ip6' if ':' in rule.source else 'ip' }} saddr {{ rule.source }} {% endif -%}
+    {{ rule.proto | default('tcp') }} dport {{ rule.port }} {{ rule.action | default('accept') }} comment "{{ rule.name }}"
+{% endfor %}
+{% if hm_firewall_default_policy == 'reject' %}
+    reject with icmpx type admin-prohibited
+{% endif %}
+  }
+}

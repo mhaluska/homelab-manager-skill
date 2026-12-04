@@ -1,0 +1,24 @@
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+  vars:
+    hm_backup_tool: restic
+    hm_backup_repositories:
+      - name: local
+        url: /srv/hm-restic
+    # a test value; real data takes it from with_secrets.py (hm_backup_password_env) or the vault
+    hm_backup_password: molecule-test-only  # pre-commit: allow (a throwaway test value)
+    hm_backup_paths: [/etc]
+    hm_backup_excludes: [/etc/shadow*, /etc/gshadow*]
+    hm_backup_retention:
+      daily: 7
+      weekly: 4
+    hm_backup_schedule: "*-*-* 03:30:00"
+  roles:
+    - role: hm_backup

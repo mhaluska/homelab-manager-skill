@@ -1,0 +1,3 @@
+# hm_firewall applies every change inline, in order, inside the dead man's switch (tasks/main.yml): a handler at the
+# end of the play would run after the fresh-login test and outside the rollback.
+[]

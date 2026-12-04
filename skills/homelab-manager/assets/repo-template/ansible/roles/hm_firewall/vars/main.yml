@@ -1,0 +1,21 @@
+# Internal values (role vars: not meant to be overridden)
+
+# the play reaches the host over SSH: only then is there a session to protect and a fresh login to test
+hm_firewall_over_ssh: >-
+  {{ (ansible_connection | default('ssh')) in ['ssh', 'smart', 'paramiko', 'ansible.builtin.ssh', 'ansible.legacy.ssh',
+                                               'ansible.builtin.paramiko_ssh'] }}
+
+# how the controller reaches the host, as Ansible does, but without the shared connection (ControlPath=none): a
+# broken firewall must not hide behind Ansible's open connection
+hm_firewall_ssh_argv: >-
+  {{ ['ssh', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+     + (ansible_ssh_common_args | default('') | split if ansible_ssh_common_args | default('') | length else [])
+     + (['-p', ansible_port | string] if ansible_port is defined else [])
+     + (['-i', ansible_ssh_private_key_file] if ansible_ssh_private_key_file is defined else [])
+     + (['-l', ansible_user] if ansible_user is defined else []) }}
+
+# what the dead man's switch saves and restores, per backend
+hm_firewall_save_paths:
+  nftables: ["{{ hm_firewall_nft_file }}"]
+  ufw: [/etc/ufw]
+  firewalld: [/etc/firewalld]

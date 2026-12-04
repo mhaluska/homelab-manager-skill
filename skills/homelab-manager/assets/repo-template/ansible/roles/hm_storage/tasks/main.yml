@@ -1,1 +1,70 @@
----
+# hm_storage, in the order a new disk needs: file systems, LVM, swap, mounts. Every step refuses what could destroy
+# data and says why; nothing is formatted, shrunk or removed by force.
+- name: Storage
+  when: >-
+    hm_storage_mounts | length > 0 or hm_storage_swap is not none or hm_storage_lvm | length > 0
+    or hm_storage_filesystems | length > 0
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined or ansible_facts.virtualization_type is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_storage_vars_files) }}"
+      vars:
+        hm_storage_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Valid data
+      ansible.builtin.assert:
+        that:
+          - hm_storage_mounts | rejectattr('path', 'defined') | list | length == 0
+          - hm_storage_mounts | rejectattr('src', 'defined') | list | length == 0
+          - hm_storage_mounts | rejectattr('fstype', 'defined') | list | length == 0
+          - hm_storage_mounts | map(attribute='state', default='mounted') | difference(['mounted', 'present', 'unmounted', 'absent']) | length == 0
+          - hm_storage_swap is none or (hm_storage_swap.file is defined and hm_storage_swap.size_mb | default(0) | int > 0)
+          - hm_storage_lvm | rejectattr('vg', 'defined') | list | length == 0
+          - hm_storage_lvm | map(attribute='lvs', default=[]) | flatten | rejectattr('size', 'defined') | list | length == 0
+          - hm_storage_lvm | map(attribute='lvs', default=[]) | flatten | selectattr('state', 'defined') | list | length == 0
+          - hm_storage_filesystems | rejectattr('dev', 'defined') | list | length == 0
+          - hm_storage_filesystems | rejectattr('fstype', 'defined') | list | length == 0
+        fail_msg: >-
+          hm_storage: mounts need path, src, fstype (state mounted, present, unmounted or absent); swap {file, size_mb};
+          each volume group a vg and each logical volume a name and size (no state: volumes are never removed here);
+          file systems dev and fstype.
+        quiet: true
+
+    - name: Packages
+      ansible.builtin.package:
+        name: "{{ hm_storage_needed | unique }}"
+        state: present
+      when: hm_storage_needed | length > 0
+      register: hm_storage_package
+
+    - name: File systems
+      ansible.builtin.include_tasks: filesystems.yml
+      loop: "{{ hm_storage_filesystems }}"
+      loop_control:
+        loop_var: hm_storage_fs
+        label: "{{ hm_storage_fs.dev }}"
+
+    - name: LVM
+      ansible.builtin.include_tasks: lvm.yml
+      loop: "{{ hm_storage_lvm }}"
+      loop_control:
+        loop_var: hm_storage_vg
+        label: "{{ hm_storage_vg.vg }}"
+
+    - name: Swap
+      ansible.builtin.include_tasks: swap.yml
+      when: hm_storage_swap is not none
+
+    - name: Mounts
+      ansible.builtin.include_tasks: mounts.yml
+      when: hm_storage_mounts | length > 0

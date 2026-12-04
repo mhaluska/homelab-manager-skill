@@ -1,0 +1,54 @@
+- name: Settings and state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: ["{{ hm_backup_conf_dir }}", "{{ hm_backup_state_dir }}"]
+
+- name: Settings of each repository (secrets, root only)
+  ansible.builtin.template:
+    src: repo.env.j2
+    dest: "{{ hm_backup_conf_dir }}/{{ item.name }}.env"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ hm_backup_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  when: hm_backup_missing | length == 0
+
+- name: Settings files not compared (no secrets in --check)
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ hm_backup_missing | join(', ') }} not set, so the repository settings files were
+      not compared; the rest was.
+  when: hm_backup_missing | length > 0
+
+- name: Exclude list
+  ansible.builtin.copy:
+    dest: "{{ hm_backup_conf_dir }}/excludes"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      {% for pattern in hm_backup_excludes %}
+      {{ pattern }}
+      {% endfor %}
+
+- name: Backup script
+  ansible.builtin.template:
+    src: hm-backup.sh.j2
+    dest: "{{ hm_backup_script }}"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Repositories that do not exist yet are created
+  ansible.builtin.include_tasks: init.yml
+  when: hm_backup_tool in ['restic', 'borg'] and hm_backup_missing | length == 0 and not ansible_check_mode
+
+- name: Schedule
+  ansible.builtin.include_tasks: "{{ 'timer.yml' if hm_backup_systemd | bool else 'cron.yml' }}"

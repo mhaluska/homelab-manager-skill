@@ -1,0 +1,42 @@
+# hm_firewall: the host firewall, class `firewall` (GitHub issue #249). README.md has examples and the safety rules.
+# Empty defaults: with hm_firewall_backend null the role changes nothing.
+
+# nftables, firewalld or ufw: one per host. null leaves the host's firewall alone. The role refuses when another of
+# them is active, and on a Proxmox VE node (pve-firewall owns its rules) unless hm_firewall_allow_on_proxmox.
+hm_firewall_backend: null
+
+# Incoming traffic to allow or block: [{name, port, proto, source, action, state, zone}]
+#   name    unique id, written as the rule's comment (letters, digits, - and _)
+#   port    22, "8000-8100"
+#   proto   tcp (default) or udp
+#   source  an IPv4 or IPv6 address or network; left out: any source
+#   action  accept (default), drop or reject
+#   state   present (default) or absent (ufw and firewalld: removes the rule; nftables: leave it out of the list)
+#   zone    firewalld only: the zone (default hm_firewall_firewalld_zone)
+hm_firewall_rules: []
+
+# SSH sources that are always allowed, before any other rule. The address the current Ansible connection comes from
+# is always added. Empty: SSH stays open to any source, so a firewall change never locks out another admin.
+hm_firewall_management_sources: []
+
+# The port sshd listens on (the Ansible connection's port by default).
+hm_firewall_ssh_port: "{{ ansible_port | default(22) }}"
+
+# nftables and ufw: what happens to incoming traffic no rule allows: drop, reject or accept.
+hm_firewall_default_policy: drop
+
+# nftables: allow ICMP and ICMPv6 (ping, path MTU discovery, IPv6 neighbour discovery). ufw and firewalld allow
+# them in their own defaults.
+hm_firewall_allow_icmp: true
+
+# Seconds after which the host undoes the change by itself when the run does not confirm that a fresh SSH login
+# still works (a dead man's switch, armed only over SSH).
+hm_firewall_rollback_seconds: 120
+
+# Also manage the firewall on a Proxmox VE node (normally pve-firewall's job).
+hm_firewall_allow_on_proxmox: false
+
+# firewalld: the zone rules go to when they name none, and its target for traffic no rule allows (null: the zone's
+# own, which rejects; DROP, %%REJECT%% or ACCEPT).
+hm_firewall_firewalld_zone: public
+hm_firewall_firewalld_target: null

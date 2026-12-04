@@ -1,0 +1,9 @@
+# openSUSE and SLES
+hm_firewall_packages:
+  nftables: [nftables]
+  firewalld: [firewalld, python3-firewall]
+  ufw: [ufw]
+hm_firewall_nft_main: /etc/nftables.conf
+hm_firewall_nft_file: /etc/nftables.d/hm-firewall.nft
+hm_firewall_nft_include: true
+hm_firewall_nft_service: nftables

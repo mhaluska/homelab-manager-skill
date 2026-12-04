@@ -1,1 +1,55 @@
----
+# hm_backup: the tool, one settings file per repository (secrets from the controller's environment or the vault,
+# root-only), the repositories created when missing, a script that backs up, prunes and writes the freshness marker,
+# and a timer (cron without systemd). The role never runs a backup itself and never deletes backups beyond the
+# retention asked for.
+- name: Backup
+  when: hm_backup_tool is not none
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined or ansible_facts.service_mgr is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_backup_vars_files) }}"
+      vars:
+        hm_backup_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Valid data
+      ansible.builtin.assert:
+        that:
+          - hm_backup_tool in ['restic', 'borg', 'pbs']
+          - hm_backup_repos | length > 0
+          - hm_backup_paths | length > 0
+          - hm_backup_repos | map(attribute='name') | unique | list | length == hm_backup_repos | length
+          - hm_backup_repos | map(attribute='name') | map('regex_search', '^[A-Za-z0-9_-]+$') | select('none') | list | length == 0
+          - hm_backup_repos | rejectattr('url', 'defined') | list | length == 0
+          - hm_backup_retention is mapping
+        fail_msg: >-
+          hm_backup: hm_backup_tool is restic, borg or pbs, with at least one repository (each with a url and a unique
+          name of letters, digits, - and _), at least one path in hm_backup_paths, and hm_backup_retention a mapping.
+        quiet: true
+
+    - name: Secrets provided
+      ansible.builtin.assert:
+        that: hm_backup_missing | length == 0 or ansible_check_mode
+        fail_msg: >-
+          {{ inventory_hostname }}: no value for {{ hm_backup_missing | join(', ') }}. Run the playbook under
+          with_secrets.py with the secrets that set these environment variables (or set hm_backup_password from the
+          vault). Nothing was changed.
+        quiet: true
+
+    - name: Install
+      ansible.builtin.include_tasks: install.yml
+
+    - name: Configure
+      ansible.builtin.include_tasks: configure.yml
+
+    - name: Freshness
+      ansible.builtin.include_tasks: freshness.yml

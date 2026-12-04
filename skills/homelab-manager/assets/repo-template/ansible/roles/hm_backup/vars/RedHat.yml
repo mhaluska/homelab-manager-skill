@@ -1,0 +1,6 @@
+# EL and Fedora: restic and borgbackup come from EPEL
+hm_backup_packages:
+  restic: [restic]
+  borg: [borgbackup]
+  pbs: [proxmox-backup-client]
+hm_backup_epel: true

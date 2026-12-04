@@ -1,0 +1,4 @@
+# EL and Fedora: fail2ban-server without fail2ban-firewalld, which would force firewalld bans
+hm_fail2ban_packages: [fail2ban-server, python3-systemd]
+hm_fail2ban_os_backend: systemd
+hm_fail2ban_epel: true

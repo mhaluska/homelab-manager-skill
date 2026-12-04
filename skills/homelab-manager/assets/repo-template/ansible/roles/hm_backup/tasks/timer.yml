@@ -1,0 +1,20 @@
+- name: Service and timer units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [hm-backup.service, hm-backup.timer]
+  register: hm_backup_units
+  notify: Reload systemd for hm-backup
+
+- name: Units known to systemd before the timer starts
+  ansible.builtin.meta: flush_handlers
+
+- name: The timer runs and starts at boot
+  ansible.builtin.systemd_service:
+    name: hm-backup.timer
+    state: started
+    enabled: true
+  when: not (ansible_check_mode and hm_backup_units is changed)

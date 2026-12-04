@@ -1,1 +1,143 @@
----
+# hm_firewall: one host firewall backend from data, without ever cutting the SSH session that runs it:
+# - SSH from hm_firewall_management_sources and from the address of the current connection is allowed first;
+# - over SSH a dead man's switch is armed on the host before anything changes: it undoes the change by itself
+#   after hm_firewall_rollback_seconds unless the run disarms it;
+# - after a change a fresh SSH login from the controller (no shared connection) must work, else the change is
+#   rolled back over the session still open and the run fails.
+- name: Firewall
+  when: hm_firewall_backend is not none
+  block:
+    - name: Facts
+      ansible.builtin.setup:
+      when: ansible_facts.os_family is not defined
+
+    - name: OS family variables
+      ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_firewall_vars_files) }}"
+      vars:
+        hm_firewall_vars_files:
+          files:
+            - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+            - "{{ ansible_facts.distribution }}.yml"
+            - "{{ ansible_facts.os_family }}.yml"
+            - default.yml
+          paths:
+            - "{{ role_path }}/vars"
+
+    - name: Valid data
+      ansible.builtin.assert:
+        that:
+          - hm_firewall_backend in ['nftables', 'firewalld', 'ufw']
+          - hm_firewall_default_policy in ['drop', 'reject', 'accept']
+          - hm_firewall_rules | map(attribute='name') | list | length == hm_firewall_rules | map(attribute='name') | unique | list | length
+          - hm_firewall_rules | rejectattr('port', 'defined') | list | length == 0
+          - hm_firewall_rules | map(attribute='action', default='accept') | difference(['accept', 'drop', 'reject']) | length == 0
+          - hm_firewall_rules | map(attribute='proto', default='tcp') | difference(['tcp', 'udp']) | length == 0
+          - hm_firewall_rules | map(attribute='name') | map('regex_search', '^[A-Za-z0-9_-]+$') | select('none') | list | length == 0
+        fail_msg: >-
+          hm_firewall: hm_firewall_backend must be nftables, firewalld or ufw, hm_firewall_default_policy drop, reject or
+          accept, and each rule needs a unique name (letters, digits, - and _), a port, proto tcp or udp and action
+          accept, drop or reject.
+        quiet: true
+
+    - name: Firewall services active now
+      ansible.builtin.shell: |
+        for s in firewalld ufw nftables; do
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl is-active --quiet "$s.service" && echo "$s"
+          elif command -v rc-service >/dev/null 2>&1; then
+            rc-service "$s" status >/dev/null 2>&1 && echo "$s"
+          fi
+        done
+        exit 0
+      register: hm_firewall_active
+      changed_when: false
+      check_mode: false
+
+    - name: Proxmox VE node?
+      ansible.builtin.stat:
+        path: /usr/sbin/pve-firewall
+      register: hm_firewall_pve
+
+    - name: One firewall per host
+      ansible.builtin.assert:
+        that:
+          - hm_firewall_others | length == 0
+          - not hm_firewall_pve.stat.exists or hm_firewall_allow_on_proxmox | bool
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ ('pve-firewall manages this Proxmox VE node (set hm_firewall_allow_on_proxmox to
+          manage it here anyway)' if hm_firewall_pve.stat.exists and not hm_firewall_allow_on_proxmox | bool
+          else hm_firewall_others | join(', ') ~ ' is active: two firewalls would fight. Stop and disable it first
+          (with the user''s yes), or set hm_firewall_backend to it') }}. Nothing was changed.
+        quiet: true
+      vars:
+        # ufw writes iptables rules (iptables-nft): an active nftables.service next to it is no conflict
+        hm_firewall_others: >-
+          {{ hm_firewall_active.stdout_lines | difference([hm_firewall_backend])
+             | difference(['nftables'] if hm_firewall_backend == 'ufw' else []) }}
+
+    - name: The address the current SSH connection comes from
+      ansible.builtin.command: printenv SSH_CLIENT
+      become: false
+      register: hm_firewall_client
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: hm_firewall_over_ssh | bool
+
+    - name: SSH sources that stay allowed
+      ansible.builtin.set_fact:
+        hm_firewall_ssh_sources: >-
+          {{ (hm_firewall_management_sources
+              + ([hm_firewall_client.stdout.split() | first] if hm_firewall_management_sources | length > 0
+                 and hm_firewall_client.stdout | default('') | trim | length > 0 else []))
+             | unique }}
+        hm_firewall_changed: false
+
+    - name: Package
+      ansible.builtin.package:
+        name: "{{ hm_firewall_packages[hm_firewall_backend] }}"
+        state: present
+      register: hm_firewall_package
+
+    - name: In --check, a package still to install has no commands yet
+      ansible.builtin.set_fact:
+        hm_firewall_package_missing: "{{ ansible_check_mode and hm_firewall_package is changed }}"
+
+    - name: Apply with a dead man's switch
+      block:
+        - name: Arm the dead man's switch
+          ansible.builtin.include_tasks: arm.yml
+          when: hm_firewall_over_ssh | bool and not ansible_check_mode
+
+        - name: Backend
+          ansible.builtin.include_tasks: "{{ hm_firewall_backend }}.yml"
+
+        - name: A fresh SSH login still works
+          ansible.builtin.command:
+            argv: "{{ hm_firewall_ssh_argv + [ansible_host | default(inventory_hostname), 'true'] }}"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          when: hm_firewall_over_ssh | bool and hm_firewall_changed | bool and not ansible_check_mode
+
+        - name: Disarm the dead man's switch
+          ansible.builtin.include_tasks: disarm.yml
+          when: hm_firewall_over_ssh | bool and not ansible_check_mode
+
+      rescue:
+        - name: Roll back now, over the session still open
+          ansible.builtin.command: /bin/sh /run/hm-firewall/rollback.sh
+          changed_when: true
+          when: hm_firewall_over_ssh | bool and not ansible_check_mode
+
+        - name: Disarm after the rollback
+          ansible.builtin.include_tasks: disarm.yml
+          when: hm_firewall_over_ssh | bool and not ansible_check_mode
+
+        - name: Rolled back
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: {{ ansible_failed_task.name }} failed ({{ (ansible_failed_result.stderr
+              | default('', true) or ansible_failed_result.msg | default('?')) | trim | truncate(300) }}){{ ', so the
+              previous firewall configuration is back' if hm_firewall_over_ssh | bool and not ansible_check_mode else '' }}.
+              Check the rules and the host before trying again.

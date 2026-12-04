@@ -1,0 +1,3 @@
+# Any other Linux: os_hardening only where devsec supports it
+hm_hardening_os_supported: false
+hm_hardening_sshd_service: sshd

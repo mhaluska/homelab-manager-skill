@@ -1,0 +1,6 @@
+# Debian and Ubuntu (pbs: Debian only, from the Proxmox pbs-client repository)
+hm_backup_packages:
+  restic: [restic]
+  borg: [borgbackup]
+  pbs: [proxmox-backup-client]
+hm_backup_epel: false

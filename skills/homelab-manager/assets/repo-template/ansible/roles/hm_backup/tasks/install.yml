@@ -1,0 +1,44 @@
+- name: EPEL (EL; restic and borgbackup are not in the base repositories)
+  ansible.builtin.package:
+    name: epel-release
+    state: present
+  when: hm_backup_epel | bool and hm_backup_tool != 'pbs' and ansible_facts.distribution != 'Fedora'
+
+- name: Is proxmox-backup-client there already (a Proxmox VE node has it)?
+  ansible.builtin.command: sh -c 'command -v proxmox-backup-client'
+  register: hm_backup_pbs_client
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: hm_backup_tool == 'pbs'
+
+- name: The Proxmox pbs-client repository (Debian)
+  ansible.builtin.deb822_repository:
+    name: pbs-client
+    types: [deb]
+    uris: [http://download.proxmox.com/debian/pbs-client]
+    suites: ["{{ ansible_facts.distribution_release }}"]
+    components: [main]
+    signed_by: https://enterprise.proxmox.com/debian/proxmox-release-{{ ansible_facts.distribution_release }}.gpg
+  register: hm_backup_pbs_repo
+  when: hm_backup_tool == 'pbs' and hm_backup_pbs_client.rc != 0 and ansible_facts.distribution == 'Debian'
+
+- name: Package lists with the new repository
+  ansible.builtin.apt:
+    update_cache: true
+  when: hm_backup_pbs_repo is changed and not ansible_check_mode
+
+- name: No proxmox-backup-client for this distribution
+  ansible.builtin.assert:
+    that: hm_backup_tool != 'pbs' or hm_backup_pbs_client.rc == 0 or ansible_facts.distribution == 'Debian'
+    fail_msg: >-
+      {{ inventory_hostname }}: Proxmox ships proxmox-backup-client for Debian only. Install it on this
+      {{ ansible_facts.distribution }} host by hand (or use restic or borg). Nothing was changed.
+    quiet: true
+
+- name: Backup tool
+  ansible.builtin.package:
+    name: "{{ hm_backup_packages[hm_backup_tool] }}"
+    state: present
+  register: hm_backup_package
+  when: hm_backup_tool != 'pbs' or hm_backup_pbs_client.rc != 0
