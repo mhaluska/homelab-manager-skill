@@ -21,3 +21,7 @@
       ansible.builtin.package:
         name: "{{ 'openssh' if ansible_facts.os_family in ['Archlinux', 'Suse'] else 'openssh-server' }}"
         state: present
+
+    - name: Host keys (EL creates them only when sshd first starts)
+      ansible.builtin.command: ssh-keygen -A
+      changed_when: false
