@@ -1,0 +1,4 @@
+# Debian and Ubuntu
+hm_fail2ban_packages: [fail2ban, python3-systemd]
+hm_fail2ban_os_backend: systemd
+hm_fail2ban_epel: false

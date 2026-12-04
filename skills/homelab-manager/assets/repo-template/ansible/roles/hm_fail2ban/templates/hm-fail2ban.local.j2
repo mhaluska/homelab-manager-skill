@@ -1,0 +1,23 @@
+# {{ ansible_managed }}
+# hm_fail2ban (homelab-manager): change the Ansible data (hm_fail2ban_*), not this file.
+{% macro value(v) -%}
+{{ (v | string | lower) if v is boolean else (v | join(' ') if (v is iterable and v is not string and v is not mapping) else v) }}
+{%- endmacro %}
+{% set banaction = hm_fail2ban_banaction or hm_fail2ban_banactions.get(hm_firewall_backend | default(none) or '', none) %}
+
+[DEFAULT]
+ignoreip = {{ (['127.0.0.1/8', '::1'] + hm_fail2ban_ignoreip) | unique | join(' ') }}
+backend = {{ hm_fail2ban_backend or hm_fail2ban_os_backend }}
+{% if banaction %}
+banaction = {{ banaction }}
+{% endif %}
+{% for key, v in hm_fail2ban_defaults | dictsort if key not in ['ignoreip', 'backend', 'banaction'] %}
+{{ key }} = {{ value(v) }}
+{% endfor %}
+{% for jail, settings in hm_fail2ban_jails | dictsort %}
+
+[{{ jail }}]
+{% for key, v in settings | dictsort %}
+{{ key }} = {{ value(v) }}
+{% endfor %}
+{% endfor %}

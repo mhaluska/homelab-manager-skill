@@ -1,0 +1,4 @@
+# Arch Linux
+hm_fail2ban_packages: [fail2ban, python-systemd]
+hm_fail2ban_os_backend: systemd
+hm_fail2ban_epel: false
