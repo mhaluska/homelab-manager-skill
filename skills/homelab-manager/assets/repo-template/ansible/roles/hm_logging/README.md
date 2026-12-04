@@ -27,6 +27,8 @@ Behaviour:
   forever, so a server outage doesn't block local logging; Arch uses syslog-ng (`conf.d` drop-in, included from
   `syslog-ng.conf`). The configuration is tested (`rsyslogd -N1`, `syslog-ng --syntax-only`) before the restart.
 - logrotate is installed when there are rules; `state: absent` removes a rule file.
+- A log directly in `/var/log` on Ubuntu (group-writable by `syslog`) needs `su root syslog` in the rule's `options`,
+  or logrotate skips it.
 - Check mode leaves out what needs a package this run would install.
 
 Risky: forwarding sends every log line (possibly with secrets in them) to the target: use TCP inside a trusted

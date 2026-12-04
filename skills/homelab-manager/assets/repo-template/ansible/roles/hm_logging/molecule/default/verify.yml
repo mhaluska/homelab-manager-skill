@@ -36,7 +36,7 @@
           - "'Compress=yes' in hm_logging_verify_text[0]"
           - "'target=\"192.0.2.20\"' in hm_logging_verify_text[1]"
           - "'protocol=\"tcp\"' in hm_logging_verify_text[1]"
-          - "'/var/log/demo/*.log /var/log/demo.log {' in hm_logging_verify_text[2]"
+          - "'/var/log/demo/*.log /srv/demo/app.log {' in hm_logging_verify_text[2]"
           - "'rotate 7' in hm_logging_verify_text[2]"
           - not hm_logging_verify_old.stat.exists
           - ansible_facts.services['rsyslog.service'].state == 'running'

@@ -21,7 +21,9 @@
           - "'Unattended-Upgrade::Automatic-Reboot-Time \"04:30\";' in hm_autoupdates_verify_apt.stdout_lines"
           - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'Origins-Pattern:: \"origin=Docker\"') | list | length == 1"
           - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'label=Debian\";') | list | length == 0"
-          - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'Allowed-Origins') | list | length == 0"
+          # `#clear` leaves an empty node (`Allowed-Origins "";` on Ubuntu, whose 50unattended-upgrades sets it):
+          # no origin may remain under it
+          - "hm_autoupdates_verify_apt.stdout_lines | select('search', 'Allowed-Origins::') | list | length == 0"
       when: ansible_facts.os_family == 'Debian'
 
     - name: Expected state (timer)
