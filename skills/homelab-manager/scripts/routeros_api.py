@@ -136,6 +136,8 @@ IFACE_PATHS = {"interface", "interface/ethernet", "interface/vlan", "interface/b
                "interface/bridge/vlan", "interface/list/member", "interface/bonding", "interface/wifi",
                "interface/wireless", "interface/ethernet/switch/port"}
 MGMT_SERVICES = {"www-ssl", "ssh", "winbox", "api-ssl"}
+# One field under two names: RouterOS 7.24 calls an IP service's `address` `available-from` (GitHub issue #260)
+FIELD_ALIASES = {"ip/service": ("address", "available-from")}
 # `export --paths` shortcuts
 PRESETS = {
     "firewall": ["ip/firewall/address-list", "ip/firewall/filter", "ip/firewall/nat", "ip/firewall/mangle",
@@ -409,6 +411,29 @@ def entry_key(fields: dict, key: list, path: str = "") -> tuple:
     return tuple(canon(fields.get(k) or KEY_DEFAULTS.get(k, "")) for k in key)
 
 
+def svc_ranges(row: dict) -> str:
+    """The networks an IP service answers from: `available-from` on RouterOS 7.24 on, `address` before (GitHub
+    issue #260); empty: any address."""
+    return str(row.get("available-from") or row.get("address") or "")
+
+
+def device_names(path: str, fields: dict, live: dict) -> dict:
+    """fields with an aliased name (FIELD_ALIASES) replaced by the one the live entry uses (GitHub issue #260): data
+    exported on RouterOS 7.21 (`address`) plans no change on 7.24 (`available-from`) and the other way round, and
+    apply writes the name the device knows."""
+    names = FIELD_ALIASES.get(path)
+    if not names or not isinstance(live, dict):
+        return fields
+    out = {}
+    for k, v in fields.items():
+        if k in names:
+            other = names[1] if k == names[0] else names[0]
+            if k not in live and other in live:
+                k = other
+        out[k] = v
+    return out
+
+
 def matches(want: dict, live: dict) -> bool:
     return all(same(v, live.get(k, "")) for k, v in want.items())
 
@@ -511,14 +536,15 @@ def plan_list(path: str, spec: dict, live: list[dict]) -> list[dict]:
         e = matched.get(i)
         if e is None:
             continue
-        new, old = diff_fields(w["fields"], e)
+        fields = device_names(path, w["fields"], e)
+        new, old = diff_fields(fields, e)
         if new:
             if not static(e):
                 changes.append({"op": "error", "path": path, "ref": ref(path, w["fields"], key),
                                 "text": "matches a dynamic entry, which can't be changed"})
                 continue
             changes.append({"op": "set", "path": path, "id": e[".id"], "ref": ref(path, w["fields"], key),
-                            "values": new, "old": old, "entry": {**config_view(path, e), **w["fields"]}})
+                            "values": new, "old": old, "entry": {**config_view(path, e), **fields}})
     removals = []
     for g in gone:
         if key:
@@ -1207,7 +1233,7 @@ def cmd_info(cfg, a) -> int:
         rec = {"checked_at": now_iso(), "identity": clean((ident or {}).get("name"), 80) or "",
                "version": clean((res or {}).get("version"), 60) or "", "board": clean((res or {}).get("board-name"), 60) or "",
                "architecture": clean((res or {}).get("architecture-name"), 30) or "",
-               "www_ssl": {"port": clean(svc.get("port"), 10), "address": clean(svc.get("address"), 300) or "",
+               "www_ssl": {"port": clean(svc.get("port"), 10), "address": clean(svc_ranges(svc), 300) or "",
                            "certificate": clean(svc.get("certificate"), 80) or ""},
                "ro_user": c.user, "ro_group": clean(me.get("group"), 60) or "", "ro_policies": pol,
                "data_file": data_path(cfg, s, dev["name"]).is_file()}

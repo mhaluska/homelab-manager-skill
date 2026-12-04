@@ -283,7 +283,9 @@ the live entry with the same key fields (defaults per path, e.g. `list`+`address
 most; `key:` overrides); firewall filter/nat/mangle/raw and routing rules match by content, then by a unique
 `comment`, and the list order is the rule order (unlisted rules keep their place). Paths whose entries the device
 owns (`interface/ethernet`, `ip/service`, `interface/wifi`) only take sets. No secrets in the data (refused):
-passwords, private and pre-shared keys are set by hand.
+passwords, private and pre-shared keys are set by hand. RouterOS 7.24 renamed an IP service's `address` to
+`available-from`: the two names are one field, so data exported before an upgrade plans no change after it, and
+`apply` writes the name the device knows (`info` and the audit read either).
 
 Apply, with the user's yes to the plan shown, under `with_secrets.py routeros-rw -- …`:
 `apply <host> --plan-id <id> [--allow-destructive] --apply`. It refuses when the plan differs from the id (the

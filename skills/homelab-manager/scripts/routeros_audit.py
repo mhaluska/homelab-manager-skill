@@ -408,6 +408,12 @@ def collect_each(host: str, user: str | None, port: int, timeout: int, runner, s
 
 # --------------------------------------------------------------------------- findings
 
+def svc_ranges(row: dict) -> str:
+    """The networks an IP service answers from: `available-from` on RouterOS 7.24 on, `address` before (GitHub
+    issue #260); empty: any address."""
+    return str(row.get("available-from") or row.get("address") or "")
+
+
 def ip_services(dev: dict) -> list[dict]:
     """`/ip service` rows without the dynamic ones: RouterOS 7 lists each open connection to a service as a
     dynamic row (flags D, c; local/remote), which is not a second enabled service."""
@@ -432,7 +438,7 @@ def keyed_findings(dev: dict, today: dt.date | None = None, min_free: float = MI
         name = row.get("name", "")
         if name in PLAINTEXT and enabled(row):
             sev, alt = PLAINTEXT[name]
-            where = row.get("address")
+            where = svc_ranges(row)
             fw = None if where else input_firewall(dev, row.get("port"))
             out.append((f"plaintext-{name}", LOWER[sev] if where else sev,
                         f"plain-text service `{name}` enabled (port {row.get('port', '?')}, "
@@ -606,7 +612,7 @@ def input_firewall(dev: dict, port) -> str | None:
 def open_management(dev: dict) -> list[str]:
     """Management services enabled without an address limit (GitHub issue #80); live connections (D) don't count."""
     return [r.get("name") for r in ip_services(dev) if r.get("name") in MANAGEMENT and enabled(r)
-            and not r.get("address")]
+            and not svc_ranges(r)]
 
 
 def wide_open(dev: dict) -> bool:

@@ -280,6 +280,25 @@ class RouterosAuditTests(unittest.TestCase):  # issue 26
         self.assertEqual(sum("plain-text service `api`" in t for t in texts), 1)
         self.assertEqual(self.ra.plaintext_enabled(dev), ["api"])
 
+    def test_service_ranges_on_724(self):  # GitHub issue #260: RouterOS 7.24 prints available-from
+        def dev(field, value):
+            return {"reachable": True, "errors": {}, "services": [
+                {"name": n, "port": p, "_flags": "", field: value}
+                for n, p in (("www-ssl", "443"), ("ssh", "22"), ("www", "80"))]}
+        for field in ("address", "available-from"):
+            with self.subTest(field=field):
+                limited = dev(field, "192.0.2.0/24")
+                self.assertEqual(self.ra.open_management(limited), [])
+                f = {k: (s, t) for k, s, t in self.ra.keyed_findings(limited)}
+                self.assertNotIn("www-ssl-any-address", f)
+                self.assertEqual(f["plaintext-www"][0], "low")                   # limited: one step lower
+                self.assertIn("limited to 192.0.2.0/24", f["plaintext-www"][1])
+                self.assertFalse(self.ra.wide_open(limited))
+                self.assertIsNone(self.ra.fix_hint(limited, "r1", {"plaintext-www"}))
+                anywhere = dev(field, "")
+                self.assertEqual(self.ra.open_management(anywhere), ["www-ssl", "ssh"])
+                self.assertEqual({k: s for k, s, _ in self.ra.keyed_findings(anywhere)}["plaintext-www"], "medium")
+
     def test_flash_by_device_class(self):  # GitHub issue #112
         f = lambda free, total, **kw: self.ra.flash_finding(self.ra.size_bytes(free), self.ra.size_bytes(total),
                                                             free, total, **kw)

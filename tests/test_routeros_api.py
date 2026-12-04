@@ -242,6 +242,23 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(ch[0]["op"], "error")
         self.assertIn("can't be added", ch[0]["text"])
 
+    def test_service_address_is_available_from_on_724(self):  # GitHub issue #260
+        live_721 = [{".id": "*1", "name": "www-ssl", "address": "192.0.2.0/24,198.51.100.0/24"}]
+        live_724 = [{".id": "*1", "name": "www-ssl", "available-from": "192.0.2.0/24,198.51.100.0/24"}]
+        for field in ("address", "available-from"):   # exported on either version
+            sp = spec_of("ip/service", [{"name": "www-ssl", field: "192.0.2.0/24,198.51.100.0/24"}])
+            for live in (live_721, live_724):
+                with self.subTest(field=field, live=list(live[0])):
+                    self.assertEqual(r.plan_path("ip/service", sp, live), [])
+        sp = spec_of("ip/service", [{"name": "www-ssl", "address": "192.0.2.0/24"}])
+        ch = r.plan_path("ip/service", sp, live_724)              # written under the name 7.24 knows
+        self.assertEqual([(c["op"], c["values"], c["old"]) for c in ch],
+                         [("set", {"available-from": "192.0.2.0/24"}, {"available-from": "192.0.2.0/24,198.51.100.0/24"})])
+        self.assertEqual(r.svc_ranges(live_724[0]), r.svc_ranges(live_721[0]))
+        self.assertEqual(r.svc_ranges({"name": "ssh", "available-from": ""}), "")
+        self.assertEqual(r.device_names("ip/firewall/address-list", {"address": "x"}, {"available-from": "y"}),
+                         {"address": "x"})                       # other paths: no alias
+
     def test_route_key_default_table(self):
         sp = spec_of("ip/route", [{"dst-address": "0.0.0.0/0", "gateway": "192.0.2.254", "distance": "1"}])
         live = [{".id": "*5", "dst-address": "0.0.0.0/0", "gateway": "192.0.2.254", "routing-table": "main",
@@ -547,6 +564,21 @@ class CommandTests(unittest.TestCase):
         doc = json.loads((self.root / "discovery" / "routeros-api.json").read_text())
         self.assertEqual(doc["devices"]["mt1"]["api"]["ro_policies"], ["api", "read", "rest-api"])
         self.assertEqual(self.dev.writes(), [])
+        self.assertNotIn("answers any address", out)
+
+    def test_info_on_724(self):  # GitHub issue #260: the ranges are in available-from
+        svc = self.dev.tables["ip/service"][0]
+        svc["available-from"] = svc.pop("address")
+        rc, out = self.run_cmd("info")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("www-ssl port 443 from 192.0.2.0/24", out)
+        self.assertNotIn("answers any address", out)
+        doc = json.loads((self.root / "discovery" / "routeros-api.json").read_text())
+        self.assertEqual(doc["devices"]["mt1"]["api"]["www_ssl"]["address"], "192.0.2.0/24")
+        svc["available-from"] = ""
+        rc, out = self.run_cmd("info")
+        self.assertIn("from ANY address", out)
+        self.assertIn("www-ssl answers any address", out)
 
     def test_export_then_plan_is_empty_and_plan_never_writes(self):
         rc, out = self.run_cmd("export", "mt1", "--paths", "dns", "--paths", "ip/firewall/address-list,ip/firewall/filter")
