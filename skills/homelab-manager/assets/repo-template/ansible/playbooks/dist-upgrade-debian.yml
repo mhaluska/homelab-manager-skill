@@ -43,6 +43,7 @@
   become: true
   any_errors_fatal: true   # one host not ready: nothing changes anywhere
   vars:
+    hm_tab: "\t"   # a real tab: inside {{ }} Ansible keeps '\t' as backslash-t (fields of the tasks/*.sh output)
     hm_releases: [buster, bullseye, bookworm, trixie, forky, duke]
     hm_from: "{{ ansible_facts.distribution_release | default('') }}"
     hm_next: "{{ hm_releases[hm_releases.index(hm_from) + 1] if hm_from in hm_releases[:-1] else '' }}"
@@ -132,7 +133,7 @@
              | map('regex_replace', '\t', ' ') | list }}
         hm_pin_files: "{{ hm_pins.stdout_lines | select | list }}"
         # file, verdict (upgrade, missing, agnostic), suites, URIs, new suites, new URIs, keyring, packages
-        hm_probed: "{{ hm_probe.stdout_lines | default([]) | select | map('split', '\t') | list }}"
+        hm_probed: "{{ hm_probe.stdout_lines | default([]) | select | map('split', hm_tab) | list }}"
         hm_preflight: >-
           {%- set out = [] -%}
           {%- for line in hm_df.stdout_lines | unique if line.split() | length >= 6 -%}
@@ -257,6 +258,7 @@
   become: true
   vars_files: [vars/patch-lists.yml]   # hm_autoremove_protect, hm_release_expected_removals, lxc_failed_units_ignore
   vars:
+    hm_tab: "\t"   # a real tab: inside {{ }} Ansible keeps '\t' as backslash-t (fields of the tasks/*.sh output)
     snapshot: true
     reboot: true
     hm_apt_env:
@@ -379,7 +381,7 @@
             fail_msg: >-
               The upgrade to {{ target_release }} would remove {{ hm_foreign_removed | join(', ') }}, installed only
               from foreign repositories ({{ hm_foreign_pkgs.stdout_lines | select('match', '^(' ~ hm_foreign_removed
-              | map('regex_escape') | join('|') ~ ')\t') | map('split', '\t') | map(attribute='2') | unique
+              | map('regex_escape') | join('|') ~ ')\t') | map('split', hm_tab) | map(attribute='2') | unique
               | join(', ') }}). The APT configuration was put back; nothing was upgraded. Point those sources at
               {{ target_release }} (-e foreign_sources=upgrade, when the repository has it), or, when the removal
               is intended, -e allow_remove={{ hm_foreign_removed | join(',') }}.
@@ -388,7 +390,7 @@
               {{ (allow_remove | default('')).split(',') | map('trim') | select | list
                  if (allow_remove | default('')) is string else allow_remove }}
             hm_foreign_removed: >-
-              {{ hm_removes.stdout_lines | intersect(hm_foreign_pkgs.stdout_lines | map('split', '\t')
+              {{ hm_removes.stdout_lines | intersect(hm_foreign_pkgs.stdout_lines | map('split', hm_tab)
                  | map('first') | list) | difference(hm_allow) }}
 
         # their old build stays installed with no source left (a repository without a build of it)
@@ -397,7 +399,7 @@
             apt-cache madison {{ hm_names | map('quote') | join(' ') }} 2>/dev/null
             | awk -F '|' '{gsub(/ /, "", $1); print $1}' | sort -u
           vars:
-            hm_names: "{{ hm_foreign_pkgs.stdout_lines | map('split', '\t') | map('first') | unique | list }}"
+            hm_names: "{{ hm_foreign_pkgs.stdout_lines | map('split', hm_tab) | map('first') | unique | list }}"
           register: hm_offered
           changed_when: false
           when: hm_names | length > 0
@@ -559,7 +561,7 @@
                                         + hm_upgraded.stdout_lines | default([]) | select('match', '^disabled ') | list }}"
           foreign_sources_upgraded: "{{ hm_upgraded.stdout_lines | default([]) | select('match', '^upgraded ') | list }}"
           old_build: >-
-            {{ hm_foreign_pkgs.stdout_lines | map('split', '\t') | map('first') | unique
+            {{ hm_foreign_pkgs.stdout_lines | map('split', hm_tab) | map('first') | unique
                | difference(hm_offered.stdout_lines | default([])) | list }}
           review_config: "{{ hm_dist_files.stdout_lines }}"
           autoremovable: "{{ hm_autoremove.stdout_lines }}"
