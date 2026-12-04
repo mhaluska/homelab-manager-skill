@@ -7,6 +7,11 @@
         update_cache: true
         cache_valid_time: 3600
       when: ansible_facts.os_family == 'Debian'
+
+    - name: An SSH server (EL test images ship without one; a real host has it)
+      ansible.builtin.package:
+        name: openssh-server
+        state: present
   vars:
     hm_hardening_os: true
     hm_hardening_ssh: true
