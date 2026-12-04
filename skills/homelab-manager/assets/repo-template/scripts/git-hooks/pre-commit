@@ -18,6 +18,26 @@ names() {   # NUL-separated: names with spaces or newlines stay whole
     git diff --cached --name-only -z --diff-filter=ACMR
   fi
 }
+certificates_only() {   # stdin: a file's content. True when it is one or more PEM CERTIFICATE blocks and nothing else
+  tr -d '\r' | awk '
+    /^-----BEGIN CERTIFICATE-----$/ { if (inb) bad = 1; inb = 1; n++; next }
+    /^-----END CERTIFICATE-----$/   { if (!inb) bad = 1; inb = 0; next }
+    inb && /^[A-Za-z0-9+\/=]+$/     { next }
+    !inb && /^[ \t]*$/              { next }
+    { bad = 1 }
+    END { exit (bad || inb || n == 0) }'
+}
+public_ca() {   # ca/ holds public CA certificates (GitHub issue #268): every version being committed must be one
+  local c
+  if [ $history = 1 ]; then
+    for c in $(git rev-list --all -- "$1"); do
+      git cat-file -e "$c:$1" 2>/dev/null || continue   # deleted in that commit
+      git show "$c:$1" | certificates_only || return 1
+    done
+  else
+    git show ":$1" | certificates_only
+  fi
+}
 changes() {   # the hook's own folder is skipped: its patterns would otherwise match themselves
   if [ $history = 1 ]; then
     git log --all -p -U0 --format= --diff-filter=ACMR -- . ':(exclude)scripts/git-hooks'
@@ -32,6 +52,12 @@ while IFS= read -r -d '' f; do
   case "$f" in
     .terraform/*|*/.terraform/*)
       echo "pre-commit: refusing to commit $f (OpenTofu working directory)"; fail=1; continue ;;
+    ca/*.pem|ca/*.crt|ca/*.cer)   # the same exception as .gitignore's !ca/**/*.pem, decided by content, not name
+      if ! public_ca "$f"; then
+        echo "pre-commit: refusing to commit $f (ca/ holds public CA certificates only: PEM CERTIFICATE blocks, no key)"
+        fail=1
+      fi
+      continue ;;
   esac
   case "$base" in
     *.pub) ;;
