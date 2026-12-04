@@ -79,7 +79,10 @@ Read-only by default; report findings with severity and a proposed fix, change n
    under a finding that is gone they move to "Kept from the earlier draft"). A second run on the day of a report
    still compares with the audit before it. Note what was fixed and how in `## Follow-up <date>` below the marker.
    A run without `--report` says when the report is out of date. `--force` replaces the report, hand-written parts
-   included; `--refresh` is the same as `--report`.
+   included; `--refresh` is the same as `--report`. A report written entirely by hand (no `Draft from
+   security_audit.py` line) is refused (exit 5): `--report --adopt` (also without `--site`) writes the new draft
+   above it and keeps the whole earlier file below the marker under `## Earlier report (kept by --adopt)`; later
+   runs merge as usual. With the user, move what still holds into `## Follow-up` or under its finding.
 
 **Keys only** (`ssh-password-auth`, with the user's yes): `ansible-playbook playbooks/ssh-keys-only.yml -e
 target=<host|group> --check --diff`, then without `--check`. It writes `/etc/ssh/sshd_config.d/00-keys-only.conf`

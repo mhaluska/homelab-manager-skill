@@ -1730,7 +1730,7 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                                    # --config-check runs playbooks/config.yml; --enforce applies it
                                    "run": Cmd(writes={"--config-check": F, "--enforce": F})}),
     "security_audit.py": Cmd(opts={"--site": V, "--host": V, "--no-mac": F, "--mac-updates": F, "--no-proxmox": F,
-                                   "--no-write": F, "--report": F, "--force": F, "--refresh": F}),
+                                   "--no-write": F, "--report": F, "--force": F, "--refresh": F, "--adopt": F}),
     "ssh_probe.py": Cmd(opts={"--user": V, "--port": V, "--timeout": V, "--jobs": V, "--include-managed": F,
                               "--draft": F, "--no-write": F, "--site": V}, pos=True),   # scope: guard
     "tofu_import_plan.py": Cmd(opts={"--site": V, "--guest": V}, writes={"--write": F}),

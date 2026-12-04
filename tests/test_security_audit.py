@@ -708,6 +708,49 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(r.returncode, 5)
         self.assertIn("not a draft from security_audit.py", r.stderr)
 
+    def test_adopt_keeps_a_report_written_by_hand(self):  # GitHub issue #256
+        db = json.loads(self.db.read_text())
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        db["audits"] = {s: {"date": yesterday, "findings": []} for s in ("home", "lab")}
+        self.db.write_text(json.dumps(db))
+        by_hand = "# Audit written by hand\n\n## High\n\n### H1 — something\n\n- evidence   # spacing kept\n"
+        lab, home = self.d / "docs/security-audit-lab.md", self.d / "docs/security-audit-home.md"
+        lab.parent.mkdir(exist_ok=True)
+        lab.write_text(by_hand)
+        r = self.audit("--site", "lab", "--report")
+        self.assertEqual(r.returncode, 5)                                            # the plain refusal stays
+        self.assertIn("pass --adopt", r.stderr)
+        self.assertIn("`security_audit.py --site lab --report --adopt`", r.stderr)
+        self.assertEqual(lab.read_text(), by_hand)
+        r = self.audit("--site", "lab", "--report", "--adopt", "--force")
+        self.assertEqual(r.returncode, 2)                                            # one or the other
+        self.assertIn("not allowed with argument", r.stderr)
+        self.assertEqual(self.audit("--site", "lab", "--adopt").returncode, 2)       # only with --report
+        self.assertEqual(lab.read_text(), by_hand)
+        home.write_text(by_hand.replace("H1", "H2"))
+        r = self.audit("--report", "--adopt")                                        # every site's file
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("adopted", r.stderr)
+        for f, h in ((lab, "H1"), (home, "H2")):
+            text = f.read_text()
+            self.assertIn(sa.DRAFT_SIGN, text[:text.index(sa.MARKER)])
+            self.assertTrue(text.endswith(f"{sa.MARKER}\n\n{sa.ADOPTED}\n\n{by_hand.replace('H1', h)}"))
+        adopted = lab.read_text()
+        r = self.audit("--site", "lab", "--report")                                  # later runs: the normal merge
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(lab.read_text(), adopted)
+        r = self.audit("--site", "lab", "--report", "--adopt")                       # a draft: merged, not adopted
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(lab.read_text(), adopted)
+        self.assertNotIn("adopted", r.stderr)
+
+    def test_adopt_report(self):  # GitHub issue #256
+        new = "# Security audit — home — 2026-12-01\n\nDraft from `security_audit.py`: y.\n\n" + sa.MARKER + "\n"
+        text, kept = sa.adopt_report("\n# by hand\n\nnotes\n\n", new)
+        self.assertEqual(text, new + "\n" + sa.ADOPTED + "\n\n# by hand\n\nnotes\n")
+        self.assertEqual(kept, 3)
+        self.assertEqual(sa.refresh_report(text, new), (text, kept))
+
     def test_refresh_merge_rules(self):  # GitHub issue #205
         old = ("# Security audit — home — 2026-12-01\n\nDraft from `security_audit.py`: x.\n\n**Result**\n\n"
                "## Medium\n\n- a thing — web1, db1 · `k1`\n  - evidence for k1\n- other — db1 · `k2`\n\n"
