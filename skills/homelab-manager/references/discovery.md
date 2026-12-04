@@ -120,6 +120,11 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   them apart from current devices — usually an old DHCP lease. `nmap_scan.py --forget-missing DAYS --dry-run
   [--site N]` lists hosts missing longer than that; without `--dry-run` it drops them (with the user's yes).
   `services` and `os` scans record `discovered_by` too (from nmap's own ping; nothing under `-Pn`).
+- This Mac's own addresses: every scan reads `ifconfig` and marks a scanned host at one of them `this_host: {iface,
+  mac}`, with that MAC (nmap and ARP never report the scanner's own). drift.md and OVERVIEW.md show it as "this Mac
+  (scanner)", never as an unknown device, and a record that still holds one of its MACs at another address as
+  "earlier address of this Mac (scanner)" (an old DHCP lease; `--forget-missing` names it too). No
+  `ignore_unmanaged` entry is needed for the Mac, and its device type needs no correcting.
 - A guest you destroyed: once the inventory is regenerated, `forget_host.py <name> [<ip>] --dry-run` lists what
   goes from network.json, security.json and updates.json and which files still name it (host_vars, tfvars,
   zabbix/config.yaml, docs); without `--dry-run` it drops the records (with the user's yes; it refuses a host still
@@ -247,7 +252,7 @@ show the VLAN of each address. Collect the table read-only and propose it for th
    attribute drift (→ either update code to match reality, or apply to restore; ask which),
    unknown network devices. Scanned addresses that are Proxmox guests (matched by config or
    agent IP, MAC, DNS name = guest name; needs `--details`) are listed under *Proxmox guests ↔
-   network*, not as unknown devices. If VM IPs weren't read (the token lacks
+   network*, not as unknown devices; this Mac's own addresses (`this_host`) under *This Mac (scanner)*. If VM IPs weren't read (the token lacks
    `VM.GuestAgent.Audit`), say so and point to `docs/proxmox-tokens.md`. A device's other addresses (router or
    switch secondary IPs, multi-homed NAS/firewall) belong in its host var `hm_extra_ips: [ip, …]`, not in
    `discovery.ignore_unmanaged`: the report then lists them as that host's secondary addresses. An audited
@@ -298,7 +303,7 @@ data says so), enriched from routeros.json, unifi.json and updates.json (Model: 
 an nmap OS guess never is one); the site map shows BMCs and devices alike on their VLANs. "Other scanned addresses" lists only addresses
 nothing in the repo names: inventory hosts (and their `hm_extra_ips`), Proxmox node and guest addresses, cluster VIPs,
 RouterOS interface addresses, NAS containers, `discovery.ignore_unmanaged` (every form; the drift report uses the
-same rules), and scanned hosts whose hostname is a known host's (listed in a collapsed block). Its OS column is
+same rules), this Mac's own addresses (`this_host`), and scanned hosts whose hostname is a known host's (listed in a collapsed block). Its OS column is
 nmap's best guess with its match %; on a tie a vendor/product match beats a generic "Linux x - y". Then containers
 (including QNAP's), Ansible groups, clusters and critical hosts, and health: updates of every Proxmox node and
 critical host plus any host with something pending (stale data marked), inventory hosts without update data, BMC

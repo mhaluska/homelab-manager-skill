@@ -874,6 +874,7 @@ if "FAKE_ROUTE" in os.environ:
     nmap_scan.route_get = lambda ip: (iface or None, gw == "gw")
 nmap_scan.reverse_names = lambda ips, **kw: {}
 nmap_scan.hmlib.local_network_app = lambda *a, **kw: json.loads(os.environ.get("FAKE_LN_APP") or "null")
+nmap_scan.own_interfaces = lambda: nmap_scan.parse_ifconfig(os.environ.get("FAKE_IFCONFIG", ""))
 sys.executable = os.environ.get("FAKE_PYTHON") or sys.executable
 sys.argv = ["nmap_scan.py", *sys.argv[1:]]
 sys.exit(nmap_scan.main())
@@ -1489,6 +1490,95 @@ class NmapLocalNetworkTests(unittest.TestCase):  # GitHub issues #253, #251: mac
             self.assertIn("re-run with the system Python: /usr/bin/python3", text)
             text = n.local_network_hint(head, icmp_answered=True, app=self.CLAUDE_CODE)   # #135: only that helps
             self.assertIn("macOS still hides the ARP table", text)
+
+
+IFCONFIG_MAC = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+\tinet6 ::1 prefixlen 128
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\toptions=50b<RXCSUM,TXCSUM,VLAN_HWTAGGING,AV,CHANNEL_IO>
+\tether 0:0:5e:0:53:1
+\tinet6 fe80::1c2d:3e4f:5a6b:7c8d%en0 prefixlen 64 secured scopeid 0xe
+\tinet {en0} netmask 0xffffff00 broadcast 10.0.0.255
+\tinet6 2001:db8::5 prefixlen 64 autoconf secured
+\tstatus: active
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tether 02:00:5e:00:53:02
+\tinet 192.0.2.40 netmask 0xffffff00 broadcast 192.0.2.255
+awdl0: flags=8863<UP,BROADCAST,SMART,RUNNING,PROMISC,SIMPLEX,MULTICAST> mtu 1500
+\tether 02:00:5e:00:53:03
+\tinet6 fe80::1%awdl0 prefixlen 64 scopeid 0x10
+utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet 198.51.100.7 --> 198.51.100.7 netmask 0xffffffff
+"""
+
+
+class NmapThisHostTests(unittest.TestCase):  # GitHub issue #250: the scanning Mac's own addresses
+    setUp = PerSiteScanTests.setUp
+    nmap = PerSiteScanTests.nmap
+    MAC = "00:00:5E:00:53:01"
+
+    def test_parse_ifconfig(self):
+        import nmap_scan as n
+        self.assertEqual(n.parse_ifconfig(IFCONFIG_MAC.format(en0="10.0.0.8")), {
+            "10.0.0.8": {"iface": "en0", "mac": self.MAC}, "2001:db8::5": {"iface": "en0", "mac": self.MAC},
+            "192.0.2.40": {"iface": "en1", "mac": "02:00:5E:00:53:02"},
+            "198.51.100.7": {"iface": "utun3", "mac": None}})                     # no loopback or link-local
+        linux = ("eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n"
+                 "        inet 192.0.2.9  netmask 255.255.255.0  broadcast 192.0.2.255\n"
+                 "        ether 00:00:5e:00:53:09  txqueuelen 1000  (Ethernet)\n"
+                 "eth1      Link encap:Ethernet  HWaddr 00:00:5E:00:53:0A\n"
+                 "          inet addr:192.0.2.10  Bcast:192.0.2.255  Mask:255.255.255.0\n")
+        self.assertEqual(n.parse_ifconfig(linux), {"192.0.2.9": {"iface": "eth0", "mac": "00:00:5E:00:53:09"},
+                                                   "192.0.2.10": {"iface": "eth1", "mac": "00:00:5E:00:53:0A"}})
+        self.assertEqual(n.parse_ifconfig(""), {})
+
+    def hosts(self):
+        return self.h.site_part(self.h.network_file(self.d), self.h.site(self.h.load_config(self.d), "home"))["hosts"]
+
+    def test_scan_marks_this_mac(self):
+        net, home = self.h.network_file(self.d), self.h.site(self.h.load_config(self.d), "home")
+        self.h.write_site_part(net, home, {"hosts": {"10.0.0.8": {"ip": "10.0.0.8", "discovered_by": ["icmp"]}}})
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5,10.0.0.8",
+                      FAKE_IFCONFIG=IFCONFIG_MAC.format(en0="10.0.0.8"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("This Mac (scanner): 10.0.0.8 (en0)", r.stdout)
+        h = self.hosts()["10.0.0.8"]
+        self.assertEqual((h["this_host"], h["mac"]), ({"iface": "en0", "mac": self.MAC}, self.MAC))
+        self.assertNotIn("this_host", self.hosts()["10.0.0.5"])
+        # a new DHCP lease: the mark moves, the old record keeps the MAC and goes missing
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5",
+                      FAKE_IFCONFIG=IFCONFIG_MAC.format(en0="10.0.0.5"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        hosts = self.hosts()
+        self.assertEqual(hosts["10.0.0.5"]["this_host"], {"iface": "en0", "mac": self.MAC})
+        self.assertNotIn("this_host", hosts["10.0.0.8"])
+        self.assertEqual(hosts["10.0.0.8"]["mac"], self.MAC)
+        self.assertIn("missing_since", hosts["10.0.0.8"])
+
+        r = run("drift_report.py", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        drift = r.stdout.split("## Network devices not in managed inventory")[1].split("\n## ")[0]
+        self.assertIn("This Mac (scanner), its own addresses (1):\n\n- 10.0.0.5 — this Mac (scanner), en0", drift)
+        self.assertIn("- 10.0.0.8 — missing since", drift)
+        self.assertIn("— earlier address of this Mac (scanner)", drift)
+        self.assertIn("None.", drift)                                             # no unknown device
+        r = run("overview.py", "--out", "-", "--no-ansible", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| 10.0.0.5 | this Mac (scanner), en0 | its own interfaces |", r.stdout)
+        self.assertIn("| 10.0.0.8 | earlier address of this Mac (scanner) | its own interfaces |", r.stdout)
+        self.assertNotIn("nothing names, not answering", r.stdout)
+
+        hosts["10.0.0.8"]["missing_since"] = "2026-01-02T03:04:05+00:00"
+        self.h.write_site_part(net, home, {"hosts": hosts})
+        r = self.nmap("--forget-missing", "1", "--dry-run", "--site", "home", FAKE_IFCONFIG="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("10.0.0.8", r.stdout)
+        self.assertIn("— earlier address of this Mac (scanner)", r.stdout)         # by the MAC this_host recorded
+        # another device answers at the Mac's earlier address: the Mac's MAC goes
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5,10.0.0.8",
+                      FAKE_IFCONFIG=IFCONFIG_MAC.format(en0="10.0.0.5"))
+        self.assertNotIn("mac", self.hosts()["10.0.0.8"])
 
 
 class NmapInterfaceTests(unittest.TestCase):  # issue 18

@@ -688,8 +688,11 @@ def main():
             mac_of = lambda h: str(h.get("mac") or "").lower()
             unknown = [(ip, h) for ip, h in hosts_here.items()
                        if ip not in known_ips and not ignored(ip) and mac_of(h) not in by_mac]
+            scanner = hmlib.scanner_addresses(hosts_here)   # this Mac's own addresses (GitHub issue #250)
             gone = sorted((ip, h) for ip, h in unknown if h.get("missing_since"))   # GitHub issue #127
-            unknown = [(ip, h) for ip, h in unknown if not h.get("missing_since")]
+            mine = sorted((ip for ip, h in unknown if ip in scanner and not h.get("missing_since")),
+                          key=lambda x: (ipaddress.ip_address(x).version, ipaddress.ip_address(x)))
+            unknown = [(ip, h) for ip, h in unknown if not h.get("missing_since") and ip not in scanner]
             L += [f"## Network devices not in managed inventory{in_site(st) if per_site else ''}", ""]
             if unknown:
                 L += [f"{len(unknown)} device(s) — add to inventory, or list in `discovery.ignore_unmanaged`"
@@ -704,11 +707,16 @@ def main():
             else:
                 L.append("None.")
             L.append("")
+            if mine:
+                L += [f"This Mac (scanner), its own addresses ({len(mine)}):", ""]
+                L += [f"- {ip} — {scanner[ip]}" + vlan_suffix(cfg, ip) for ip in mine]
+                L.append("")
             if gone:
                 L += [f"Not answering since the last ping sweep ({len(gone)}) — gone, or moved to another address; "
                       "`nmap_scan.py --forget-missing DAYS` drops them:", ""]
                 L += [f"- {ip} {(h.get('hostnames') or [''])[0]} — missing since {str(h['missing_since'])[:10]}, "
-                      f"last seen {str(h.get('last_seen') or '?')[:10]}".replace("  ", " ") for ip, h in gone]
+                      f"last seen {str(h.get('last_seen') or '?')[:10]}".replace("  ", " ")
+                      + (f" — {scanner[ip]}" if ip in scanner else "") for ip, h in gone]
                 L.append("")
             seen_named = []
             for e in named:

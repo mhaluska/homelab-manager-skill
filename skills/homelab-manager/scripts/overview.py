@@ -44,6 +44,8 @@ MEM_WARN_PCT = 85
 MAP_COLUMNS = 5     # VLANs per column in a site map
 STALE_DAYS = 7      # update data this much older than the newest check is marked stale
 FOLD_ROWS = 15      # a longer Guests, Containers or Other scanned addresses table is collapsed (GitHub issue #113)
+SCANNER_KIND = "its own interfaces"   # the Known source of the scanning Mac's addresses (GitHub issue #250)
+OTHER_KINDS = ("known device", SCANNER_KIND)  # what a VLAN table counts as other devices, not infrastructure
 EXPIRY_WARN_DAYS = 30   # an expiry this close to the newest data is a warning (GitHub issue #89)
 BACKUP_MAX_AGE_DAYS = 7   # default overview.backup_max_age_days: an older last backup is a warning (GitHub issue #89)
 SCRUB_MAX_AGE_DAYS = 35   # default overview.scrub_max_age_days: an older last ZFS scrub is a warning (GitHub issue #152)
@@ -434,6 +436,7 @@ def build_known(cfg: dict, docs: dict, managed: dict, snaps: list[dict]) -> Know
     # an address whose nmap / ssh_probe hostname is a known host's name is that host's (another NIC)
     names = {n.lower(): kind for n, kind in k.addr.values()}
     for part in hmlib_parts(docs["network.json"]):
+        scanner = hmlib.scanner_addresses(part.get("hosts") or {})   # this Mac's own addresses (GitHub issue #250)
         for ip, h in sorted((part.get("hosts") or {}).items()):
             if str(h.get("mac") or "").lower() in by_mac:   # a known device at a new (DHCP) address
                 k.add(ip, by_mac[str(h["mac"]).lower()]["name"], "known device")
@@ -443,6 +446,8 @@ def build_known(cfg: dict, docs: dict, managed: dict, snaps: list[dict]) -> Know
                 if short in names:
                     k.add(ip, short, names[short])
                     break
+            if ip in scanner:
+                k.add(ip, scanner[ip], SCANNER_KIND)
     return k
 
 
@@ -1203,7 +1208,7 @@ def access(cfg: dict, st: dict, net: dict, managed: dict, known: Known) -> list[
             rows[(host, addr)] = v
     for ip in scanned:
         name = known.name(ip)
-        if name and not any(k[1] == ip for k in rows):
+        if name and known.addr[ip][1] != SCANNER_KIND and not any(k[1] == ip for k in rows):
             rows[(name, ip)] = managed.get(name) or {}
     out = []
     for (name, ip), v in sorted(rows.items(), key=lambda x: (x[0][0].lower(), x[0][1])):
@@ -1288,14 +1293,14 @@ def vlan_usage(cfg: dict, st: dict, cidr, scanned: list[str], guests: list[dict]
         if name in names and inside(ip) and here(ip):
             named.setdefault(name, set()).add(ip)
             guest.add(ip)
-    infra = {ip for ip, (_, kind) in known.addr.items() if kind != "known device" and inside(ip) and here(ip)} - guest
+    infra = {ip for ip, (_, kind) in known.addr.items() if kind not in OTHER_KINDS and inside(ip) and here(ip)} - guest
     ignored = set()   # single addresses only: a range a.b.c.x-y or a CIDR is a reservation, not devices in use
     for item in hmlib.get(cfg, hmlib.IGNORE_KEY, []) or []:
         ip = str((item.get("ip") if isinstance(item, dict) else item) or "").strip().removesuffix("/32")
         if is_ip(ip) and (not isinstance(item, dict) or item.get("site") in (None, "", st["name"])):
             ignored.add(ip)
     other = ({ip for ip in scanned if inside(ip)}
-             | {ip for ip, (_, kind) in known.addr.items() if kind == "known device" and inside(ip) and here(ip)}
+             | {ip for ip, (_, kind) in known.addr.items() if kind in OTHER_KINDS and inside(ip) and here(ip)}
              | {ip for ip in ignored if inside(ip)}) - guest - infra
     return {"guest": guest, "infra": infra, "other": other, "all": guest | infra | other, "named": named,
             "scan": scan_coverage(cfg, cidr, scanned)}
@@ -1484,7 +1489,7 @@ def site_section(cfg: dict, st: dict, docs: dict, managed: dict, known: Known, a
     if other:
         out += sub("Other scanned addresses") + ["Addresses nmap found that nothing in this repository names"
                 + (f" ({len(named)} more belong to known hosts: Proxmox nodes, inventory hosts, guests, VIPs, "
-                   "or are in `discovery.ignore_unmanaged`)" if named else "")
+                   "this Mac (the scanner), or are in `discovery.ignore_unmanaged`)" if named else "")
                 + ". A known host's address on another network goes into its `hm_extra_ips` host variable.", ""]
         out += fold(table(["Address", "Name", "Looks like", "OS guess (nmap, match %)", "Open ports", "Last seen"],
                      [[ip, (h.get("ssh_probe") or {}).get("hostname") or list(h.get("hostnames") or []),

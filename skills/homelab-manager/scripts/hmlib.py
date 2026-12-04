@@ -1703,6 +1703,30 @@ def vlan_label(cfg: dict, vlan_id=None, ip: str | None = None, site_name: str | 
     return f"VLAN {hit['id']}" + (f" {hit['name']}" if hit.get("name") else "")
 
 
+SCANNER = "this Mac (scanner)"
+
+
+def scanner_addresses(hosts: dict, macs=()) -> dict[str, str]:
+    """{address: label} of the scanning Mac in a site's network.json hosts (GitHub issue #250): addresses the last
+    scan marked `this_host` ("this Mac (scanner), en0") and records holding one of its MACs (those, plus macs) at
+    another address: "earlier address of this Mac (scanner)", an old DHCP lease."""
+    own = {str(m).upper() for m in macs if m}
+    own |= {str(h["this_host"].get("mac") or "").upper() for h in hosts.values()
+            if isinstance(h, dict) and isinstance(h.get("this_host"), dict)}
+    own.discard("")
+    out = {}
+    for ip, h in hosts.items():
+        if not isinstance(h, dict):
+            continue
+        mark = h.get("this_host")
+        if mark:
+            iface = mark.get("iface") if isinstance(mark, dict) else None
+            out[ip] = SCANNER + (f", {iface}" if iface else "")
+        elif str(h.get("mac") or "").upper() in own:
+            out[ip] = f"earlier address of {SCANNER}"
+    return out
+
+
 # --------------------------------------------------------------------------- macOS Local Network privacy
 
 LOCAL_NETWORK_PREFS = "/Library/Preferences/com.apple.networkextension.plist"   # readable without root
