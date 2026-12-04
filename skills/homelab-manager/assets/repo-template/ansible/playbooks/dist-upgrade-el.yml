@@ -536,3 +536,224 @@
       retries: "{{ ((health_timeout | default(300) | int) / 10) | round(0, 'ceil') | int }}"
       delay: 10
       when: reboot | default(true) | bool
+
+- name: After an EL release upgrade (leftovers, keys, configuration review, checks)
+  hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
+  serial: 1
+  max_fail_percentage: 0
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  vars_files: [vars/patch-lists.yml]   # lxc_failed_units_ignore
+  vars:
+    # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them
+    hm_el_orphans: [bind-export-libs, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
+                    redhat-lsb-submod-security, spax, leapp, leapp-*, python3-leapp, elevate-release]
+  tasks:
+    - name: Check mode ends after the pre-flight
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
+
+    - name: Only after an upgrade in this run, or with el_after_only
+      ansible.builtin.meta: end_host
+      when: not (hm_el_upgraded | default(false) or hm_el_state == 'done')
+
+    - name: Python for Ansible (el_after_only)
+      ansible.builtin.include_tasks: tasks/el-python.yml
+      when: hm_el_state == 'done'
+
+    - name: Facts
+      ansible.builtin.setup:
+        gather_subset: [min, virtual]
+
+    - name: The backup of this run (with el_after_only the newest)
+      ansible.builtin.shell: >-
+        {{ 'echo ' ~ hm_backup ~ '.tar.gz' if hm_backup is defined else
+           'ls -1t /root/hm-dist-upgrade-el' ~ hm_el_from ~ '-*.tar.gz 2>/dev/null | head -n 1' }}
+      register: hm_backup_file
+      changed_when: false
+
+    - name: Packages still built for EL{{ hm_el_from }}
+      ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
+      register: hm_leftovers
+      changed_when: false
+
+    - name: Clean up (el_cleanup=true)
+      when: el_cleanup | default(false) | bool
+      block:
+        - name: Known orphans nothing needs any more
+          ansible.builtin.script: >-
+            tasks/el-upgrade.sh removable {{ hm_el_from }}
+            {{ el_orphans | default(hm_el_orphans, true) | map('quote') | join(' ') }}
+          register: hm_removable
+          changed_when: false
+
+        - name: Remove them (clean_requirements_on_remove=False keeps what they pulled in, e.g. python3-pip)
+          ansible.builtin.command:
+            argv: "{{ ['dnf', '-y', '--setopt=clean_requirements_on_remove=False', 'remove'] + hm_removable.stdout_lines | select | list }}"
+          when: hm_removable.stdout_lines | select | list | length > 0
+
+        - name: mailx → s-nail
+          ansible.builtin.command: dnf -y swap mailx s-nail
+          when: hm_leftovers.stdout_lines | select('match', '^mailx\t') | list | length > 0
+
+        - name: GPG keys EL9 can't use (SHA-1) or that only signed EL8
+          ansible.builtin.script: tasks/el-upgrade.sh keys {{ hm_el_from }}
+          register: hm_keys_now
+          changed_when: false
+
+        - name: Remove those keys
+          ansible.builtin.command:
+            argv: "{{ ['rpm', '-e'] + hm_old_keys }}"
+          vars:
+            hm_old_keys: >-
+              {{ hm_keys_now.stdout_lines | select | map('split')
+                 | selectattr(1, 'search', '(^|,)(sha1|el' ~ hm_el_from ~ ')(,|$)') | map(attribute=0) | list }}
+          when: hm_old_keys | length > 0
+
+        - name: Stale copies (PowerTools repository, nsswitch.conf managed by authselect)
+          ansible.builtin.shell: |
+            for f in /etc/yum.repos.d/*[Pp]ower[Tt]ools*.rpmsave /etc/yum.repos.d/*[Pp]ower[Tt]ools*.rpmnew; do
+              [ -e "$f" ] && rm -f "$f" && echo "$f"
+            done
+            if [ -e /etc/nsswitch.conf.rpmnew ] && authselect current >/dev/null 2>&1; then
+              rm -f /etc/nsswitch.conf.rpmnew && echo /etc/nsswitch.conf.rpmnew
+            fi
+            true
+          register: hm_stale
+          changed_when: hm_stale.stdout | length > 0
+
+        - name: Packages still built for EL{{ hm_el_from }} after the clean-up
+          ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
+          register: hm_leftovers_after
+          changed_when: false
+
+    - name: GPG keys now
+      ansible.builtin.script: tasks/el-upgrade.sh keys {{ hm_el_from }}
+      register: hm_keys_after
+      changed_when: false
+
+    - name: Configuration files to review (*.rpmnew, *.rpmsave)
+      ansible.builtin.script: tasks/el-upgrade.sh review {{ hm_backup_file.stdout | trim | default('/etc/os-release', true) }}
+      register: hm_review
+      changed_when: false
+
+    - name: Does sshd_config include sshd_config.d (the EL9 crypto policy drop-in)?
+      ansible.builtin.command: grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+      register: hm_sshd_include
+      changed_when: false
+      failed_when: false
+
+    # The kept EL8 sshd_config lacks `Include /etc/ssh/sshd_config.d/*.conf`, so the EL9 crypto policy drop-in is
+    # not applied. el_sshd_config=rpmnew switches to the EL9 file, but only when the settings Ansible logs in with
+    # (port, addresses, key authentication) stay the same; the others that change are listed for sshd-settings.yml.
+    - name: Switch to the EL9 sshd_config (el_sshd_config=rpmnew)
+      when:
+        - (el_sshd_config | default('keep')) == 'rpmnew'
+        - hm_sshd_include.rc != 0
+      block:
+        - name: What the EL9 file changes (sshd -T of both)
+          ansible.builtin.shell: |
+            set -e
+            [ -f /etc/ssh/sshd_config.rpmnew ] || { echo missing; exit 0; }
+            keys='port|listenaddress|addressfamily|authorizedkeysfile|pubkeyauthentication|permitrootlogin|passwordauthentication|allowusers|allowgroups|denyusers|denygroups|x11forwarding|gssapiauthentication|usepam|ciphers|macs|kexalgorithms'
+            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | grep -Ei "^($keys) " | sort > /root/hm-sshd.old
+            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | grep -Ei "^($keys) " | sort > /root/hm-sshd.new
+            diff /root/hm-sshd.old /root/hm-sshd.new | sed -n 's/^< /old /p; s/^> /new /p' || true
+            rm -f /root/hm-sshd.old /root/hm-sshd.new
+          register: hm_sshd_diff
+          changed_when: false
+
+        - name: Switch when the login settings stay
+          ansible.builtin.shell: |
+            set -e
+            cp -p /etc/ssh/sshd_config {{ hm_sshd_old }}
+            cp /etc/ssh/sshd_config.rpmnew /etc/ssh/sshd_config
+            if sshd -t; then rm -f /etc/ssh/sshd_config.rpmnew; systemctl reload sshd; else cp -p {{ hm_sshd_old }} /etc/ssh/sshd_config; exit 1; fi
+          when: hm_sshd_risky | length == 0 and 'missing' not in hm_sshd_diff.stdout
+          register: hm_sshd_done
+
+        - name: sshd_config result
+          ansible.builtin.set_fact:
+            hm_sshd_switched: >-
+              {{ ('not switched: /etc/ssh/sshd_config.rpmnew is missing') if 'missing' in hm_sshd_diff.stdout
+                 else ('not switched, the EL9 file changes how Ansible logs in: ' ~ hm_sshd_risky | join(', ')
+                       ~ ' — merge by hand') if hm_sshd_risky | length > 0
+                 else ('switched to the EL9 file (the EL8 one: ' ~ hm_sshd_old ~ ')'
+                       ~ ('; re-apply with sshd-settings.yml what changed: ' ~ hm_sshd_diff.stdout_lines | join(', ')
+                          if hm_sshd_diff.stdout_lines else '')) }}
+      vars:
+        hm_sshd_old: "/root/sshd_config.el{{ hm_el_from }}-{{ now().strftime('%Y%m%d') }}"
+        hm_sshd_risky: >-
+          {{ hm_sshd_diff.stdout_lines | default([])
+             | select('match', '(?i)^(old|new) (port|listenaddress|addressfamily|authorizedkeysfile|pubkeyauthentication) ')
+             | list }}
+
+    - name: A fresh connection (after a switched sshd_config)
+      ansible.builtin.meta: reset_connection
+
+    - name: A new login works with the EL9 sshd_config
+      ansible.builtin.raw: "true"
+      changed_when: false
+      when: hm_sshd_done is defined and hm_sshd_done is changed
+
+    - name: Start the stopped data services (no restart)
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+      loop: "{{ hm_el_stop }}"
+      when: not (reboot | default(true) | bool) or hm_el_state == 'done'
+
+    - name: Required services are active
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      register: svc
+      until: svc.status.ActiveState | default('') not in ['activating', 'reloading', 'deactivating']
+      retries: "{{ ((health_timeout | default(300) | int) / 10) | round(0, 'ceil') | int }}"
+      delay: 10
+      failed_when: svc.status.ActiveState | default('') != "active"
+      loop: "{{ ((health_services | default([])) + hm_el_stop) | unique }}"
+
+    - name: Failed systemd units after the upgrade
+      ansible.builtin.include_tasks: tasks/failed-units.yml
+      vars:
+        failed_units_phase: after
+        failed_units_mode: "{{ 'report' if hm_el_state == 'done' else 'fail' }}"
+
+    - name: Listening ports after the upgrade
+      ansible.builtin.include_tasks: tasks/el-ports.yml
+      vars:
+        hm_el_ports_phase: after
+
+    - name: Result
+      ansible.builtin.debug:
+        msg:
+          upgraded: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          snapshot: "{{ snapshot_name if snapshot_name is defined and snapshot | default(true) | bool else 'none' }}"
+          backup: "{{ hm_backup_file.stdout | trim }}"
+          prepared: "{{ hm_prepared.stdout_lines | default([]) | select('match', '^done\t') | map('regex_replace', '^done\t', '') | map('replace', '\t', ': ') | list }}"
+          left_from_el8: "{{ (hm_leftovers if hm_leftovers_after is skipped else hm_leftovers_after).stdout_lines | select | map('replace', '\t', ' ') | list }}"
+          removed: "{{ (hm_removable.stdout_lines | default([]) | select | list) + (hm_stale.stdout_lines | default([])) }}"
+          gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
+          review_config: "{{ hm_review.stdout_lines | select | list }}"
+          sshd_config: >-
+            {{ 'includes sshd_config.d' if hm_sshd_include.rc == 0 else (hm_sshd_switched | default(
+               'the EL8 file, without Include /etc/ssh/sshd_config.d/*.conf: the EL9 crypto policy drop-in is not '
+               ~ 'applied (el_sshd_config=rpmnew switches to /etc/ssh/sshd_config.rpmnew, then sshd-settings.yml)')) }}
+          pip_tools: >-
+            {{ (hm_el_piptools | default([])) | map('regex_replace', '$', ' — test it; EL9 python3 is 3.9: install the '
+               ~ 'python3-* packages it used from the removed python39 stack') | list }}
+          ports_missing: "{{ hm_el_ports_missing | default('not compared') }}"
+          ports_new: "{{ hm_el_ports_new | default('not compared') }}"
+          failed_units: "{{ hm_failed_units_msg | default('') or 'none new' }}"
+          python: "{{ hm_el_python_note | default('') or ansible_facts.python.executable | default('') }}"
+          inventory: >-
+            {{ ('move ' ~ inventory_hostname ~ ' from group ' ~ hm_el8_groups | join(', ')
+                ~ ' to its EL9 group in ansible/inventory/managed/hosts.yml (not changed here)') if hm_el8_groups else 'no EL8 group' }}
+          next: >-
+            {{ ('el_cleanup=true (with -e el_after_only=true) removes the known orphans and old keys; '
+                if not el_cleanup | default(false) | bool else '')
+               ~ 'send a fresh inventory to config management (OS-based groups), check-updates.yml, security-audit.yml; '
+               ~ "remove the snapshot after a good run (the user's yes)." }}
+      vars:
+        hm_el8_groups: "{{ group_names | select('search', '(?i)(rocky|alma|almalinux|rhel|centos|el|redhat)[-_]?8$') | list }}"
