@@ -19,6 +19,7 @@ Keyed by inventory host, each with its `site`:
 - `updates.json` — pending updates per host (`check-updates.yml`)
 - `containers.json` — containers and Kubernetes per host (`docker-containers.yml`)
 - `qnap-containers.json` — Container Station's LXD and Docker per QNAP NAS (`qnap-containers.yml`)
+- `synology-containers.json` — Container Manager's containers per Synology NAS (`synology_api.py`)
 - `<name>-containers.json` — the same layout recorded by hand, e.g. for a NAS
 - `bmc.json` — health and firmware of every BMC over Redfish (`bmc-info.yml`)
 - `routeros.json` — RouterOS devices (`routeros_audit.py`)
@@ -26,6 +27,8 @@ Keyed by inventory host, each with its `site`:
   info`), and how far each differs from its `routeros/<host>.yaml` (`routeros_api.py drift`, in the drift report)
 - `opnsense.json` — OPNsense firewalls by their name in homelab.yaml, each with its `site`: version, role, plugins
   and audit findings (`opnsense_api.py`); config.xml backups are kept outside the repo
+- `synology.json` — Synology NAS by inventory name, each with its `site`: model, DSM version and update, pools,
+  volumes, disks, packages, security and backup settings, audit findings (`synology_api.py`)
 - `compliance.json` — configuration compliance per host and setting class: compliant, drifted, error or
   unreachable, the last successful run, backup freshness and package or service changes outside Ansible
   (`config_plan.py`, also from `scheduled_check.py --config-check`)

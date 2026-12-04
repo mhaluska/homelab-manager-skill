@@ -1,0 +1,14 @@
+# Synology NAS (DSM 7): a child group of `appliances`, so read-only (homelab_read_only). Read and audited over the DSM
+# Web API from this Mac by synology_api.py, never configured by Ansible (DSM's own UI owns its configuration):
+#   python3 $HM/scripts/with_secrets.py synology -- python3 $HM/scripts/synology_api.py audit
+# The account: secrets.synology (kind user_password, env SYNOLOGY) holds user:password of a dedicated DSM
+# administrator only the script uses. DSM has no read-only administrator role (references/windows-appliances.md).
+ansible_python_interpreter: /bin/false   # no Ansible module runs on DSM
+synology_port: 5001                      # the DSM HTTPS port (Control Panel > Login Portal)
+synology_secret_env: SYNOLOGY            # a NAS with its own account: a secret of its own (env e.g. SYNOLOGY_NAS2)
+                                         # and this var in its host vars; run with both secrets
+synology_ca_cert: ""                     # the CA of the DSM certificate (a path in the repo); empty: the system CAs.
+                                         # TLS is always verified: ansible_host must be a name the certificate lists
+# A finding the user decided to keep, by its key (on the NAS's host vars; patterns like snapshots-none-* accept low
+# and medium findings only): synology_audit_accept: [ssh-enabled]. Only on the user's request; then
+# `synology_api.py recompute`.
