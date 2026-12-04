@@ -103,5 +103,97 @@ class ExitCodeTests(unittest.TestCase):  # GitHub issue #156: 1 = found somethin
         with self.assertRaises(SystemExit):
             hmlib.exit_main(plain)
 
+
+def ne_archive(rules) -> bytes:
+    """A synthetic com.apple.networkextension.plist: an NSKeyedArchiver with an application firewall configuration
+    and the Local Network one, whose path rules are (bundle id, DenyMulticast, MulticastPreferenceSet)."""
+    import plistlib
+    U, objs = plistlib.UID, ["$null"]
+
+    def add(o):
+        objs.append(o)
+        return U(len(objs) - 1)
+    cls = add({"$classname": "NEPathRule", "$classes": ["NEPathRule", "NSObject"]})
+    listed = [add({"$class": cls, "SigningIdentifier": add(i), "DenyMulticast": deny, "MulticastPreferenceSet": dec,
+                   "Path": U(0)}) for i, deny, dec in rules]
+    pc = add({"$class": cls, "Rules": add({"$class": cls, "NS.objects": listed}), "Enabled": True})
+    fw = add({"$class": cls, "Name": add("com.apple.preferences.application-firewall"), "PathController": U(0)})
+    lan = add({"$class": cls, "Name": add({"$class": cls, "NS.string": "com.apple.preferences.networkprivacy-1"}),
+               "PathController": pc})
+    index = add({"$class": cls, "NS.keys": [add("UserMap")], "NS.objects": [U(0)]})
+    return plistlib.dumps({"$version": 100000, "$archiver": "NSKeyedArchiver", "$objects": objs,
+                           "$top": {"Version": 1, "Index": index, "A": fw, "B": lan}}, fmt=plistlib.FMT_BINARY)
+
+
+class LocalNetworkTests(unittest.TestCase):  # GitHub issues #253, #251
+    def setUp(self):
+        import plistlib
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        app = self.d / "Fake Code.app" / "Contents"
+        (app / "MacOS").mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.example.fake-code",
+                                                         "CFBundleName": "Fake Code"}))
+        self.ps = (f"    1     0 /sbin/launchd\n   50     1 {app}/MacOS/fake code\n   60    50 /bin/zsh\n"
+                   f"   70    60 /opt/homebrew/Cellar/python/Python.app/Contents/MacOS/Python\n")
+        self.prefs = self.d / "ne.plist"
+
+    def app(self, *rules):
+        self.prefs.write_bytes(ne_archive(rules))
+        return hmlib.local_network_app(pid=70, ps_out=self.ps, prefs=self.prefs)
+
+    def test_ancestors_and_bundle(self):
+        self.assertEqual(hmlib.process_ancestors(70, self.ps)[0], "/bin/zsh")      # the process itself left out
+        self.assertEqual(len(hmlib.process_ancestors(70, self.ps)), 3)
+        self.assertEqual(hmlib.process_ancestors(5, "    5     6 /a\n    6     5 /b\n"), ["/b", "/a"])  # a loop ends
+        self.assertEqual(hmlib.process_ancestors(70, ""), [])
+        self.assertEqual(hmlib.app_bundle("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/"
+                                          "MacOS/Claude Helper"), Path("/Applications/Claude.app"))
+        self.assertIsNone(hmlib.app_bundle("/usr/bin/python3"))
+        self.assertIsNone(hmlib.local_network_app(pid=50, ps_out=self.ps, prefs=self.prefs))   # no app above
+
+    def test_rules(self):
+        app = self.app(("com.example.other", True, True), ("com.example.fake-code", False, True))
+        self.assertEqual((app["name"], app["id"], app["allowed"], app["decided"]),
+                         ("Fake Code", "com.example.fake-code", True, True))
+        app = self.app(("com.example.fake-code", True, False))                    # denied, never asked
+        self.assertEqual((app["allowed"], app["decided"]), (False, False))
+        app = self.app(("com.example.fake-code", True, True))                     # turned off
+        self.assertEqual((app["allowed"], app["decided"]), (False, True))
+        app = self.app(("com.example.other", False, True))                        # no rule of its own
+        self.assertEqual((app["allowed"], app["decided"]), (None, False))
+        self.prefs.write_bytes(b"not a plist")                                    # unreadable: unknown
+        app = hmlib.local_network_app(pid=70, ps_out=self.ps, prefs=self.prefs)
+        self.assertEqual((app["name"], app["allowed"], app["decided"]), ("Fake Code", None, None))
+        app = hmlib.local_network_app(pid=70, ps_out=self.ps, prefs=self.d / "missing.plist")
+        self.assertEqual((app["allowed"], app["decided"]), (None, None))
+        import plistlib
+        self.prefs.write_bytes(plistlib.dumps({"$objects": [], "$top": {}}))       # another layout: unknown
+        self.assertIsNone(hmlib.local_network_rules(self.prefs))
+
+    def test_system_python(self):
+        self.assertTrue(hmlib.is_system_python("/Library/Developer/CommandLineTools/usr/bin/python3"))
+        self.assertTrue(hmlib.is_system_python("/Applications/Xcode.app/Contents/Developer/usr/bin/python3"))
+        self.assertFalse(hmlib.is_system_python("/opt/homebrew/opt/python@3.13/bin/python3.13"))
+
+    def test_check_env(self):
+        import check_env
+        app = {"name": "Fake Code", "id": "com.example.fake-code", "allowed": True, "decided": True}
+        with unittest.mock.patch.object(check_env.sys, "platform", "darwin"):
+            self.assertEqual(check_env.check_local_network(None, app)[0]["ok"], True)
+            row = check_env.check_local_network(None, {**app, "allowed": False, "decided": False})[0]
+            self.assertIsNone(row["ok"])                                          # a warning, not a failure
+            self.assertIn("not allowed (never asked)", row["detail"])
+            self.assertIn("then restart Fake Code", row["detail"])
+            self.assertIn("Terminal panel", row["detail"])
+            row = check_env.check_local_network(None, {**app, "allowed": False})[0]
+            self.assertIn("turned off", row["detail"])
+            self.assertNotIn("Terminal panel", row["detail"])
+            row = check_env.check_local_network(None, {**app, "allowed": None, "decided": None})[0]
+            self.assertIn("not checked", row["detail"])
+            self.assertEqual(check_env.check_local_network({"components": {"discovery": False}}, app), [])
+        with unittest.mock.patch.object(check_env.sys, "platform", "linux"):
+            self.assertEqual(check_env.check_local_network(None, app), [])
+
 if __name__ == "__main__":
     unittest.main()

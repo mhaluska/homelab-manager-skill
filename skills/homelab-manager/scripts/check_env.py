@@ -5,6 +5,7 @@
                               + the skill's Proxmox tokens without an expiry or expiring soon (read-only token)
                               + whether the repo is ahead of or behind its upstream (git.auto_push)
                               + Ansible targets whose Python the installed ansible-core can't use
+                              + macOS Local Network access of the app this runs in (read from its setting)
     check_env.py --keychain   also run a keychain self-test (write, read, delete a dummy item)
     check_env.py --json       machine-readable output
     check_env.py --store NAME store the keychain item of secrets.NAME: run by the user in their own terminal; it
@@ -97,6 +98,31 @@ def check_gh():
         return [{"check": "gh:auth", "ok": True,
                  "detail": "; ".join(l.strip().lstrip("✓ ").split(" (")[0] for l in logged)}]
     return [{"check": "gh:auth", "ok": False, "detail": "not logged in — run: gh auth login (stores the token in the keychain)"}]
+
+
+def check_local_network(cfg=None, app=None):
+    """macOS Local Network privacy of the app this runs in (GitHub issue #253): denied, nmap_scan.py, ssh_probe.py and
+    every program they start cannot reach LAN hosts. Passive: reads the setting, sends nothing. A warning, not a
+    failure: only scans of the Mac's own network need it."""
+    if sys.platform != "darwin" or (cfg and not hmlib.get(cfg, "components.discovery", True)):
+        return []
+    app = hmlib.local_network_app() if app is None else app
+    check = "local-network"
+    if not app:
+        return [{"check": check, "ok": None, "detail": "no app found among this process's parents: not checked"}]
+    who = f"{app['name']} ({app['id']})" if app.get("id") else app["name"]
+    fix = (f"turn it on in {hmlib.LOCAL_NETWORK_SETTINGS}, then restart {app['name']} (macOS keeps the decision a "
+           "process started with)")
+    if app.get("allowed"):
+        return [{"check": check, "ok": True, "detail": f"{who} is allowed"}]
+    if app.get("allowed") is False or app.get("decided") is False:
+        never = app.get("decided") is False
+        return [{"check": check, "ok": None,
+                 "detail": f"{who} is {'not allowed (never asked)' if never else 'turned off'}: scans of the local "
+                           f"network are blocked or unreliable — {fix}"
+                           + (". If it isn't listed there, run scans in the Claude desktop app's Terminal panel"
+                              if never else "")}]
+    return [{"check": check, "ok": None, "detail": f"{who}: setting not readable, not checked"}]
 
 
 def check_keychain_unlocked():
@@ -817,7 +843,7 @@ def main(argv):
             return 2
         return store_secret(argv[i + 1])
     cfg_results, cfg = check_config_and_secrets()
-    results = check_tools(cfg) + check_ssh_agent() + check_gh() + check_keychain_unlocked()
+    results = check_tools(cfg) + check_ssh_agent() + check_gh() + check_keychain_unlocked() + check_local_network(cfg)
     if "--keychain" in argv:
         results += check_keychain_selftest()
     results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_token_privileges(cfg)

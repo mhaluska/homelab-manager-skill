@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import shutil
 import socket
@@ -1700,3 +1701,116 @@ def vlan_label(cfg: dict, vlan_id=None, ip: str | None = None, site_name: str | 
     if not hit:
         return ""
     return f"VLAN {hit['id']}" + (f" {hit['name']}" if hit.get("name") else "")
+
+
+# --------------------------------------------------------------------------- macOS Local Network privacy
+
+LOCAL_NETWORK_PREFS = "/Library/Preferences/com.apple.networkextension.plist"   # readable without root
+LOCAL_NETWORK_SETTINGS = "System Settings > Privacy & Security > Local Network"
+
+
+def process_ancestors(pid: int | None = None, ps_out: str | None = None) -> list[str]:
+    """Executable paths of the parent, grandparent, … of pid (default: this process), from `ps`; [] when unknown."""
+    if ps_out is None:
+        try:
+            ps_out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True,
+                                    timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+    table = {}
+    for line in ps_out.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2])
+    out, seen = [], set()
+    cur = table.get(os.getpid() if pid is None else pid, (0, ""))[0]
+    while cur > 0 and cur in table and cur not in seen:
+        seen.add(cur)
+        out.append(table[cur][1])
+        cur = table[cur][0]
+    return out
+
+
+def app_bundle(path: str) -> Path | None:
+    """The outermost .app bundle a program lives in (Claude.app for its nested Claude Helper.app): macOS judges a
+    helper by the app it belongs to."""
+    m = re.match(r"^(/.*?[^/]\.app)(?:/|$)", path or "")
+    return Path(m.group(1)) if m else None
+
+
+def _ns(objs: list, x, hops: int = 16):
+    """An NSKeyedArchiver value with its UID references followed; '$null' is None."""
+    while isinstance(x, plistlib.UID) and hops:
+        x, hops = objs[x.data], hops - 1
+    if isinstance(x, dict) and "NS.string" in x:
+        return x["NS.string"]
+    return None if x == "$null" else x
+
+
+def _ns_get(objs: list, obj, key: str):
+    """obj[key] of an archived object or NSDictionary, resolved."""
+    obj = _ns(objs, obj)
+    if isinstance(obj, dict) and "NS.keys" in obj:
+        return next((_ns(objs, v) for k, v in zip(obj["NS.keys"], obj["NS.objects"]) if _ns(objs, k) == key), None)
+    return _ns(objs, obj.get(key)) if isinstance(obj, dict) else None
+
+
+def local_network_rules(path: str | os.PathLike = LOCAL_NETWORK_PREFS) -> dict[str, dict] | None:
+    """{bundle id: {denied, decided}} of macOS Local Network privacy (GitHub issue #253), from the network extension
+    preferences: an NSKeyedArchiver plist whose "networkprivacy" configuration has one path rule per app,
+    `DenyMulticast` (access denied) and `MulticastPreferenceSet` (the user ever decided). Undocumented Apple data:
+    None when it can't be read or doesn't look like that."""
+    try:
+        data = plistlib.loads(Path(path).read_bytes())
+        objs, found, rules = data["$objects"], False, {}
+        for cfg in data["$top"].values():
+            if not str(_ns_get(objs, cfg, "Name") or "").startswith("com.apple.preferences.networkprivacy"):
+                continue
+            found = True
+            listed = _ns(objs, _ns_get(objs, _ns_get(objs, cfg, "PathController"), "Rules"))
+            for rule in (listed if isinstance(listed, dict) else {}).get("NS.objects") or []:
+                ident = _ns_get(objs, rule, "SigningIdentifier")
+                if isinstance(ident, str) and ident:
+                    rules[ident] = {"denied": _ns_get(objs, rule, "DenyMulticast") is True,
+                                    "decided": _ns_get(objs, rule, "MulticastPreferenceSet") is True}
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, plistlib.InvalidFileException):
+        return None
+    return rules if found else None
+
+
+def local_network_app(pid: int | None = None, ps_out: str | None = None,
+                      prefs: str | os.PathLike = LOCAL_NETWORK_PREFS) -> dict | None:
+    """The app macOS Local Network privacy judges this process by: the first .app bundle among its ancestors
+    (Claude Code, the Claude desktop app, Terminal…), as {name, id, path, allowed, decided} (GitHub issue #253).
+    allowed: True/False, None when unknown; decided: whether the user ever answered (False: never asked, so the
+    app may be missing from Settings). None: no app among the ancestors (or not macOS). Best effort: any
+    failure leaves allowed and decided None."""
+    if ps_out is None and sys.platform != "darwin":
+        return None
+    app = next((b for b in map(app_bundle, process_ancestors(pid, ps_out)) if b), None)
+    if not app:
+        return None
+    try:
+        info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        info = {}
+    info = info if isinstance(info, dict) else {}
+    ident = info.get("CFBundleIdentifier") if isinstance(info.get("CFBundleIdentifier"), str) else None
+    name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem
+    out = {"name": clean(name, 80), "id": clean(ident, 120) if ident else None, "path": str(app),
+           "allowed": None, "decided": None}
+    rules = local_network_rules(prefs) if ident else None
+    if rules is not None:
+        rule = rules.get(ident)
+        if rule:
+            out["allowed"], out["decided"] = not rule["denied"], rule["decided"]
+        else:
+            out["decided"] = False   # no rule of its own: never asked
+    return out
+
+
+def is_system_python(executable: str | None = None) -> bool:
+    """Whether this is Apple's Python (/usr/bin/python3 execs the Command Line Tools' or Xcode's): `sys.executable`
+    is then that path, never /usr/bin/python3 itself (GitHub issue #251)."""
+    exe = os.path.realpath(executable or sys.executable or "")
+    return exe.startswith("/Library/Developer/CommandLineTools/") or "/Contents/Developer/" in exe

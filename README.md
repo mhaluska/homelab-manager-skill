@@ -77,6 +77,9 @@ Claude writes problems in your homelab (drift, audit findings, failed runs) in i
   skill issues. You only need the ones for the parts you use; `check_env.py` tells you what's missing and how to
   install it.
 - **An SSH agent** with your homelab key. On a headless Mac, turn on auto-login so the login keychain is unlocked.
+- **Local Network access** for the app Claude runs in (System Settings > Privacy & Security > Local Network), or
+  macOS blocks scans and SSH to your own network. `check_env.py` reads the setting and names the app; restart the
+  app after turning it on. If Claude Code isn't listed there, run scans from the Claude desktop app's Terminal panel.
 - The machines you **manage** can be anything: Proxmox VE 8 or 9, Linux, Windows and appliances; Zabbix 7.0 LTS or
   newer for monitoring.
 
