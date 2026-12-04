@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.75.1 — 2026-12-04
 
 A fix to 0.75.0: the RouterOS CA certificates it asks you to commit can now be committed, and so can any other
 public CA certificate under `ca/`.
