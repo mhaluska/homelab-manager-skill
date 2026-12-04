@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.75.2 — 2026-12-04
 
 Fixes to the Rocky Linux and AlmaLinux 8 → 9 upgrade from the first real container runs: RPM Fusion moves to EL9,
 and packages EL9's rpm can no longer see are caught before the upgrade instead of after it.
