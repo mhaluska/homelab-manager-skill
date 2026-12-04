@@ -500,6 +500,8 @@ class BootstrapTests(Base):
         self.assertIn("# my comment", text)
         self.assertNotIn("hunter2", text)
         self.assertIn("passwd", out)                                     # named as left out
+        self.assertIn("  objects.mediatype: 1 new: Mail\n", out)          # what to keep (GitHub issue #257)
+        self.assertTrue(text.startswith("# my comment\nhosts:\n  web1: {}\nobjects:\n  dashboard:\n    - "), text)
         loaded = zbx_sync.load_conf(self.d)
         self.assertEqual(set(loaded["objects"]), {"dashboard", "map", "mediatype"})
         p, _ = self.plan(loaded, d)
@@ -517,6 +519,91 @@ class BootstrapTests(Base):
             self.run_cli(zbx_sync.cmd_init_config, dict(force=False, dry_run=False, with_tags=False,
                                                         with_macros=False, with_kinds="user", admin=True), data())
         self.assertIn("manage_access", str(cm.exception))
+
+
+class SpliceTests(unittest.TestCase):
+    """init-config --with on an existing config.yaml: objects.<kind> spliced in as block YAML, every other line
+    byte-identical (GitHub issue #257)."""
+    CONF = ("# header   with  spacing\nhosts:\n  web1: {groups: [Home]}   # flow, by hand\n"
+            "objects:\n  # dashboards by hand\n  dashboard:\n    - name: Site   # mine\n      params: {}\n"
+            "\n  # users from the server\n  user:\n  - username: old\n    params: {name: Old}\n"
+            "  role: [{\"name\": \"R1\", \"params\": {\"type\": \"1\"}}, {\"name\": \"R2\", \"params\": {}}]\n"
+            "\n# the rest\nweb: []   # none yet\n")
+    USERS = [{"username": "old", "params": {"name": "Old"}},
+             {"username": "alice", "params": {"name": "Alice", "url": "", "autologin": "0"}},
+             {"username": "bob", "params": {"note": "two\nlines", "on": "yes", "n": "1"}}]
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.f = self.d / "config.yaml"
+        self.f.write_text(self.CONF)
+
+    def data(self):
+        return zbx_sync.yaml_data(self.f.read_text(), "config.yaml")
+
+    def test_replacing_a_kind_keeps_every_other_line(self):
+        want = self.data()
+        added = zbx_sync.set_objects(self.f, {"user": self.USERS})
+        want["objects"]["user"] = self.USERS
+        self.assertEqual(self.data(), want)                               # read back: the intended data
+        self.assertEqual(added, {"user": ["alice", "bob"]})
+        text = self.f.read_text()
+        old, new = self.CONF.splitlines(), text.splitlines()
+        user = old.index("  user:")
+        self.assertEqual(new[:user + 1], old[:user + 1])                  # neighbours and comments unchanged
+        role = next(n for n, ln in enumerate(new) if ln.startswith("  role: "))
+        self.assertEqual(new[role:], old[old.index(next(x for x in old if x.startswith("  role: "))):])
+        self.assertEqual(sum(1 for ln in new[user:role] if ln.startswith("    - ")), 3)   # one entry per item
+        self.assertTrue(all(len(ln) < 60 for ln in new[user:role]))
+
+    def test_appending_kinds(self):
+        zbx_sync.set_objects(self.f, {"mediatype": [{"name": "Mail", "params": {"type": "0"}}],
+                                      "settings": {"params": {"default_lang": "en_US"}}})
+        text = self.f.read_text()
+        self.assertTrue(text.startswith(self.CONF.split("\n\n# the rest")[0] + "\n  mediatype:\n    - name: Mail\n"),
+                        text)
+        self.assertTrue(text.endswith("\n\n# the rest\nweb: []   # none yet\n"))
+        self.assertEqual(self.data()["objects"]["settings"], {"params": {"default_lang": "en_US"}})
+        f2 = self.d / "bare.yaml"
+        f2.write_text("hosts: {}   # none")                                # no objects:, no final newline
+        self.assertEqual(zbx_sync.set_objects(f2, {"map": [{"name": "Site"}]}), {"map": ["Site"]})
+        self.assertEqual(f2.read_text(), "hosts: {}   # none\nobjects:\n  map:\n    - name: Site\n")
+
+    def test_flow_objects_fall_back_to_yq(self):
+        self.f.write_text("objects: {}\nweb: []\n")
+        zbx_sync.set_objects(self.f, {"user": self.USERS})
+        self.assertEqual(self.data(), {"objects": {"user": self.USERS}, "web": []})
+        self.assertIn("\n    - username: alice\n", self.f.read_text())      # block style there too
+
+    def test_format_objects(self):  # the one-time rewrite of flow-style kinds (upgrade note)
+        text, kinds = zbx_sync.format_objects(self.f)
+        self.assertEqual(kinds, ["role"])
+        self.assertEqual(zbx_sync.yaml_data(text, ""), self.data())
+        self.assertIn("  role:\n    - name: R1\n      params:\n        type: \"1\"\n    - name: R2\n", text)
+        self.assertEqual(text.replace(text[text.index("  role:"):text.index("\n# the rest")], ""),
+                         self.CONF.replace(self.CONF[self.CONF.index("  role:"):self.CONF.index("\n# the rest")], ""))
+        self.f.write_text(text)
+        self.assertEqual(zbx_sync.format_objects(self.f), (text, []))
+
+    def test_format_objects_command(self):
+        import argparse
+        import contextlib
+        import io
+        conf = self.d / "zabbix" / "config.yaml"
+        conf.parent.mkdir()
+        conf.write_text(self.CONF)
+        cfg = {"_root": str(self.d)}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(zbx_sync.cmd_format_objects(argparse.Namespace(dry_run=True), cfg), 0)
+        self.assertIn("objects.role: block style", out.getvalue())
+        self.assertEqual(conf.read_text(), self.CONF)                      # a dry run writes nothing
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(zbx_sync.cmd_format_objects(argparse.Namespace(dry_run=False), cfg), 0)
+        self.assertEqual(zbx_sync.yaml_data(conf.read_text(), ""), zbx_sync.yaml_data(self.CONF, ""))
+        self.assertIn("  role:\n    - name: R1\n", conf.read_text())
 
 
 if __name__ == "__main__":

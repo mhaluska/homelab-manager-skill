@@ -13,6 +13,7 @@ Read-only (token zabbix-ro):
     zabbix_api.py propose [--host H…]            # draft zabbix/config.yaml entries for unmonitored inventory hosts
     zabbix_api.py init-config [--dry-run]        # write zabbix/config.yaml from what the server has now
                   [--with KINDS|all] [--admin]   # also objects.<kind> (dashboards, maps, items …; #247)
+    zabbix_api.py format-objects [--dry-run]     # objects.<kind> written as one flow line → block style (#257)
     zabbix_api.py maintenance list
     zabbix_api.py gate --phase pre|post --hosts H…   # patch health gate: open problems, agent back (zbx_ops.py)
     zabbix_api.py audit [--no-write]             # security and health of the Zabbix setup → discovery/zabbix-audit.json

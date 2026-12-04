@@ -1746,6 +1746,7 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "apply": WRITE,
         "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F, "--with": V,
                                  "--admin": F}, **_DRY),   # else writes zabbix/config.yaml (desired state)
+        "format-objects": Cmd(opts={"--dry-run": F}, **_DRY),   # else rewrites zabbix/config.yaml (#257)
         "export": Cmd(opts={"--no-write": F, "--objects": V, "--all": F, "--admin": F}),   # into zabbix/export/
         "report": Cmd(opts={"--no-write": F}),
         "propose": Cmd(opts={"--host": M}, writes={"--write": F}),

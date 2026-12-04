@@ -180,7 +180,10 @@ engine (`zbx_objects.py`, a spec table per kind) reads, compares, plans and appl
   Passwords and bind secrets: `{secret: <name>}`.
 - **Bootstrap**: `init-config --with dashboard,map,… --admin` (or `export --objects …` to look first) writes what the
   server has now, ids back to names and secret fields left out (the run names them), so the first plan shows no
-  change. Then prune what isn't yours: a listed object is managed.
+  change. Then prune what isn't yours: a listed object is managed. On an existing config.yaml it writes each kind in
+  block style (one entry per item) in place of that kind's section, every other line and comment unchanged, and
+  lists the names it added per kind. `format-objects [--dry-run]` (offline) rewrites kinds an older version wrote
+  as one flow line (`user: [{…}]`) in block style, the data unchanged.
 - The plan names the token for each kind (`note: tokens: zabbix-admin writes …; zabbix-rw writes …`); admin-token
   kinds without `--admin` are skipped with a note.
 

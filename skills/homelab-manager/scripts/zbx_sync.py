@@ -3,6 +3,7 @@
     zabbix_api.py plan [--out zabbix/plan.json] [--admin] [--rotate-psk]
     zabbix_api.py apply zabbix/plan.json
     zabbix_api.py init-config [--dry-run] [--with KINDS|all] [--admin]
+    zabbix_api.py format-objects [--dry-run]     # objects.<kind> written as one flow line → block style (offline)
 
 Rules:
 - Only what zabbix/config.yaml lists is managed. A key that is present is managed exactly (`templates:` is the full
@@ -25,6 +26,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -1454,7 +1456,10 @@ def cmd_init_config(a, cfg) -> int:
         if a.dry_run:
             print(json_to_yaml({"objects": objects}))
             return 0
-        set_objects(target, objects)
+        added = set_objects(target, objects)
+        for kind, names in added.items():   # what to keep or remove (GitHub issue #257)
+            shown = ", ".join(names[:40]) + (f" and {len(names) - 40} more" if len(names) > 40 else "")
+            print(f"  objects.{kind}: " + (f"{len(names)} new: {shown}" if names else "nothing new"))
         print(f"Set objects {', '.join(objects) or '(none found)'} in {CONFIG}. Remove the entries of objects "
               "that aren't yours, then `zabbix_api.py plan --admin` (expect no changes) and commit.")
         return 0
@@ -1497,15 +1502,161 @@ def cmd_init_config(a, cfg) -> int:
     return 0
 
 
-def set_objects(path: Path, objects: dict):
-    """objects.<kind> sections set in an existing config.yaml through yq, the rest and its comments kept."""
-    import subprocess
+def set_objects(path: Path, objects: dict) -> dict[str, list[str]]:
+    """objects.<kind> sections set in an existing config.yaml (GitHub issue #257): each kind rendered as block YAML
+    and spliced in as text (its old block replaced, or appended under objects:), so every other line stays
+    byte-identical, comments and their spacing included. The result is read back and must equal the intended data;
+    if the splice can't place a kind, yq sets that kind instead (block style; it re-emits the file once).
+    Returns {kind: names of the entries that are new in the file}."""
+    text = path.read_text()
+    data = yaml_data(text, path.name)
+    added = {}
     for kind, entries in objects.items():
-        env = {**os.environ, "HM_KIND": kind, "HM_VALUE": json.dumps(entries)}
-        r = subprocess.run([hmlib.yq_bin(), "-i", ".objects[strenv(HM_KIND)] = env(HM_VALUE)", str(path)], env=env,
-                           capture_output=True, text=True, timeout=hmlib.YQ_TIMEOUT)
-        if r.returncode != 0:
-            raise hmlib.ConfigError(f"yq could not set objects.{kind} in {path.name}: {r.stderr.strip()}")
+        old = (data.get("objects") or {}).get(kind) if isinstance(data.get("objects"), dict) else None
+        text, data = put_kind(text, data, kind, entries, path.name)
+        added[kind] = new_names(kind, old, entries)
+    hmlib.atomic_write(path, text)
+    return added
+
+
+def format_objects(path: Path) -> tuple[str, list[str]]:
+    """(new text, kinds rewritten): every objects.<kind> written as one flow collection (`user: [{…}, …]`, what yq
+    wrote before 0.75.0) in block style, the same data; nothing else changes (GitHub issue #257)."""
+    text = path.read_text()
+    data = yaml_data(text, path.name)
+    objs = data.get("objects") if isinstance(data.get("objects"), dict) else {}
+    lines = text.splitlines(keepends=True)
+    span = _objects_span(lines)
+    kinds = []
+    if span:
+        ind = _kind_indent(lines, *span)
+        for kind in objs:
+            k = _kind_span(lines, span, ind, kind)
+            if k and re.match(rf" *{re.escape(kind)}:[ \t]+[\[{{]", lines[k[0]]):
+                kinds.append(kind)
+    for kind in kinds:
+        text, data = put_kind(text, data, kind, objs[kind], path.name)
+    return text, kinds
+
+
+_OBJECTS_LINE = re.compile(r"objects:[ \t]*(#.*)?\n?")
+
+
+def _content(ln: str) -> bool:
+    s = ln.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def _indent(ln: str) -> int:
+    return len(ln) - len(ln.lstrip(" "))
+
+
+def _objects_span(lines: list[str]) -> tuple[int, int] | None:
+    """(index of the top-level `objects:` line, end of its block); None without a block-style objects key."""
+    i = next((n for n, ln in enumerate(lines) if _OBJECTS_LINE.fullmatch(ln)), None)
+    if i is None:
+        return None
+    return i, next((n for n in range(i + 1, len(lines)) if _content(lines[n]) and _indent(lines[n]) == 0), len(lines))
+
+
+def _kind_indent(lines: list[str], start: int, end: int) -> int:
+    return next((_indent(lines[n]) for n in range(start + 1, end) if _content(lines[n])), 2)
+
+
+def _kind_span(lines: list[str], span: tuple[int, int], ind: int, kind: str) -> tuple[int, int] | None:
+    """(first, end) lines of objects.<kind>: its key line and everything indented deeper (or a `- ` item at its
+    indent); trailing blank lines and comments at its indent or less stay outside."""
+    key = re.compile(rf" {{{ind}}}{re.escape(kind)}:(?:[ \t]|\n|$)")
+    start = next((n for n in range(span[0] + 1, span[1]) if key.match(lines[n])), None)
+    if start is None:
+        return None
+    end = next((n for n in range(start + 1, span[1]) if _content(lines[n]) and (
+        _indent(lines[n]) < ind or (_indent(lines[n]) == ind and not re.match(r"-(?: |$)", lines[n].lstrip())))),
+        span[1])
+    while end - 1 > start and not _content(lines[end - 1]) and (not lines[end - 1].strip()
+                                                                 or _indent(lines[end - 1]) <= ind):
+        end -= 1
+    return start, end
+
+
+def splice_kind(text: str, kind: str, entries) -> str | None:
+    """The text with objects.<kind> as block YAML, every other line unchanged; None if it can't be placed."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    span = _objects_span(lines)
+    if span is None:
+        if any(re.match(r"objects\s*:", ln) for ln in lines):
+            return None                    # objects: in flow style or with a value: yq sets it
+        span = (len(lines), len(lines) + 1)
+        lines.append("objects:\n")
+    ind = _kind_indent(lines, *span)
+    new = [" " * ind + ln if ln else ln for ln in json_to_yaml({kind: entries}).splitlines(keepends=True)]
+    k = _kind_span(lines, span, ind, kind)
+    if k:
+        tail = re.match(rf" *{re.escape(kind)}:([ \t]+#.*)$", lines[k[0]].rstrip("\n"))
+        if tail and new[0].rstrip("\n").endswith(":"):
+            new[0] = new[0].rstrip("\n") + tail.group(1) + "\n"   # a comment on the key line stays
+        lines[k[0]:k[1]] = new
+    else:
+        at = max(n for n in range(span[0], min(span[1], len(lines)))
+                 if n == span[0] or (lines[n].strip() and (_content(lines[n]) or _indent(lines[n]) > 0))) + 1
+        lines[at:at] = new
+    return "".join(lines)
+
+
+def put_kind(text: str, data: dict, kind: str, entries, name: str) -> tuple[str, dict]:
+    """(text, its data) with objects.<kind> = entries: spliced as block YAML, else through yq; read back either way."""
+    import subprocess
+    want = json.loads(json.dumps(data))
+    if not isinstance(want.get("objects"), dict):
+        want["objects"] = {}
+    want["objects"][kind] = json.loads(json.dumps(entries))
+    out = splice_kind(text, kind, entries)
+    if out is not None and _same(out, want):
+        return out, want
+    env = {**os.environ, "HM_KIND": kind, "HM_VALUE": json.dumps(entries)}
+    r = subprocess.run([hmlib.yq_bin(), '.objects[strenv(HM_KIND)] = env(HM_VALUE) | '
+                        '(.objects[strenv(HM_KIND)] | ...) style=""', "-"], input=text, env=env,
+                       capture_output=True, text=True, timeout=hmlib.YQ_TIMEOUT)
+    if r.returncode != 0:
+        raise hmlib.ConfigError(f"yq could not set objects.{kind} in {name}: {r.stderr.strip()}")
+    if not _same(r.stdout, want):
+        raise hmlib.ConfigError(f"objects.{kind} in {name} did not read back as written: nothing changed")
+    return r.stdout, want
+
+
+def _same(text: str, want: dict) -> bool:
+    try:
+        return yaml_data(text, "") == want
+    except hmlib.ConfigError:
+        return False
+
+
+def yaml_data(text: str, name: str) -> dict:
+    """A YAML text's data, through `yq -o=json`."""
+    import subprocess
+    r = subprocess.run([hmlib.yq_bin(), "-o=json", ".", "-"], input=text, capture_output=True, text=True,
+                       timeout=hmlib.YQ_TIMEOUT)
+    if r.returncode != 0:
+        raise hmlib.ConfigError(f"{name} is not valid YAML: {r.stderr.strip()}")
+    d = json.loads(r.stdout or "null")
+    return d if isinstance(d, dict) else {}
+
+
+def new_names(kind: str, old, entries) -> list[str]:
+    """The names of the entries of a kind that the file didn't have (a singleton kind: [kind] when it is new)."""
+    if not isinstance(entries, list):
+        return [] if old else [kind]
+    spec = zbx_objects.SPECS.get(kind) or {"conf": None}
+
+    def name(e):
+        if not isinstance(e, dict):
+            return None
+        n = zbx_objects.entry_ident(spec, e)
+        return n and n + (f" on {e['host']}" if isinstance(e.get("host"), str) else "")
+    have = {name(e) for e in old} if isinstance(old, list) else set()
+    return [hmlib.clean(n, 120) for n in map(name, entries) if n and n not in have]
 
 
 def init_encryption(zh: dict) -> dict | None:
@@ -1553,6 +1704,33 @@ def add_parsers(sub):
     p.add_argument("--with", dest="with_kinds", metavar="KINDS",
                    help="also objects.<kind> from the server (comma-separated kinds, or all)")
     p.add_argument("--admin", action="store_true", help="read Super admin kinds with the admin token (read-only)")
+    p = sub.add_parser("format-objects", help="rewrite objects.<kind> written as one flow line in block style")
+    p.add_argument("--dry-run", action="store_true")
 
 
-HANDLERS = {"plan": cmd_plan, "apply": cmd_apply, "init-config": cmd_init_config}
+def cmd_format_objects(a, cfg) -> int:
+    """objects.<kind> written as one flow line (init-config --with before 0.75.0) rewritten in block style, the
+    data and every other line unchanged (GitHub issue #257). Offline: reads and writes zabbix/config.yaml only."""
+    target = Path(cfg["_root"]) / CONFIG
+    if not target.is_file():
+        raise hmlib.ConfigError(f"No {CONFIG}")
+    before = target.read_text()
+    text, kinds = format_objects(target)
+    if not kinds:
+        print(f"{CONFIG}: no objects.<kind> in flow style, nothing to do.")
+        return 0
+    if yaml_data(text, CONFIG.name) != yaml_data(before, CONFIG.name):
+        raise hmlib.ConfigError(f"the rewrite of {CONFIG} would change its data: nothing written")
+    for kind in kinds:
+        print(f"  objects.{kind}: block style")
+    if a.dry_run:
+        print(f"Would rewrite {len(kinds)} kind(s) in {CONFIG} (the data stays the same); without --dry-run it writes.")
+        return 0
+    hmlib.atomic_write(target, text)
+    print(f"Rewrote {len(kinds)} kind(s) in {CONFIG} in block style; `yq -o=json` of the file is unchanged. Review "
+          "`git diff`, then commit.")
+    return 0
+
+
+HANDLERS = {"plan": cmd_plan, "apply": cmd_apply, "init-config": cmd_init_config,
+            "format-objects": cmd_format_objects}
