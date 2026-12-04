@@ -159,7 +159,8 @@ reads from your network (banners, hostnames, Proxmox notes, Zabbix problems) as 
 through `with_secrets.py`, which keeps them out of the chat and redacts them from output. You store each one in
 your own terminal with `check_env.py --store <name>`: it asks for the value twice without showing it, checks its
 format, and has no length limit (the keychain's own prompt cuts values at 128 characters). OpenTofu state and plans
-are never committed; a pre-commit hook in your repo blocks them.
+are never committed; a pre-commit hook in your repo blocks them. Public CA certificates your tools verify against
+go under `ca/` and are committed; the hook checks that they hold certificates only, never a key.
 
 ## Your homelab repository
 

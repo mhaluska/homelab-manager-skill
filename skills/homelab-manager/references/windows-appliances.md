@@ -54,7 +54,7 @@ Never configure QTS from Ansible or over SSH: its UI owns the configuration.
 `synology_api.py` reads DSM 7 through its Web API (HTTPS) from this Mac; nothing goes through SSH and nothing is
 changed. Add the NAS to the `synology` group (child of `appliances`, `group_vars/synology.yml`) with `ansible_host`
 set to a name the DSM certificate lists. Host or group vars: `synology_port` (5001), `synology_ca_cert` (the CA of the
-DSM certificate, a path in the repo; empty: the system CAs; TLS is always verified, there is no switch to turn that
+DSM certificate, a path in the repo such as `ca/synology.pem`; empty: the system CAs; TLS is always verified, there is no switch to turn that
 off: a self-signed DSM certificate needs its CA exported), `synology_secret_env` (SYNOLOGY), `synology_audit_accept`.
 
 **The account.** DSM has no read-only administrator role, and most settings are readable only by an administrator.
@@ -273,7 +273,7 @@ and the same with `-e homelab_read_only=false`. It creates groups `hm-api-read` 
 ssh, winbox, web or local, so the user can't log in interactively) and the two users; makes a CA and a server
 certificate for the REST address on the device (or uses `routeros_api_certificate`, an existing one; a name with
 spaces works: names go into RouterOS commands quoted and escaped) and writes the CA's public certificate to
-`ca/routeros/<host>.pem` (commit it: `.gitignore` keeps `*.pem` out except there); enables `www-ssl` with it,
+`ca/routeros/<host>.pem` (commit it: `ca/` holds public CA certificates, see `references/security.md`); enables `www-ssl` with it,
 limited to `network.management_ranges`, and refuses when this Mac's SSH session comes from outside them. Plain
 `www`/`api` stay off. It reads the state back and fails unless everything planned is in place; a second run plans
 nothing. `routeros_api.py info <host>` then checks it (TLS is always verified; the read-only user's group must not

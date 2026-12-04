@@ -21,6 +21,10 @@ never values). Run it after setup, after macOS updates, and whenever a secret re
 - TLS: Python scripts use OpenSSL's CA bundle, not the macOS keychain. A private CA trusted in the
   keychain must still be exported (`security find-certificate -a -c "<CA>" -p <keychain> > file.pem`)
   and set as `proxmox.ca_cert`; `check_env.py` detects this and prints the exact command.
+- CA certificates in the repo go under `ca/` (e.g. `ca/home-root.pem`, `ca/routeros/<host>.pem`; `ca_cert` paths
+  are relative to the repo root) and are committed: `.gitignore` keeps `*.pem` out everywhere else (`!ca/**/*.pem`),
+  and the pre-commit hook lets a file under `ca/` through only when its staged copy holds nothing but PEM
+  `CERTIFICATE` blocks. Never put a CA's private key there: the hook refuses it, whatever its name.
 - Plain `http://` Proxmox endpoints are refused (the token would cross the network in clear text) unless the
   site sets `allow_http: true`; `check_env.py` warns while it is set, and while `bmc_validate_certs` or
   `unifi_validate_certs` is false (a device posing as the BMC or controller would receive its credentials).
