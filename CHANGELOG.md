@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.75.0 — 2026-12-04
 
 Release upgrades get much safer: Rocky Linux and AlmaLinux 8 move to 9, and Debian upgrades take third-party
 repositories along and check known pitfalls first. Also new: a Synology NAS audit, deeper RouterOS checks, and scans
