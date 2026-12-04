@@ -687,6 +687,8 @@ class UpgradeNotesTests(unittest.TestCase):
         for n in upgrade_notes.all_notes():
             for field in ("action", "after_replace"):
                 for cmd in re.findall(r"`([^`]*zabbix_api\.py [a-z][^`]*)`", n.get(field, "")):
+                    if re.search(r"zabbix_api\.py format-objects\b", cmd):   # offline: reads only config.yaml (#257)
+                        continue
                     self.assertRegex(cmd, r"with_secrets\.py \{zabbix_(ro|rw|admin)\}[^`]* -- python3 ", n["id"])
         cfg = hmlib.load_config(self.d)
         cfg["zabbix"] = {"secrets": {"ro": "zbx-reader"}}
