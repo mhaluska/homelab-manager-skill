@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.74.1 — 2026-12-04
 
 Follow-up fixes to 0.74.0: read-only commands from pipx-installed tools run without a prompt, and every
 configuration role now passes its own tests on Debian, Ubuntu and Rocky Linux.
