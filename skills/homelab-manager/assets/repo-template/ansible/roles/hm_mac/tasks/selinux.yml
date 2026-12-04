@@ -1,0 +1,73 @@
+# SELinux: the mode in /etc/selinux/config (and now, where the kernel can switch without a reboot) and booleans.
+- name: SELinux on this host?
+  ansible.builtin.stat:
+    path: /etc/selinux/config
+  register: hm_mac_selinux_config
+
+- name: No SELinux here
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: SELinux is not installed ({{ ansible_facts.distribution }}); hm_mac_selinux_* is
+      skipped. Installing and enabling it is a separate decision (packages, a relabel, a reboot).
+  when: not hm_mac_selinux_config.stat.exists or hm_mac_selinux_packages | length == 0
+
+- name: SELinux settings
+  when: hm_mac_selinux_config.stat.exists and hm_mac_selinux_packages | length > 0
+  block:
+    - name: Python bindings and tools for the SELinux modules
+      ansible.builtin.package:
+        name: "{{ hm_mac_selinux_packages }}"
+        state: present
+      register: hm_mac_selinux_package
+
+    - name: The mode now
+      ansible.builtin.command: getenforce
+      register: hm_mac_getenforce
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: From disabled, permissive first (enforcing on an unlabelled file system can stop the boot)
+      ansible.builtin.set_fact:
+        hm_mac_selinux_target: >-
+          {{ 'permissive' if hm_mac_selinux_state == 'enforcing'
+             and hm_mac_getenforce.stdout | default('') | trim | lower in ['disabled', '']
+             else hm_mac_selinux_state }}
+
+    - name: Mode
+      ansible.posix.selinux:
+        state: "{{ hm_mac_selinux_target }}"
+        policy: "{{ hm_mac_selinux_policy if hm_mac_selinux_target != 'disabled' else omit }}"
+      register: hm_mac_selinux_mode
+      when: hm_mac_selinux_state is not none and not (ansible_check_mode and hm_mac_selinux_package is changed)
+
+    - name: A full relabel at the next boot (SELinux was disabled)
+      ansible.builtin.file:
+        path: /.autorelabel
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+        modification_time: preserve
+        access_time: preserve
+      when: hm_mac_selinux_target != hm_mac_selinux_state and hm_mac_selinux_state is not none
+
+    - name: A reboot is needed
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: SELinux becomes {{ hm_mac_selinux_target }} at the next reboot (now
+          {{ hm_mac_getenforce.stdout | default('?') | trim }}). Reboot with the user's yes{{ '; after that boot, check
+          the denials (ausearch -m avc) and set enforcing' if hm_mac_selinux_target != hm_mac_selinux_state else '' }}.
+      when: hm_mac_selinux_mode.reboot_required | default(false) | bool
+
+    - name: Booleans
+      ansible.posix.seboolean:
+        name: "{{ item.key }}"
+        state: "{{ item.value | bool }}"
+        persistent: true
+      loop: "{{ hm_mac_selinux_booleans | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}={{ item.value }}"
+      when:
+        - hm_mac_getenforce.stdout | default('') | trim | lower in ['enforcing', 'permissive']
+        - not (ansible_check_mode and hm_mac_selinux_package is changed)

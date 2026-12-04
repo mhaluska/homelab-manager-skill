@@ -1,0 +1,20 @@
+# A container has neither its own SELinux nor its own AppArmor: the role must see that, say so and change nothing.
+# The modes themselves are tested on VMs (README.md).
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+  vars:
+    hm_mac_selinux_state: "{{ 'enforcing' if ansible_facts.os_family == 'RedHat' else none }}"
+    hm_mac_selinux_booleans:
+      httpd_can_network_connect: true
+    hm_mac_apparmor_profiles:
+      - name: /usr/sbin/tcpdump
+        mode: enforce
+  roles:
+    - role: hm_mac

@@ -1,0 +1,3 @@
+# openSUSE and SLES: AppArmor (Leap 15, SLES 15) or SELinux (Tumbleweed, Leap 16)
+hm_mac_selinux_packages: [python3-selinux, python3-semanage, policycoreutils]
+hm_mac_apparmor_packages: [apparmor-parser, apparmor-utils]

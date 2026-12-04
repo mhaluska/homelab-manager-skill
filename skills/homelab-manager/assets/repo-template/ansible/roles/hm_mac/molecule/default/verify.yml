@@ -1,0 +1,14 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: No relabel was scheduled and no profile was disabled
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/.autorelabel, /etc/apparmor.d/disable/usr.sbin.tcpdump]
+      register: hm_mac_verify
+
+    - name: Nothing changed in a container
+      ansible.builtin.assert:
+        that: hm_mac_verify.results | selectattr('stat.exists') | list | length == 0
