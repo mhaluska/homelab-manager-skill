@@ -275,15 +275,20 @@ leapp/ELevate. Every option is listed in the playbook's header.
    -e hm_scripts=$HM/scripts --check`. It refuses other distributions, short space (`dist_upgrade_min_free_mb`,
    default 3000), pending updates, `dnf check` problems, version locks and a failing `sshd -t`. In a container
    it also reports the module streams it resets, the repositories (PowerTools becomes CRB, a hard-coded el/8 URL
-   is rewritten, one without an EL9 build needs `el_disable_repos`), known file conflicts (the python39 stack,
+   or mirrorlist `?repo=…-8` is rewritten, EPEL's and RPM Fusion's release packages are swapped for EL9, one
+   without an EL9 build needs `el_disable_repos`), known file conflicts (the python39 stack,
    iptables-ebtables), packages needing a compat library, pip tools in /usr/local/bin and SHA-1 or EL8 GPG keys,
    then dry-runs the transaction against the EL9 repositories in a temporary cache: the depsolve plus `rpm
    --test` on the downloaded set (`el_conflict_test=false` skips that). It refuses removals matching
-   `autoremove_protect` until the user accepts each one (`el_allow_remove`). Show the user the report.
+   `autoremove_protect`, removals of packages installed from EPEL or a third-party repository (no EL9 build of
+   them there, or the repository is disabled), and SHA-1 signed packages the transaction leaves as they are (EL9's
+   rpm skips their headers, so rpm and dnf no longer see them), until the user accepts each one
+   (`el_allow_remove`). An accepted SHA-1 signed package is removed before the upgrade, together with what needs
+   it when the upgrade removes that anyway. Show the user the report.
 2. A container (the guard asks): the same command without `--check`. `stop_services` stops data services for a
    consistent snapshot; it snapshots, backs up repositories, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo to
    `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, conflicting packages
-   removed, release packages swapped, repositories rewritten) and runs distro-sync from `/root/hm-el-upgrade.sh`
+   removed, release packages swapped, repositories rewritten or disabled) and runs distro-sync from `/root/hm-el-upgrade.sh`
    in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
    transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
@@ -292,8 +297,10 @@ leapp/ELevate. Every option is listed in the playbook's header.
    high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). Then
    `-e leapp_upgrade=true` (the user's yes): snapshot, backup, `leapp upgrade`, the reboot into the upgrade
    (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
-4. After either run (or `-e el_after_only=true` on a host already on 9): it lists packages still built for EL8,
-   `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
+4. After either run (or `-e el_after_only=true` on a host already on 9): it lists packages still built for EL8
+   (`.el8` and `module+el8`), each with the packages that still need it (not removable alone: install the EL9
+   package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e --nosignature
+   --nodigest <name>`, then the EL9 build), `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
    `el_cleanup=true` (the user's yes) removes the known orphans, swaps mailx for s-nail and deletes SHA-1 and EL8
    keys. An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file
    only when port, addresses and key settings stay the same. Then `health_services`, the stopped services, no
