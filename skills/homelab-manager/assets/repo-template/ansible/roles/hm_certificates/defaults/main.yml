@@ -1,0 +1,33 @@
+# hm_certificates: the internal CA in the OS trust store, and ACME certificates, class `certificates` (GitHub issue
+# #249). README.md has examples. Empty defaults: the role changes nothing.
+
+# CA certificates the host trusts: [{name, content | src, state}]
+#   name     file name in the trust store (letters, digits, . - _), e.g. homelab-root-ca
+#   content  the PEM certificate (one per entry); or src: a file next to the playbook (files/...) on the controller
+#   state    present (default) or absent
+hm_certificates_ca_trust: []
+
+# ACME certificates (Let's Encrypt, ZeroSSL, an internal step-ca, ...), issued on the host with community.crypto:
+# [{name, domains, challenge, webroot, dns_tasks, directory, email, key_type, owner, group, mode, renew_days, reload,
+#   eab_kid_env, eab_hmac_env}]
+#   name        directory under hm_certificates_acme_dir: privkey.pem, cert.pem, chain.pem, fullchain.pem
+#   domains     [example.com, www.example.com] (the first is the subject)
+#   challenge   http-01 (default; files under webroot, served on port 80) or dns-01 (your task file dns_tasks)
+#   webroot     http-01: the web server's document root
+#   dns_tasks   dns-01: a task file (path on the controller) run with hm_certificates_dns_records ({record: [values]})
+#               and hm_certificates_dns_state (present, then absent), e.g. with community.general.nsupdate
+#   directory   the ACME directory URL (default hm_certificates_acme_directory)
+#   email       account contact (default hm_certificates_acme_email)
+#   key_type    ecdsa (P-256, default) or rsa (3072 bits)
+#   owner, group, mode   of the private key (default root, root, 0600)
+#   renew_days  renew when fewer days are left (default hm_certificates_acme_renew_days)
+#   reload      services to reload after a new certificate, e.g. [nginx]
+#   eab_kid_env, eab_hmac_env   CAs that need External Account Binding: the names of controller environment
+#               variables with the key id and HMAC key (with_secrets.py sets them; never in the data)
+hm_certificates_acme: []
+hm_certificates_acme_directory: https://acme-v02.api.letsencrypt.org/directory
+hm_certificates_acme_email: null
+hm_certificates_acme_dir: /etc/ssl/hm-acme
+hm_certificates_acme_renew_days: 30
+# The ACME CA's terms of service are agreed to when its account is created: the user's yes, given by setting it.
+hm_certificates_acme_terms_agreed: false

@@ -1,0 +1,8 @@
+# Internal values (role vars: not meant to be overridden)
+# the CA list with state filled in (present unless given)
+hm_certificates_trust_full: >-
+  {%- set out = [] -%}
+  {%- for ca in hm_certificates_ca_trust -%}
+    {%- set _ = out.append({'state': 'present'} | combine(ca)) -%}
+  {%- endfor -%}
+  {{ out }}

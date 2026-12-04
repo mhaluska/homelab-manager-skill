@@ -1,0 +1,27 @@
+- name: CA certificates in the trust store
+  ansible.builtin.copy:
+    content: "{{ item.content | default(omit) }}"
+    src: "{{ item.src | default(omit) if item.content is not defined else omit }}"
+    dest: "{{ hm_certificates_anchor_dir }}/{{ item.name }}.crt"
+    owner: root
+    group: root
+    mode: "0644"
+    # one PEM certificate, readable by OpenSSL (skipped in --check and while openssl is still to be installed)
+    validate: "{{ omit if hm_certificates_package is changed else 'openssl x509 -noout -in %s' }}"
+  loop: "{{ hm_certificates_trust_full | selectattr('state', 'equalto', 'present') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Update the CA trust store
+
+- name: CA certificates no longer trusted
+  ansible.builtin.file:
+    path: "{{ hm_certificates_anchor_dir }}/{{ item.name }}.crt"
+    state: absent
+  loop: "{{ hm_certificates_trust_full | selectattr('state', 'equalto', 'absent') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Update the CA trust store
+
+# an ACME CA of this list (step-ca) must be trusted before the certificates below are requested from it
+- name: Trust store up to date before ACME
+  ansible.builtin.meta: flush_handlers
