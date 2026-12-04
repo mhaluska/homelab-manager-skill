@@ -69,7 +69,11 @@ done
 # configuration management (playbooks/config.yml and the hm_* roles, GitHub issue #249): ansible-lint's production
 # profile, where ansible-lint is installed (CI installs it)
 if command -v ansible-lint >/dev/null 2>&1; then
-  if ! ansible-lint --offline -q playbooks/config.yml playbooks/tasks/config-state.yml roles/hm_* \
+  # ansible-lint may run on another Python than ansible (Homebrew installs them apart): give it the collections
+  # ansible itself finds, so modules such as ansible.posix.sysctl resolve
+  colls=$(ansible-galaxy collection list 2>/dev/null | sed -n 's/^# \(\/.*\)\/ansible_collections$/\1/p' | paste -sd: -)
+  if ! ANSIBLE_COLLECTIONS_PATH="${colls:+$colls:}${ANSIBLE_COLLECTIONS_PATH:-$HOME/.ansible/collections}" \
+       ansible-lint --offline -q playbooks/config.yml playbooks/tasks/config-state.yml roles/hm_* \
        >"$WORK/lint.out" 2>&1; then
     cat "$WORK/lint.out" >&2; echo "FAILED: ansible-lint of config.yml and roles/hm_*" >&2; fail=1
   fi
