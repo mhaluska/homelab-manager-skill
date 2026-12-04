@@ -537,6 +537,184 @@
       delay: 10
       when: reboot | default(true) | bool
 
+- name: EL release upgrade of a VM (leapp/ELevate)
+  hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
+  serial: 1
+  max_fail_percentage: 0
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  vars:
+    snapshot: true
+    hm_elevate_release: "https://repo.almalinux.org/elevate/elevate-release-latest-el{{ hm_el_from }}.noarch.rpm"
+  tasks:
+    - name: Check mode ends after the pre-flight
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
+
+    - name: VMs only (a container gets the distro-sync play above)
+      ansible.builtin.meta: end_host
+      when: hm_el_method != 'leapp' or hm_el_state != 'el8'
+
+    - name: Snapshot and backup names
+      ansible.builtin.set_fact:
+        snapshot_name: "{{ snapshot_name | default('predistupgrade-' ~ now().strftime('%Y%m%d')) }}"
+        hm_backup: "/root/hm-dist-upgrade-el{{ hm_el_from }}-{{ now().strftime('%Y%m%d-%H%M') }}"
+        hm_leapp_phase: "{{ 'upgrade' if leapp_upgrade | default(false) | bool else 'preupgrade' }}"
+
+    - name: ELevate repository (elevate-release)
+      ansible.builtin.command: dnf -y install {{ hm_elevate_release }}
+      args:
+        creates: /etc/yum.repos.d/ELevate.repo
+
+    - name: leapp and the {{ hm_el_vendor }} upgrade data
+      ansible.builtin.command: dnf -y install leapp-upgrade leapp-data-{{ hm_el_vendor }}
+      register: hm_leapp_pkgs
+      changed_when: "'Nothing to do' not in hm_leapp_pkgs.stdout"
+
+    - name: Answers for leapp (leapp_answers)
+      ansible.builtin.command:
+        argv: [leapp, answer, --section, "{{ item }}"]
+      loop: "{{ (hm_ans.split(',') if hm_ans is string else hm_ans) | map('trim') | select | list }}"
+      vars:
+        hm_ans: "{{ leapp_answers | default('', true) }}"
+
+    - name: Before the upgrade itself
+      when: hm_leapp_phase == 'upgrade'
+      block:
+        - name: Failed systemd units before the upgrade
+          ansible.builtin.include_tasks: tasks/failed-units.yml
+          vars:
+            failed_units_phase: before
+
+        - name: Listening ports before the upgrade
+          ansible.builtin.include_tasks: tasks/el-ports.yml
+          vars:
+            hm_el_ports_phase: before
+
+        - name: Stop the data services (stop_services) for a consistent snapshot
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: stopped
+          loop: "{{ hm_el_stop }}"
+
+        - name: Snapshot
+          ansible.builtin.command:
+            argv: >-
+              {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
+                  else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                       + (['--site', hm_site] if hm_site else []))
+                 + ['--name', snapshot_name] }}
+            chdir: "{{ playbook_dir }}/../.."
+          vars:
+            hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+          delegate_to: localhost
+          become: false
+          register: snap
+          changed_when: "'done' in snap.stdout"
+          when: snapshot | bool
+
+        - name: Back up the configuration and the package list
+          ansible.builtin.include_tasks: tasks/el-backup.yml
+
+    - name: The leapp script (a file run by the transient unit)
+      ansible.builtin.copy:
+        src: tasks/el-upgrade.sh
+        dest: /root/hm-el-upgrade.sh
+        mode: "0700"
+
+    - name: No earlier upgrade unit left
+      ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
+      changed_when: false
+      failed_when: false
+
+    - name: leapp {{ hm_leapp_phase }} (/var/log/hm-dist-upgrade.log, /var/log/leapp/)
+      ansible.builtin.command:
+        argv: [systemd-run, --unit=hm-dist-upgrade, "--description=homelab-manager leapp {{ hm_leapp_phase }}",
+               /bin/sh, /root/hm-el-upgrade.sh, leapp, "{{ hm_leapp_phase }}", /var/log/hm-dist-upgrade.log]
+
+    - name: Start waiting
+      ansible.builtin.set_fact:
+        hm_el_round: 0
+        hm_el_waited: false
+
+    - name: Wait for leapp (up to dist_upgrade_timeout, default 5400 s)
+      ansible.builtin.include_tasks: tasks/el-upgrade-wait.yml
+
+    - name: Forget the finished unit
+      ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
+      changed_when: false
+      failed_when: false
+
+    - name: The leapp report
+      ansible.builtin.include_tasks: tasks/leapp-report.yml
+
+    - name: Pre-upgrade report (nothing on the system was upgraded)
+      ansible.builtin.debug:
+        msg:
+          inhibitors: "{{ hm_leapp_inhibitors }}"
+          high_risk: "{{ hm_leapp_high }}"
+          report: /var/log/leapp/leapp-report.txt
+          next: >-
+            {{ 'Fix each inhibitor (or answer it: -e leapp_answers=<section.key=value>) and run again.'
+               if hm_leapp_inhibitors | length > 0 else
+               "No inhibitors: after the user's yes, run again with -e leapp_upgrade=true." }}
+      when: hm_leapp_phase == 'preupgrade'
+
+    - name: The pre-upgrade check ran (a report exists)
+      ansible.builtin.assert:
+        that: hm_leapp_report
+        fail_msg: "leapp {{ hm_leapp_phase }} wrote no report: see /var/log/hm-dist-upgrade.log on {{ inventory_hostname }}."
+
+    - name: The pre-upgrade run ends here
+      ansible.builtin.meta: end_host
+      when: hm_leapp_phase == 'preupgrade'
+
+    - name: leapp upgrade succeeded (no inhibitors)
+      ansible.builtin.assert:
+        that:
+          - "'Result=success' in hm_el_unit.stdout_lines | map('trim')"
+          - hm_leapp_inhibitors | length == 0
+        fail_msg: >-
+          leapp upgrade stopped ({{ hm_el_unit.stdout_lines | default([]) | map('trim') | join(' ') }}){{
+          ': ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors else '' }}. Nothing was upgraded and the VM was
+          not rebooted: see /var/log/leapp/leapp-report.txt and /var/log/hm-dist-upgrade.log.
+
+    # leapp boots into its upgrade initramfs, runs the transaction there (no SSH) and boots EL9.
+    - name: Reboot into the upgrade (up to leapp_reboot_timeout, default 5400 s)
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ leapp_reboot_timeout | default(5400) }}"
+        msg: "Reboot by homelab-manager into the leapp upgrade to EL{{ target_release }}"
+
+    - name: Python for Ansible after the upgrade
+      ansible.builtin.include_tasks: tasks/el-python.yml
+
+    - name: Wait until the boot has finished
+      ansible.builtin.command: systemctl is-system-running
+      register: hm_boot_state
+      changed_when: false
+      failed_when: false
+      until: hm_boot_state.stdout | trim not in ['initializing', 'starting']
+      retries: "{{ ((health_timeout | default(300) | int) / 10) | round(0, 'ceil') | int }}"
+      delay: 10
+
+    - name: Facts after the upgrade
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Now on {{ target_release }}
+      ansible.builtin.assert:
+        that: ansible_facts.distribution_major_version == target_release | string
+        fail_msg: >-
+          {{ inventory_hostname }} reports {{ ansible_facts.distribution_version }}, not {{ target_release }}: the
+          upgrade did not complete. See /var/log/leapp/leapp-upgrade.log; the snapshot {{ snapshot_name if snapshot | bool
+          else '(none taken)' }} is there to roll back to.
+
+    - name: Upgraded
+      ansible.builtin.set_fact:
+        hm_el_upgraded: true
+        hm_el_rebooted: true
+
 - name: After an EL release upgrade (leftovers, keys, configuration review, checks)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   serial: 1
