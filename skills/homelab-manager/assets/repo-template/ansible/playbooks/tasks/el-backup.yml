@@ -1,0 +1,15 @@
+# Before an EL release upgrade (dist-upgrade-el.yml, GitHub issue #266): the repository, dnf, GPG key, SSH,
+# PAM/NSS, authselect, SSSD, Kerberos, sudo and network-scripts configuration to <hm_backup>.tar.gz and the
+# installed package list to <hm_backup>.packages (root only). The snapshot is the rollback; this is for comparing.
+- name: Back up the configuration and the installed package list
+  ansible.builtin.shell: |
+    set -e
+    list=""
+    for p in /etc/yum.repos.d /etc/dnf /etc/pki/rpm-gpg /etc/ssh /etc/pam.d /etc/nsswitch.conf /etc/authselect \
+             /etc/sssd /etc/krb5.conf /etc/krb5.conf.d /etc/sudoers /etc/sudoers.d /etc/security \
+             /etc/sysconfig/network-scripts; do
+      [ -e "$p" ] && list="$list ${p#/}"
+    done
+    tar -C / -czf {{ hm_backup }}.tar.gz $list
+    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort > {{ hm_backup }}.packages
+    chmod 600 {{ hm_backup }}.tar.gz {{ hm_backup }}.packages

@@ -1,0 +1,49 @@
+# Wait for the transient unit hm-dist-upgrade of dist-upgrade-el.yml (GitHub issue #266) to stop, without Python:
+# raw commands only (the interpreter is replaced mid-transaction), with SSH retries. While the libraries change, a
+# new login can fail outright (a new bash against the old glibc, a reset connection): the host is then unreachable
+# for a while, not failed. This file then waits a minute and includes itself again, up to dist_upgrade_rounds
+# times (default 30); a unit still running after dist_upgrade_timeout fails the task. Sets hm_el_unit (the
+# ActiveState= and Result= lines) and hm_el_waited once the unit has stopped.
+- name: State of the upgrade unit (round {{ hm_el_round | default(0) | int + 1 }})
+  ansible.builtin.raw: systemctl show hm-dist-upgrade -p ActiveState -p Result
+  register: hm_el_unit
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  vars:
+    ansible_ssh_retries: 5
+    # no ActiveState line (the command could not run): still running, as far as we know
+    hm_el_now: >-
+      {{ (hm_el_unit.stdout_lines | default([]) | map('trim') | select('match', '^ActiveState=') | first
+          | default('ActiveState=activating')).split('=')[1] }}
+  until: hm_el_unit is unreachable or hm_el_now not in ['activating', 'active', 'reloading', 'deactivating']
+  retries: "{{ ((dist_upgrade_timeout | default(5400) | int) / 20) | round(0, 'ceil') | int }}"
+  delay: 20
+  when: not (hm_el_waited | default(false))
+
+- name: The unit has stopped
+  ansible.builtin.set_fact:
+    hm_el_waited: true
+  when:
+    - not (hm_el_waited | default(false))
+    - hm_el_unit is not unreachable
+    - hm_el_unit.stdout_lines | default([]) | map('trim') | select('match', '^ActiveState=(inactive|failed)$') | list | length > 0
+
+- name: SSH fails while the libraries change, wait a minute
+  ansible.builtin.wait_for:
+    timeout: 60
+  delegate_to: localhost
+  become: false
+  when: not (hm_el_waited | default(false)) and hm_el_unit is unreachable
+
+- name: Next round
+  ansible.builtin.set_fact:
+    hm_el_round: "{{ hm_el_round | default(0) | int + 1 }}"
+  when: not (hm_el_waited | default(false)) and hm_el_unit is unreachable
+
+- name: Wait again
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/el-upgrade-wait.yml"
+  when:
+    - not (hm_el_waited | default(false))
+    - hm_el_unit is unreachable
+    - hm_el_round | int < dist_upgrade_rounds | default(30) | int

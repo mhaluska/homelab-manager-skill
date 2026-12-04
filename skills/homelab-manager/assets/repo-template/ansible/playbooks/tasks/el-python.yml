@@ -1,0 +1,20 @@
+# After an EL release upgrade (dist-upgrade-el.yml, GitHub issue #266): is the Python Ansible ran with still there?
+# EL8's /usr/libexec/platform-python (3.6) is gone on EL9; a python3.N from AppStream (e.g. python3.12) usually has
+# an EL9 build. Raw, no Python needed. When it is gone, the rest of the run uses /usr/bin/python3 and
+# hm_el_python_note says to set ansible_python_interpreter for the host (its EL9 group).
+- name: The Python Ansible used is still there
+  ansible.builtin.raw: "test -x {{ hm_el_py | quote }} && echo present || echo gone"
+  register: hm_el_py_test
+  changed_when: false
+  vars:
+    hm_el_py: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+
+- name: Use /usr/bin/python3 for the rest of the run
+  ansible.builtin.set_fact:
+    ansible_python_interpreter: /usr/bin/python3
+    hm_el_python_note: >-
+      {{ hm_el_py }} is gone after the upgrade: this run used /usr/bin/python3; set ansible_python_interpreter for
+      {{ inventory_hostname }} (its EL9 group) in the inventory
+  vars:
+    hm_el_py: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+  when: "'gone' in hm_el_py_test.stdout"

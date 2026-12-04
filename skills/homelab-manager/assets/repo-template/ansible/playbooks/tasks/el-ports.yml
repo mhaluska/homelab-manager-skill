@@ -1,0 +1,23 @@
+# Read-only: listening sockets before and after an EL release upgrade (dist-upgrade-el.yml, GitHub issue #266), as
+# "<proto> <address:port> <process>" lines: TCP, and UDP below 32768 (higher UDP ports are random each start).
+#   hm_el_ports_phase: before → hm_el_ports_before
+#   hm_el_ports_phase: after  → hm_el_ports_missing and hm_el_ports_new (reported, not failed: health_services
+#                               decides what must run); nothing compared without a before
+- name: Listening sockets ({{ hm_el_ports_phase }})
+  ansible.builtin.shell: >-
+    ss -Htlnup 2>/dev/null | awk '{ p = $5; sub(/.*:/, "", p); if ($1 == "udp" && p + 0 >= 32768) next;
+    u = $7; sub(/^users:\(\("/, "", u); sub(/".*/, "", u); print $1, $5, u }' | sort -u
+  register: hm_el_ports
+  changed_when: false
+  check_mode: false
+
+- name: Remember them
+  ansible.builtin.set_fact:
+    hm_el_ports_before: "{{ hm_el_ports.stdout_lines | select | list }}"
+  when: hm_el_ports_phase == 'before'
+
+- name: Compare with before
+  ansible.builtin.set_fact:
+    hm_el_ports_missing: "{{ hm_el_ports_before | difference(hm_el_ports.stdout_lines | select | list) }}"
+    hm_el_ports_new: "{{ hm_el_ports.stdout_lines | select | list | difference(hm_el_ports_before) }}"
+  when: hm_el_ports_phase == 'after' and hm_el_ports_before is defined

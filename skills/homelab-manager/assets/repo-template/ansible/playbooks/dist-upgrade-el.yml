@@ -337,3 +337,202 @@
           {{ inventory_hostname }}: EL8 → {{ target_release }} ready ({{ hm_el_method }}){{
           ', resumes after the swap' if hm_el_state == 'swapped' else '' }}{{
           ' (check mode: nothing changed)' if ansible_check_mode else '' }}.
+
+- name: EL release upgrade of an LXC container (dnf distro-sync)
+  hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
+  serial: 1
+  max_fail_percentage: 0
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  vars_files: [vars/patch-lists.yml]   # lxc_failed_units_ignore
+  vars:
+    snapshot: true
+  tasks:
+    - name: Check mode ends after the pre-flight
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
+
+    - name: Containers only (a VM gets the leapp play below)
+      ansible.builtin.meta: end_host
+      when: hm_el_method != 'distro-sync' or hm_el_state == 'done'
+
+    # fixed once: now() would give each task another name
+    - name: Snapshot and backup names
+      ansible.builtin.set_fact:
+        snapshot_name: "{{ snapshot_name | default('predistupgrade-' ~ now().strftime('%Y%m%d')) }}"
+        hm_backup: "/root/hm-dist-upgrade-el{{ hm_el_from }}-{{ now().strftime('%Y%m%d-%H%M') }}"
+
+    - name: Failed systemd units before the upgrade
+      ansible.builtin.include_tasks: tasks/failed-units.yml
+      vars:
+        failed_units_phase: before
+
+    - name: Listening ports before the upgrade
+      ansible.builtin.include_tasks: tasks/el-ports.yml
+      vars:
+        hm_el_ports_phase: before
+
+    - name: Stop the data services (stop_services) for a consistent snapshot
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ hm_el_stop }}"
+
+    - name: Snapshot
+      ansible.builtin.command:
+        argv: >-
+          {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
+              else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                   + (['--site', hm_site] if hm_site else []))
+             + ['--name', snapshot_name] }}
+        chdir: "{{ playbook_dir }}/../.."
+      vars:
+        hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+      delegate_to: localhost
+      become: false
+      register: snap
+      changed_when: "'done' in snap.stdout"
+      when: snapshot | bool
+
+    - name: Back up the repository, dnf, GPG, SSH, PAM/NSS, SSSD, Kerberos and sudo configuration and the package list
+      ansible.builtin.include_tasks: tasks/el-backup.yml
+
+    - name: Prepare (module reset, conflicting packages removed, release packages swapped, repositories rewritten)
+      block:
+        - name: Prepare the switch to {{ target_release }}
+          ansible.builtin.script: >-
+            tasks/el-upgrade.sh prepare {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }} '{{ hm_el_disable | join(',') }}'
+          register: hm_prepared
+          changed_when: hm_prepared.stdout_lines | select('match', '^done\t') | list | length > 0
+      rescue:
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: >-
+              Preparing the switch failed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) | trim | truncate(600) }}.
+              The packages are still EL8. Fix it and run again (the run resumes), or roll back to the snapshot
+              {{ snapshot_name if snapshot | bool else '(none taken)' }}.
+
+    - name: The upgrade script (a file run by the transient unit, no inline shell)
+      ansible.builtin.copy:
+        src: tasks/el-upgrade.sh
+        dest: /root/hm-el-upgrade.sh
+        mode: "0700"
+
+    - name: No earlier upgrade unit left
+      ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
+      changed_when: false
+      failed_when: false
+
+    # A transient unit: SSH fails mid-transaction (a new bash against the old glibc); the unit keeps running.
+    # systemd-run returns once it started (a simple service); the next task waits for it.
+    - name: Upgrade to {{ target_release }} (dnf distro-sync; /var/log/hm-dist-upgrade.log)
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemd-run', '--unit=hm-dist-upgrade', '--description=homelab-manager EL release upgrade',
+              '/bin/sh', '/root/hm-el-upgrade.sh', 'sync', target_release | string, '/var/log/hm-dist-upgrade.log']
+             + hm_el_compat }}
+
+    - name: Start waiting
+      ansible.builtin.set_fact:
+        hm_el_round: 0
+        hm_el_waited: false
+
+    - name: Wait for the upgrade (up to dist_upgrade_timeout, default 5400 s; SSH may fail meanwhile)
+      ansible.builtin.include_tasks: tasks/el-upgrade-wait.yml
+
+    - name: The upgrade succeeded
+      ansible.builtin.assert:
+        that:
+          - hm_el_waited | default(false)
+          - "'Result=success' in hm_el_unit.stdout_lines | map('trim')"
+        fail_msg: >-
+          The upgrade to {{ target_release }} {{ 'failed (' ~ (hm_el_unit.stdout_lines | default([]) | map('trim') | join(' '))
+          ~ ')' if hm_el_waited | default(false) else 'could not be watched (SSH did not come back)' }}: see
+          /var/log/hm-dist-upgrade.log on {{ inventory_hostname }} (from the Proxmox node: pct exec <vmid> -- tail -n 30
+          /var/log/hm-dist-upgrade.log). A "Transaction test error" changed nothing: remove or replace the
+          conflicting package and run the playbook again (it resumes after the swap). Not rebooted; the snapshot
+          {{ snapshot_name if snapshot | bool else '(none taken)' }} is there to roll back to.
+
+    - name: Forget the finished unit
+      ansible.builtin.raw: systemctl reset-failed hm-dist-upgrade
+      changed_when: false
+      failed_when: false
+
+    - name: Python for Ansible after the upgrade
+      ansible.builtin.include_tasks: tasks/el-python.yml
+
+    - name: rpm database converted to sqlite (rpm --rebuilddb)
+      ansible.builtin.command: test -f /var/lib/rpm/rpmdb.sqlite
+      changed_when: false
+      register: hm_rpmdb
+      failed_when: false
+
+    - name: The rpm database is usable
+      ansible.builtin.assert:
+        that: hm_rpmdb.rc == 0
+        fail_msg: >-
+          rpm --rebuilddb failed (/var/log/hm-dist-upgrade.log): the EL8 database is read-only for EL9's rpm. Run
+          `rpm --rebuilddb` on {{ inventory_hostname }} and follow its hint, then run the playbook with
+          -e el_after_only=true.
+
+    - name: Facts after the upgrade
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Now on {{ target_release }}
+      ansible.builtin.assert:
+        that: ansible_facts.distribution_major_version == target_release | string
+        fail_msg: "{{ inventory_hostname }} reports {{ ansible_facts.distribution_version }}, not {{ target_release }}."
+
+    - name: sshd configuration still valid (before the restart)
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: Upgraded
+      ansible.builtin.set_fact:
+        hm_el_upgraded: true
+
+    # A Proxmox LXC container rebooted from inside can end up stopped instead of running (GitHub issue #59): with
+    # hm_scripts it is started once through the API (pve_guest.py start), as in patch-linux.yml.
+    - name: Restart the container (reboot=false leaves it to the user)
+      when: reboot | default(true) | bool
+      vars:
+        hm_pve_lxc: "{{ lxd_host is not defined and hm_scripts is defined }}"
+      block:
+        - name: Restart
+          ansible.builtin.reboot:
+            reboot_timeout: "{{ lxc_reboot_timeout | default(300) if hm_pve_lxc | bool else reboot_timeout | default(900) }}"
+            msg: "Restart by homelab-manager after the release upgrade to EL{{ target_release }}"
+      rescue:
+        - name: The container did not come back (not a Proxmox container, or no hm_scripts to check it)
+          ansible.builtin.fail:
+            msg: "{{ ansible_failed_result.msg | default('reboot failed') }}"
+          when: not hm_pve_lxc | bool
+
+        - name: Stopped after its restart? Start it (pve_guest.py start)
+          ansible.builtin.command:
+            argv: >-
+              {{ ['python3', hm_scripts ~ '/pve_guest.py', 'start', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                 + (['--site', hm_site] if hm_site else []) }}
+            chdir: "{{ playbook_dir }}/../.."
+          vars:
+            hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+          delegate_to: localhost
+          become: false
+          register: hm_lxc_start
+          changed_when: "'started' in hm_lxc_start.stdout"
+
+        - name: Wait for the container after starting it
+          ansible.builtin.wait_for_connection:
+            timeout: "{{ lxc_reboot_timeout | default(300) }}"
+
+    - name: Wait until the boot has finished
+      ansible.builtin.command: systemctl is-system-running
+      register: hm_boot_state
+      changed_when: false
+      failed_when: false
+      until: hm_boot_state.stdout | trim not in ['initializing', 'starting']
+      retries: "{{ ((health_timeout | default(300) | int) / 10) | round(0, 'ceil') | int }}"
+      delay: 10
+      when: reboot | default(true) | bool
