@@ -1070,9 +1070,15 @@ class GhLanguageTests(unittest.TestCase):
         self.assertIn("English", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-# the template playbooks auto-allowed in check mode (guard.check_safe_playbook): the others have tasks that run even
-# in check mode (`check_mode: false`, mostly reads that register output), so `--check` of them asks
-CHECK_SAFE_TEMPLATE_PLAYBOOKS = {"bmc-info.yml", "config.yml", "ping.yml", "unifi-info.yml"}
+# the template playbooks auto-allowed in check mode (guard.playbook_check_mode). Not: dist-upgrade-debian/-ubuntu
+# (`apt-get update` runs in check mode), patch-linux (snapshot=true creates a snapshot in check mode),
+# lxc-unprivileged-check (prints the network mounts of /etc/fstab, options and a CIFS password included)
+CHECK_SAFE_TEMPLATE_PLAYBOOKS = {
+    "bmc-info.yml", "check-updates.yml", "config.yml", "docker-containers.yml", "lxc-baseline.yml",
+    "patch-proxmox-node.yml", "patch-windows.yml", "ping.yml", "qnap-containers.yml", "routeros-api-setup.yml",
+    "routeros-command.yml", "routeros-disable-services.yml", "routeros-restrict-management.yml",
+    "routeros-routerboot-upgrade.yml", "routeros-upgrade.yml", "security-audit.yml", "ssh-keys-only.yml",
+    "sshd-settings.yml", "unifi-info.yml", "zabbix-agent2.yml"}
 
 
 class _Parsed(BaseException):
@@ -1513,6 +1519,99 @@ class ReadonlyTests(unittest.TestCase):
             [f"now check-safe: {n}" for n in sorted(safe - CHECK_SAFE_TEMPLATE_PLAYBOOKS)]
             + [f"no longer check-safe: {n}" for n in sorted(CHECK_SAFE_TEMPLATE_PLAYBOOKS - safe)]))
 
+    def test_check_mode_false_tasks_that_read(self):   # GitHub issue #244: `--check` with tasks that run anyway
+        pb = Path(self.r, "ansible", "playbooks")
+        role = Path(self.r, "ansible", "roles", "agent", "tasks")
+        pb.mkdir(parents=True)
+        role.mkdir(parents=True)
+        play = "- hosts: \"{{ target | default('all') }}\"\n  tasks:\n"
+        books = {
+            "reads": play + "    - ansible.builtin.command: uptime\n      changed_when: false\n      check_mode: false\n"
+                            "    - ansible.builtin.shell: \"zpool status {{ pool }} | head -5\"\n"
+                            "      changed_when: false\n      check_mode: false\n"
+                            "    - ansible.builtin.command:\n        argv: [pct, config, \"{{ vmid }}\"]\n"
+                            "      changed_when: false\n      check_mode: false\n"
+                            "    - ansible.builtin.stat: {path: /etc/x}\n      check_mode: false\n"
+                            "    - community.general.zfs_facts: {name: tank}\n      check_mode: false\n"
+                            "    - ansible.builtin.uri: {url: \"https://example.com/api\"}\n      check_mode: false\n"
+                            "    - ansible.builtin.package: {name: x}\n      check_mode: false\n"
+                            "      when: not ansible_check_mode\n"
+                            "    - block:\n        - ansible.builtin.command: pvecm status\n"
+                            "          changed_when: false\n      check_mode: false\n"
+                            "    - ansible.builtin.package: {name: x}\n",
+            "write": play + "    - ansible.builtin.command: reboot\n      changed_when: false\n      check_mode: false\n",
+            "changed": play + "    - ansible.builtin.command: uptime\n      check_mode: false\n",
+            "secret": play + "    - ansible.builtin.command: cat /etc/shadow\n      changed_when: false\n"
+                             "      check_mode: false\n",
+            "slurp": play + "    - ansible.builtin.slurp: {src: /root/.ssh/id_rsa}\n      check_mode: false\n",
+            "post": play + "    - ansible.builtin.uri: {url: \"https://example.com/x\", method: POST}\n"
+                           "      check_mode: false\n",
+            "block": play + "    - block:\n        - ansible.builtin.package: {name: x}\n      check_mode: false\n",
+            "role": "- hosts: all\n  roles:\n    - role: agent\n      check_mode: false\n",
+            "jinja": play + "    - ansible.builtin.shell: \"{% if x %}reboot{% endif %}\"\n      changed_when: false\n"
+                            "      check_mode: false\n",
+            "cmdvar": play + "    - ansible.builtin.shell: \"{{ probe }}\"\n      changed_when: false\n"
+                             "      check_mode: false\n",
+            "stdin": play + "    - ansible.builtin.command: {argv: [sh, -s], stdin: reboot}\n      changed_when: false\n"
+                            "      check_mode: false\n",
+            "python": play + "    - ansible.builtin.shell: uptime\n      args: {executable: /usr/bin/python3}\n"
+                             "      changed_when: false\n      check_mode: false\n",
+            "templated": "- hosts: all\n  roles: [agent]\n",
+            "ros": play + "    - community.routeros.command: {commands: [/system resource print]}\n"
+                          "      changed_when: false\n      check_mode: false\n",
+            "ros-write": play + "    - community.routeros.command: {commands: [/system reboot]}\n"
+                                "      changed_when: false\n      check_mode: false\n",
+        }
+        for name, text in books.items():
+            (pb / f"{name}.yml").write_text(text)
+        (role / "main.yml").write_text("- ansible.builtin.include_tasks:\n    file: \"os-{{ ansible_os_family }}.yml\"\n")
+        (role / "os-Debian.yml").write_text("- ansible.builtin.command: dpkg --audit\n  changed_when: false\n"
+                                            "  check_mode: false\n")
+        run = "ansible-playbook ansible/playbooks/{}.yml --check"
+        self.check(allowed=[run.format("reads"), run.format("reads") + " --diff -e target=web -l app01",
+                            run.format("reads") + " -e 'target=site_home:&linux vmid=101'", run.format("ros"),
+                            run.format("templated")],
+                   refused=[run.format(n) for n in ("write", "changed", "secret", "slurp", "post", "block", "role",
+                                                    "jinja", "cmdvar", "stdin", "python", "ros-write")]
+                   + [run.format("reads") + " -e pool=x", run.format("reads") + " -e 'vmid=1;reboot'",
+                      run.format("reads") + " -e probe=reboot", run.format("reads") + " -e @vars.yml",
+                      run.format("reads") + " -v", run.format("reads") + " -e target=x -vvv",
+                      "ansible-playbook ansible/playbooks/reads.yml"])
+        (role / "os-RedHat.yml").write_text("- ansible.builtin.command: reboot\n  changed_when: false\n"
+                                            "  check_mode: false\n")   # every file of the role is scanned
+        self.check(refused=[run.format("templated")])
+
+    def test_routeros_command_playbook(self):
+        tpl = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template" / "ansible" / "playbooks"
+        pb = Path(self.r, "ansible", "playbooks")
+        pb.mkdir(parents=True)
+        shutil.copy(tpl / "routeros-command.yml", pb)
+        run = "ansible-playbook ansible/playbooks/routeros-command.yml -l r1 -e "
+        ok = ['["/ip route print"]', '["/ip address print detail", "/export terse", "/ping 192.0.2.1 count=3"]',
+              '["/interface monitor-traffic ether1 once", "/tool traceroute 192.0.2.1 count=2"]']
+        bad = ['["/ip dns set servers=192.0.2.53"]', '["/ip route print", "/system reboot"]', '["/ppp secret print"]',
+               '["/export show-sensitive"]', '["/ip route print file=x"]', '["/ping 192.0.2.1"]', '[]',
+               '"/ip route print"', '["/ip route print; /system reboot"]', '["/ip hotspot user print"]']
+        self.check(allowed=[f"{run}'{{\"routeros_commands\": {c}}}'" + extra for c in ok for extra in ("", " --check")],
+                   refused=[f"{run}'{{\"routeros_commands\": {c}}}'" for c in bad]
+                   + [f"{run}'{{\"routeros_commands\": {ok[0]}}}' -e homelab_read_only=false",
+                      f"{run}'{{\"routeros_commands\": {ok[0]}, \"x\": 1}}'",
+                      "ansible-playbook ansible/playbooks/routeros-command.yml -l r1"])
+        (pb / "routeros-command.yml").write_text((tpl / "routeros-command.yml").read_text() + "\n# edited\n")
+        self.check(refused=[f"{run}'{{\"routeros_commands\": {ok[0]}}}'"])   # not the reviewed file any more
+
+    def test_reviewed_check_mode_reads_match_the_template(self):
+        """guard.REVIEWED_CHECK_MODE_READS names template files by their SHA-256: a changed file needs its
+        check_mode: false tasks reviewed again (they must only read), then its new hash in guard.py."""
+        import hashlib
+        ans = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template" / "ansible"
+        current = {label: hashlib.sha256((ans / label).read_bytes()).hexdigest() if (ans / label).is_file() else None
+                   for label in guard.REVIEWED_CHECK_MODE_READS.values()}
+        stale = [f"{label}: now {h or 'missing'}" for label, h in current.items()
+                 if h not in guard.REVIEWED_CHECK_MODE_READS]
+        self.assertEqual(stale, [], "\n" + "\n".join(stale))
+        self.assertIn(guard.ROUTEROS_COMMAND_PLAYBOOK, current)
+
     def test_remote_reads(self):  # GitHub issue #244, phase 4
         managed = {"pve1": {"ansible_host": "10.0.10.5"}, "router1": {"ansible_host": "10.0.10.2"}}
         allowed = [
@@ -1527,6 +1626,10 @@ class ReadonlyTests(unittest.TestCase):
             "ssh pve1 'smartctl -H /dev/sda'", "ssh pve1 'kubectl get pods -A'", "ssh pve1 'cat /var/log/*.log'",
             "ssh router1 /system resource print", "ssh router1 '/ip address print detail without-paging'",
             "ssh router1 /ip/route/print", "ssh router1 '/export terse'", "ssh router1 '/interface print where running'",
+            "ssh pve1 'pct exec 101 -- uptime'", "ssh pve1 'systemctl show -p Type --value x.service'",
+            "ssh pve1 'systemctl show --property=ActiveState x'", "ssh pve1 /usr/sbin/sshd -T",
+            "ssh pve1 'dpkg --audit'", "ssh pve1 'apt-mark showhold'", "ssh pve1 lvs", "ssh pve1 'ufw status'",
+            "ssh pve1 'grep -i include /etc/ssh/sshd_config'", "ssh pve1 'needs-restarting -r'",
             "ansible all -m ping", "ansible pve -m setup -a 'filter=ansible_distribution*'",
             "ansible pve -m ansible.builtin.ping -i ansible/inventory",
             "ansible pve -b -m shell -a 'zpool status | head'", "ansible web -a 'systemctl is-active nginx'",
@@ -1541,6 +1644,10 @@ class ReadonlyTests(unittest.TestCase):
             "ssh pve1 'cat /etc/../etc/shadow'", "ssh pve1 'cat /etc/pve/*/x'", "ssh pve1 'grep -r pass /etc'",
             "ssh pve1 'grep x -f /etc/shadow'", "ssh pve1 'echo x > /etc/motd'", "ssh pve1 'uptime | sh'",
             "ssh pve1 'systemctl restart pveproxy'", "ssh pve1 'systemctl show pveproxy'",
+            "ssh pve1 'systemctl show -p Environment x'", "ssh pve1 'systemctl show -p Type -a x'",
+            "ssh pve1 'pct exec 101 -- reboot'", "ssh pve1 'pct exec 101 -- cat /etc/shadow'",
+            "ssh pve1 'pct exec 101 uptime'", "ssh pve1 'ufw disable'", "ssh pve1 'sshd -D'",
+            "ssh pve1 'apt-mark hold x'", "ssh pve1 'dpkg -i x.deb'", "ssh pve1 'needs-restarting -x'",
             "ssh pve1 'journalctl --vacuum-time=1d'", "ssh pve1 'ip addr add 10.0.10.9/24 dev vmbr0'",
             "ssh pve1 'ip route flush all'", "ssh pve1 'pvesh set /nodes/pve1/config'",
             "ssh pve1 'pvesh get /nodes/pve1/qemu/101/agent/file-read'", "ssh pve1 'zpool scrub tank'",
@@ -1553,6 +1660,8 @@ class ReadonlyTests(unittest.TestCase):
             "ssh router1 '/ppp secret print'", "ssh router1 '/interface wireless security-profiles print'",
             "ssh router1 '/interface print interval=1'", "ssh router1 '/tool fetch url=http://x/print'",
             "ssh router1 '/ip address remove [find]'", "ssh router1 '/system script run x'",
+            "ssh router1 '/interface wireguard print'", "ssh router1 '/ip hotspot user print'",
+            "ssh router1 '/ip ipsec identity print'", "ssh router1 '/snmp community print'",
             "ansible all -m reboot", "ansible all -m shell -a 'rm -rf /tmp/x'", "ansible all -m copy -a 'src=x dest=y'",
             "ansible all -a 'cat /etc/shadow'", "ansible all -m shell", "ansible all", "ansible all -m ping -K",
             "ansible all -m ping -e x=1", "ansible all -m raw -a uptime", "ansible all -m ping -i /etc/inv",
@@ -1571,6 +1680,9 @@ class ReadonlyTests(unittest.TestCase):
         for c in ("ssh router1 '/tool fetch url=http://x/print'", "ssh router1 /tmp/x.sh", "ssh router1 '/export file=x'",
                   "/ip address print", "bash -c '/ip address print'"):
             self.assertEqual(decision(c, self.r), "ask", c)
+        # a system program named on the other system is not this Mac's file (its binary was scanned as a script)
+        self.assertIsNone(decision("ssh pve1 /usr/sbin/sshd -T", self.r))
+        guard.evaluate("/usr/bin/true", self.r)   # a local binary run directly: its NUL bytes are no crash
 
     def test_zabbix_manage_access_asks(self):  # GitHub issue #247: turning it on is the user's decision
         for c in ("python3 config_set.py zabbix.manage_access=true", "python3 config_set.py 'zabbix.manage_access = yes'",
