@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.74.0 — 2026-12-04
 
 Your homelab as code, much further: Linux hosts get desired state and a compliance report, MikroTik routers and every
 Zabbix object become data with a plan before each change, and anything that only reads now runs without a prompt.
