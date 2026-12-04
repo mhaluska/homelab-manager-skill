@@ -126,21 +126,21 @@
 
     - name: Limit the services to the management ranges
       community.routeros.command:
-        commands: ["/ip service set [find where !dynamic and name=\"{{ item }}\"] address={{ ranges | join(',') }}"]
+        commands: ["/ip service set [find where !dynamic and name={{ item | hm_ros_quote }}] address={{ ranges | join(',') }}"]
       loop: "{{ hm_plan.services }}"
       when: not ansible_check_mode
       changed_when: true
 
     - name: MAC server and MAC Winbox only on the management interface list
       community.routeros.command:
-        commands: ["/tool mac-server{{ ' mac-winbox' if item == 'mac-winbox' else '' }} set allowed-interface-list={{ iface_list }}"]
+        commands: ["/tool mac-server{{ ' mac-winbox' if item == 'mac-winbox' else '' }} set allowed-interface-list={{ iface_list | hm_ros_quote }}"]
       loop: "{{ hm_plan.mac }}"
       when: not ansible_check_mode
       changed_when: true
 
     - name: Neighbour discovery only on the management interface list
       community.routeros.command:
-        commands: ["/ip neighbor discovery-settings set discover-interface-list={{ iface_list }}"]
+        commands: ["/ip neighbor discovery-settings set discover-interface-list={{ iface_list | hm_ros_quote }}"]
       when: hm_plan.discovery | bool and not ansible_check_mode
       changed_when: true
 

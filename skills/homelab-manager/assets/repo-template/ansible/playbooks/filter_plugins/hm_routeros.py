@@ -19,6 +19,9 @@ Lines (unknown kinds and echoed command lines are ignored):
   mac|<list> · macwinbox|<list> · disc|<list> MAC server, MAC Winbox, neighbour discovery interface lists
   list|<name>|<members>                       interface lists and how many members each has
 
+hm_ros_quote puts a user-supplied value (a certificate, group, user or interface list name) into a RouterOS command
+as one quoted, escaped string (GitHub issue #258).
+
 Plain Python, no Ansible import, so the tests load it directly.
 """
 from __future__ import annotations
@@ -136,7 +139,17 @@ def hm_ros_outside(addresses, ranges) -> list[str]:
     return out
 
 
+def hm_ros_quote(value) -> str:
+    """A value as one quoted RouterOS console string (GitHub issue #258): `\\`, `"`, `$` and `?` escaped, so a name with
+    spaces stays one argument and nothing in it is read as a variable or the help key. Control characters are
+    refused: they would end or change the command."""
+    s = str(value)
+    if re.search(r"[\x00-\x1f\x7f]", s):
+        raise ValueError(f"{s!r}: a RouterOS value can't hold control characters")
+    return '"' + re.sub(r'([\\"$?])', r"\\\1", s) + '"'
+
+
 class FilterModule:
     def filters(self):
         return {"hm_ros_state": hm_ros_state, "hm_ros_nets": hm_ros_nets, "hm_ros_me": hm_ros_me,
-                "hm_ros_outside": hm_ros_outside}
+                "hm_ros_outside": hm_ros_outside, "hm_ros_quote": hm_ros_quote}

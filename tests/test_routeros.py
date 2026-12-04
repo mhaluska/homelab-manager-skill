@@ -716,6 +716,29 @@ class RouterosStateFilterTests(unittest.TestCase):  # GitHub issue #259
         copy = text.index("- name: Keep it in the repository")
         self.assertIn("state: directory", text[text.rindex("- name:", 0, copy):copy])   # ca/routeros/ first
 
+    def test_quote(self):  # GitHub issue #258
+        q = self.f.hm_ros_quote
+        self.assertEqual(q("CFSSL r1.example.lan"), '"CFSSL r1.example.lan"')
+        self.assertEqual(q('a"b\\c$d?e'), '"a\\"b\\\\c\\$d\\?e"')
+        self.assertEqual(q(""), '""')
+        for bad in ("a\nb", "a\rb", "a\x00b", "a\x7fb"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                q(bad)
+
+    def test_user_values_in_commands_are_quoted(self):  # GitHub issue #258
+        user_value = re.compile(r'(?:\b(?:name|certificate|interface-list|common-name|subject-alt-name|group|password)='
+                                r'|/certificate sign )("?)\{\{(?P<expr>(?:(?!\}\}).)*)\}\}', re.S)
+        seen = 0
+        for f in sorted(PLAYBOOKS.glob("routeros-*.yml")):
+            for m in user_value.finditer(f.read_text()):
+                seen += 1
+                with self.subTest(file=f.name, at=m.group(0)[:60]):
+                    self.assertEqual(m.group(1), "", "a Jinja value in RouterOS quotes is not escaped")
+                    self.assertIn("hm_ros_quote", m.group("expr"))
+        self.assertGreater(seen, 10)
+        self.assertIsNone(user_value.search("x=1"))
+        self.assertTrue(user_value.search('certificate={{ cert_name }}'))   # what the check catches
+
     def test_no_playbook_var_takes_an_ansible_builtin_name(self):
         tpl = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template" / "ansible"
         files = sorted([*tpl.glob("playbooks/**/*.yml"), *tpl.glob("roles/*/tasks/*.yml"),

@@ -74,6 +74,13 @@
           `with_secrets.py {{ ro_secret }} {{ rw_secret }} -- ansible-playbook …` (secrets of kind user_password,
           values user:password; {{ ro_env }}_USER / {{ rw_env }}_USER were {{ 'empty' if not ro_user or not rw_user else 'the same' }}).
 
+    - name: Names fit in a RouterOS command (they are quoted and escaped)
+      ansible.builtin.assert:
+        that: "[cert_name, api_host, ro_user, rw_user, ro_group, rw_group] | select('search', '[\\x00-\\x1f\\x7f]') | list | length == 0"
+        fail_msg: >-
+          A name (routeros_api_certificate, routeros_api_host, the API users, routeros_api_ro_group /
+          routeros_api_rw_group) holds a control character, which would end the RouterOS command. Nothing was changed.
+
     - name: Read the state
       community.routeros.command:
         commands: ["{{ state_script }}"]
@@ -161,9 +168,9 @@
       community.routeros.command:
         commands:
           - >-
-            :if ([:len [/user group find where name="{{ item.0 }}"]] = 0) do={/user group add name="{{ item.0 }}"
-            policy={{ item.1 | join(',') }} comment="homelab-manager REST API"} else={/user group set
-            [find where name="{{ item.0 }}"] policy={{ item.1 | join(',') }}}
+            :if ([:len [/user group find where name={{ item.0 | hm_ros_quote }}]] = 0) do={/user group add
+            name={{ item.0 | hm_ros_quote }} policy={{ item.1 | join(',') }} comment="homelab-manager REST API"}
+            else={/user group set [find where name={{ item.0 | hm_ros_quote }}] policy={{ item.1 | join(',') }}}
       loop: "{{ [[ro_group, ro_policy], [rw_group, rw_policy]] | selectattr('0', 'in', hm_plan.groups) | list }}"
       when: not ansible_check_mode
       changed_when: true
@@ -172,10 +179,11 @@
       community.routeros.command:
         commands:
           - >-
-            :if ([:len [/user find where name="{{ item.0 }}"]] = 0) do={/user add name="{{ item.0 }}" group="{{ item.1 }}"
-            password="{{ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') }}" comment="homelab-manager REST API"}
-            else={/user set [find where name="{{ item.0 }}"] group="{{ item.1 }}"{{ (' password="'
-            ~ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') ~ '"') if item.0 in hm_plan.passwords else '' }}}
+            :if ([:len [/user find where name={{ item.0 | hm_ros_quote }}]] = 0) do={/user add
+            name={{ item.0 | hm_ros_quote }} group={{ item.1 | hm_ros_quote }}
+            password={{ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') | hm_ros_quote }} comment="homelab-manager REST API"}
+            else={/user set [find where name={{ item.0 | hm_ros_quote }}] group={{ item.1 | hm_ros_quote }}{{ (' password='
+            ~ lookup('ansible.builtin.env', item.2 ~ '_PASSWORD') | hm_ros_quote) if item.0 in hm_plan.passwords else '' }}}
       loop: "{{ [[ro_user, ro_group, ro_env], [rw_user, rw_group, rw_env]]
                 | selectattr('0', 'in', hm_plan.users + hm_plan.passwords) | list }}"
       loop_control:
@@ -189,12 +197,12 @@
         commands:
           - >-
             :if ([:len [/certificate find where name="hm-api-ca"]] = 0) do={/certificate add name=hm-api-ca
-            common-name="hm-api-ca-{{ inventory_hostname }}" key-usage=key-cert-sign,crl-sign days-valid=3650;
+            common-name={{ ('hm-api-ca-' ~ inventory_hostname) | hm_ros_quote }} key-usage=key-cert-sign,crl-sign days-valid=3650;
             /certificate sign hm-api-ca}
           - >-
-            /certificate add name={{ cert_name }} common-name="{{ api_host }}" subject-alt-name="{{ san }}"
-            key-usage=digital-signature,key-encipherment,tls-server days-valid=825;
-            /certificate sign {{ cert_name }} ca=hm-api-ca
+            /certificate add name={{ cert_name | hm_ros_quote }} common-name={{ api_host | hm_ros_quote }}
+            subject-alt-name={{ san | hm_ros_quote }} key-usage=digital-signature,key-encipherment,tls-server days-valid=825;
+            /certificate sign {{ cert_name | hm_ros_quote }} ca=hm-api-ca
       vars:
         ansible_command_timeout: 300
       when: hm_plan.cert and not ansible_check_mode
@@ -205,7 +213,7 @@
         commands:
           - >-
             /ip service set [find where !dynamic and name="www-ssl"] disabled=no port={{ api_port }}
-            address={{ ranges | join(',') }} certificate={{ cert_name }}
+            address={{ ranges | join(',') }} certificate={{ cert_name | hm_ros_quote }}
       when: hm_plan.service | length > 0 and not ansible_check_mode
       changed_when: true
 
