@@ -1,0 +1,65 @@
+- name: Keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_packages_repos | selectattr('key_url', 'defined') | list | length > 0
+
+- name: Repository keys
+  ansible.builtin.get_url:
+    url: "{{ item.key_url }}"
+    dest: "/etc/apt/keyrings/hm-{{ item.name }}.asc"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.key_url is defined and item.state | default('present') == 'present'
+  register: hm_packages_keys
+
+- name: Repositories (deb822 .sources)
+  ansible.builtin.copy:
+    dest: "/etc/apt/sources.list.d/hm-{{ item.name }}.sources"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_packages (setting class packages): edit the inventory data, not this file
+      Types: deb
+      URIs: {{ item.url | default(item.baseurl) }}
+      Suites: {{ item.suites | default([ansible_facts.distribution_release]) | join(' ') }}
+      {% if not (item.suites | default(['x']) | first).endswith('/') %}
+      Components: {{ item.components | default(['main']) | join(' ') }}
+      {% endif %}
+      {% if item.key_url is defined %}
+      Signed-By: /etc/apt/keyrings/hm-{{ item.name }}.asc
+      {% endif %}
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+  register: hm_packages_sources
+
+- name: Repositories removed
+  ansible.builtin.file:
+    path: "{{ item.1 | replace('{name}', item.0.name) }}"
+    state: absent
+  loop: >-
+    {{ hm_packages_repos | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent')
+       | product(['/etc/apt/sources.list.d/hm-{name}.sources', '/etc/apt/keyrings/hm-{name}.asc']) | list }}
+  loop_control:
+    label: "{{ item.1 | replace('{name}', item.0.name) }}"
+  register: hm_packages_removed
+
+- name: Repositories changed
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed or hm_packages_removed is changed }}"
+
+- name: Package lists after a repository change
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+  when: hm_packages_repos_changed | bool and not ansible_check_mode

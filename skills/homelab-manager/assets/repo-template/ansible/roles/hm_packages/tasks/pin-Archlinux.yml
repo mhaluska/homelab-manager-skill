@@ -1,0 +1,26 @@
+- name: Pinned packages installed
+  community.general.pacman:
+    name: "{{ hm_packages_pinned | map(attribute='name') | list }}"
+    state: present
+
+- name: Pinned packages held (IgnorePkg in /etc/pacman.conf, owned by this role)
+  ansible.builtin.lineinfile:
+    path: /etc/pacman.conf
+    regexp: '^#?\s*IgnorePkg\s*='
+    line: "IgnorePkg = {{ hm_packages_pinned | map(attribute='name') | join(' ') }}"
+    insertafter: '^\[options\]'
+
+- name: Installed versions
+  ansible.builtin.command: pacman -Q {{ hm_packages_pinned | map(attribute='name') | map('quote') | join(' ') }}
+  register: hm_packages_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Versions that differ (pacman installs only the current version, downgrade by hand from the cache)
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: {{ item.name }} is not at {{ item.version }} ({{ hm_packages_installed.stdout }})"
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: (item.name ~ ' ' ~ item.version) not in hm_packages_installed.stdout

@@ -1,0 +1,47 @@
+- name: Repository keys
+  ansible.builtin.rpm_key:
+    key: "{{ item.key_url }}"
+    state: present
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.key_url is defined and item.state | default('present') == 'present'
+  register: hm_packages_keys
+
+- name: Repositories (/etc/zypp/repos.d/hm-<name>.repo)
+  ansible.builtin.copy:
+    dest: "/etc/zypp/repos.d/hm-{{ item.name }}.repo"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_packages (setting class packages): edit the inventory data, not this file
+      [{{ item.name }}]
+      name={{ item.description | default(item.name) }}
+      baseurl={{ item.baseurl | default(item.url) }}
+      enabled=1
+      autorefresh=1
+      type=rpm-md
+      gpgcheck={{ 1 if item.key_url is defined else 0 }}
+      {% if item.key_url is defined %}
+      gpgkey={{ item.key_url }}
+      {% endif %}
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'present'
+  register: hm_packages_sources
+
+- name: Repositories removed
+  ansible.builtin.file:
+    path: "/etc/zypp/repos.d/hm-{{ item.name }}.repo"
+    state: absent
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.state | default('present') == 'absent'
+  register: hm_packages_removed
+
+- name: Repositories changed
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed or hm_packages_removed is changed }}"

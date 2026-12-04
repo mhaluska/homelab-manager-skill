@@ -1,1 +1,25 @@
----
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_autoupdates_vars_files) }}"
+  vars:
+    hm_autoupdates_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Policy
+  ansible.builtin.set_fact:
+    hm_autoupdates_p: "{{ hm_autoupdates_policy_defaults | combine(hm_autoupdates_policy) }}"
+  when: hm_autoupdates_enabled is not none
+
+- name: Automatic updates
+  ansible.builtin.include_tasks: "{{ hm_autoupdates_os_method }}.yml"
+  when: hm_autoupdates_enabled is not none

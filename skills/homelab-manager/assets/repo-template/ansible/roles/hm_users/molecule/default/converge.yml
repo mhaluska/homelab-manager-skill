@@ -1,0 +1,26 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_users_groups:
+      - {name: hmadmins, gid: 2990}
+      - {name: hmold, state: absent}
+    hm_users_users:
+      - name: hmalice
+        uid: 2991
+        groups: [hmadmins]
+        shell: /bin/sh
+        comment: Alice Example
+        authorized_keys:
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam alice@example.com
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExa2 alice@phone.example.com
+        exclusive_keys: true
+        sudo: "ALL=(ALL) NOPASSWD: ALL"
+        password_lock: true
+      - name: hmbob
+        state: absent
+    hm_users_sudo_rules:
+      - {name: backup, content: "%hmadmins ALL=(root) NOPASSWD: /usr/bin/true"}
+    hm_users_root_ssh: prohibit-password
+  roles:
+    - role: hm_users

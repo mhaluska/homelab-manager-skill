@@ -1,0 +1,39 @@
+# hm_users — users, groups, sudo rules and SSH authorized_keys as data (setting class `users`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty lists = the role changes nothing.
+# Risky (marked in plans, needs a yes): sudo rules, key removal (exclusive_keys), users with state: absent.
+
+# Groups, created before the users (state: absent ones are removed after them):
+#   - {name: admins, gid: 2000, state: present}
+hm_users_groups: []
+
+# Users:
+#   - name: alice
+#     uid: 2001                  # optional
+#     group: alice               # primary group (optional; must exist or be in hm_users_groups)
+#     groups: [admins]           # supplementary groups, added to the ones the user has
+#     groups_exclusive: false    # true: exactly these supplementary groups (others are removed)
+#     shell: /bin/bash
+#     comment: Alice Example
+#     home: /home/alice          # optional
+#     state: present             # present | absent (absent keeps the home directory unless remove_home: true)
+#     authorized_keys: ["ssh-ed25519 AAAA... alice@laptop"]
+#     exclusive_keys: false      # true: these keys only, every other key in authorized_keys is removed
+#     sudo: "ALL=(ALL) NOPASSWD: ALL"   # sudoers rule for the user (/etc/sudoers.d/hm-user-<name>); null: none
+#     password_lock: true        # lock the password (key logins only); omitted: password left as it is
+# Passwords are never set from this data (no secrets in group_vars): keys, or set one by hand.
+hm_users_users: []
+
+# Free sudoers files, /etc/sudoers.d/hm-<name>, each checked with `visudo -cf` before it is written:
+#   - {name: backup, content: "backup ALL=(root) NOPASSWD: /usr/bin/restic", state: present}
+hm_users_sudo_rules: []
+
+# PermitRootLogin through an sshd drop-in hm_users owns (sshd_config.d/<hm_users_sshd_dropin_name>):
+# null = not managed, "no" or "prohibit-password". Other sshd settings belong to hm_hardening. "no" is refused
+# while Ansible itself logs in as root (it would lock the next run out) unless hm_users_root_ssh_force is true.
+hm_users_root_ssh: null
+hm_users_root_ssh_force: false
+# sshd uses the first value it reads: the hardening and keys-only drop-ins (00-…) come first and win.
+hm_users_sshd_dropin_name: 20-hm-users.conf
+
+# Install sudo when a sudo rule is set and it is missing (Alpine, Arch and minimal images ship without it).
+hm_users_install_sudo: true

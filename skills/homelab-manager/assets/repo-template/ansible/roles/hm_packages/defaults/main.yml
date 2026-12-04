@@ -1,0 +1,27 @@
+# hm_packages — packages, repositories with their keys, pinned versions and removals (setting class `packages`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty lists = the role changes nothing.
+# Risky (marked in plans, needs a yes): hm_packages_absent (removal can take dependants with it).
+
+# Packages installed (names as the OS calls them; an OS group's group_vars holds family-specific names).
+hm_packages_present: []
+
+# Packages removed.
+hm_packages_absent: []
+
+# Packages installed at a version and held there (apt hold, dnf versionlock, zypper lock, apk world constraint,
+# pacman IgnorePkg):
+#   - {name: docker-ce, version: "5:27.3.*"}
+hm_packages_pinned: []
+
+# Package repositories, added before the packages (state: absent removes the repository and its key):
+#   - name: docker                     # file name: hm-<name>.<ext>
+#     url: https://download.docker.com/linux/debian   # `baseurl` is accepted too (dnf / zypper)
+#     key_url: https://download.docker.com/linux/debian/gpg   # optional: signing key
+#     suites: [bookworm]               # Debian: default the host's release; components default [main]
+#     components: [stable]
+#     key_id: 0123ABCD...              # Arch: fingerprint of key_url's key (pacman-key)
+#     state: present
+hm_packages_repos: []
+
+# Debian/Ubuntu: refresh the package lists when they are older than this (seconds) before installing.
+hm_packages_cache_valid_time: 3600

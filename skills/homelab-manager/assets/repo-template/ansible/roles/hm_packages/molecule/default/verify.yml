@@ -1,0 +1,26 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Installed packages
+      ansible.builtin.package_facts:
+
+    - name: Held packages
+      ansible.builtin.command: apt-mark showhold
+      register: hm_packages_verify_holds
+      changed_when: false
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Removed repository
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/hm-example.sources
+      register: hm_packages_verify_repo
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
+          - not hm_packages_verify_repo.stat.exists
+          - "'tree' in ansible_facts.packages"
+          - "'jq' in ansible_facts.packages"
+          - "'nano' not in ansible_facts.packages"
+          - ansible_facts.os_family != 'Debian' or 'jq' in hm_packages_verify_holds.stdout_lines

@@ -1,0 +1,23 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_services_units:
+      - name: hm-app.service
+        content: |
+          [Unit]
+          Description=homelab-manager demo app
+          [Service]
+          ExecStart=/bin/sleep infinity
+          [Install]
+          WantedBy=multi-user.target
+    hm_services:
+      - {name: hm-app, state: started, enabled: true}
+    hm_services_timers:
+      - {name: demo, on_calendar: "*-*-* 03:15", command: /bin/true, user: nobody}
+      - {name: old, state: absent}
+    hm_services_cron:
+      - {name: demo job, job: /bin/true, minute: "*/30", user: root}
+      - {name: demo file, job: /bin/true, special_time: daily, user: root, cron_file: hm-demo}
+  roles:
+    - role: hm_services

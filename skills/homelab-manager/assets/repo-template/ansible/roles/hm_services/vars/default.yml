@@ -1,0 +1,3 @@
+# hm_services on any other OS family (internal values, not meant to be set from inventory)
+hm_services_os_cron_package: cron
+hm_services_os_cron_service: cron

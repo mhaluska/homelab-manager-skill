@@ -1,0 +1,15 @@
+# homelab-manager hm_time (setting class time): edit the inventory data, not this file
+{% for s in hm_time_servers %}
+{% set e = s if s is mapping else {'host': s} %}
+{{ 'pool' if e.pool | default(false) | bool else 'server' }} {{ e.host }} {{ e.options | default('iburst') }}
+{% endfor %}
+
+driftfile {{ hm_time_os_driftfile }}
+makestep {{ hm_time_makestep }}
+rtcsync
+keyfile {{ hm_time_os_keyfile }}
+leapsectz right/UTC
+logdir /var/log/chrony
+{% for line in hm_time_chrony_extra %}
+{{ line }}
+{% endfor %}

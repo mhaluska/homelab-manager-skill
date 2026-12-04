@@ -1,0 +1,17 @@
+#!/bin/sh
+# homelab-manager hm_autoupdates (setting class autoupdates): edit the inventory data, not this file
+{{ hm_autoupdates_os_update_security if hm_autoupdates_p.security_only | bool else hm_autoupdates_os_update_all }}
+rc=$?
+case " {{ hm_autoupdates_os_ok_codes | join(' ') }} " in
+  *" $rc "*) rc=0 ;;
+esac
+{% if hm_autoupdates_p.reboot | bool %}
+if [ "$rc" -eq 0 ] && {{ hm_autoupdates_os_reboot_needed }}; then
+{% if hm_autoupdates_os_method == 'script' %}
+  shutdown -r {{ hm_autoupdates_p.reboot_time }} "homelab-manager: reboot after automatic updates"
+{% else %}
+  reboot
+{% endif %}
+fi
+{% endif %}
+exit "$rc"

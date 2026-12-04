@@ -1,1 +1,117 @@
----
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_resolver_vars_files) }}"
+  vars:
+    hm_resolver_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Resolver
+  when: (hm_resolver_nameservers + hm_resolver_search) | length > 0
+  block:
+    - name: Where /etc/resolv.conf comes from
+      ansible.builtin.stat:
+        path: /etc/resolv.conf
+        follow: false
+      register: hm_resolver_link
+
+    - name: Which backend
+      ansible.builtin.set_fact:
+        hm_resolver_use: >-
+          {{ hm_resolver_backend if hm_resolver_backend != 'auto'
+             else 'resolved' if hm_resolver_os_systemd | bool and hm_resolver_link.stat.islnk | default(false)
+                                and hm_resolver_link.stat.lnk_target is search('systemd/resolve')
+             else 'file' }}
+
+    - name: Backend is known
+      ansible.builtin.assert:
+        that: hm_resolver_use in ['resolved', 'file']
+        fail_msg: "hm_resolver_backend must be auto, resolved or file (not {{ hm_resolver_backend }})"
+        quiet: true
+
+    - name: Systemd-resolved drop-in
+      when: hm_resolver_use == 'resolved'
+      block:
+        - name: Drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/resolved.conf.d
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: DNS servers and domains
+          ansible.builtin.copy:
+            dest: /etc/systemd/resolved.conf.d/90-homelab-manager.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # homelab-manager hm_resolver (setting class resolver): edit the inventory data, not this file
+              [Resolve]
+              {% if hm_resolver_nameservers | length > 0 %}
+              DNS={{ hm_resolver_nameservers | join(' ') }}
+              {% endif %}
+              {% if hm_resolver_search | length > 0 %}
+              Domains={{ hm_resolver_search | join(' ') }}
+              {% endif %}
+          notify: Hm_resolver restart systemd-resolved
+
+    - name: The resolv.conf file
+      when: hm_resolver_use == 'file'
+      block:
+        - name: Known services
+          ansible.builtin.service_facts:
+
+        - name: NetworkManager leaves resolv.conf alone
+          ansible.builtin.copy:
+            dest: /etc/NetworkManager/conf.d/90-homelab-manager-dns.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # homelab-manager hm_resolver (setting class resolver): /etc/resolv.conf comes from the inventory data
+              [main]
+              dns=none
+          when: ansible_facts.services['NetworkManager.service'].state | default('') == 'running'
+          notify: Hm_resolver reload NetworkManager
+
+        - name: Resolv.conf (replaces a symlink; in-place write where it is bind-mounted)
+          ansible.builtin.copy:
+            dest: /etc/resolv.conf
+            follow: false
+            unsafe_writes: true
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # homelab-manager hm_resolver (setting class resolver): edit the inventory data, not this file
+              {% for ns in hm_resolver_nameservers %}
+              nameserver {{ ns }}
+              {% endfor %}
+              {% if hm_resolver_search | length > 0 %}
+              search {{ hm_resolver_search | join(' ') }}
+              {% endif %}
+              {% if hm_resolver_options | length > 0 %}
+              options {{ hm_resolver_options | join(' ') }}
+              {% endif %}
+
+- name: Hosts entries
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} homelab-manager hm_resolver"
+    unsafe_writes: true   # a container's /etc/hosts is bind-mounted
+    block: |
+      {% for h in hm_resolver_hosts %}
+      {{ h.ip }} {{ h.names | join(' ') if h.names is not string else h.names }}
+      {% endfor %}
+  when: hm_resolver_hosts | length > 0

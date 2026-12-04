@@ -1,0 +1,68 @@
+- name: Forwarding target is complete
+  ansible.builtin.assert:
+    that:
+      - hm_logging_forward.host | default('') | length > 0
+      - hm_logging_forward.protocol | default('udp') in ['udp', 'tcp']
+    fail_msg: "hm_logging_forward needs a host and protocol udp or tcp: {{ hm_logging_forward }}"
+    quiet: true
+
+- name: Syslog daemon installed
+  ansible.builtin.package:
+    name: "{{ hm_logging_os_forward_package }}"
+    state: present
+  register: hm_logging_forward_package
+
+- name: Rsyslog forwarding drop-in
+  ansible.builtin.copy:
+    dest: "{{ hm_logging_os_forward_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_logging (setting class logging): edit the inventory data, not this file
+      {{ hm_logging_forward.filter | default('*.*') }} action(type="omfwd" target="{{ hm_logging_forward.host }}"
+          port="{{ hm_logging_forward.port | default(514) }}" protocol="{{ hm_logging_forward.protocol | default('udp') }}"
+          queue.type="LinkedList" queue.size="10000" action.resumeRetryCount="-1")
+  when: hm_logging_os_forwarder == 'rsyslog'
+  notify: Hm_logging restart syslog
+
+- name: Syslog-ng reads conf.d
+  ansible.builtin.lineinfile:
+    path: /etc/syslog-ng/syslog-ng.conf
+    line: '@include "/etc/syslog-ng/conf.d/*.conf"'
+  when:
+    - hm_logging_os_forwarder == 'syslog-ng'
+    - not (ansible_check_mode and hm_logging_forward_package is changed)
+  notify: Hm_logging restart syslog
+
+- name: Syslog-ng conf.d directory
+  ansible.builtin.file:
+    path: /etc/syslog-ng/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_logging_os_forwarder == 'syslog-ng'
+
+- name: Syslog-ng forwarding drop-in
+  ansible.builtin.copy:
+    dest: "{{ hm_logging_os_forward_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_logging (setting class logging): edit the inventory data, not this file
+      destination d_hm_forward {
+        network("{{ hm_logging_forward.host }}" port({{ hm_logging_forward.port | default(514) }})
+                transport("{{ hm_logging_forward.protocol | default('udp') }}"));
+      };
+      log { source(src); destination(d_hm_forward); };
+  when: hm_logging_os_forwarder == 'syslog-ng'
+  notify: Hm_logging restart syslog
+
+- name: Syslog daemon running
+  ansible.builtin.service:
+    name: "{{ hm_logging_os_forward_service }}"
+    state: started
+    enabled: true
+  when: not (ansible_check_mode and hm_logging_forward_package is changed)

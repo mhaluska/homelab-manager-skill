@@ -1,1 +1,50 @@
----
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_packages_vars_files) }}"
+  vars:
+    hm_packages_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Repositories
+  ansible.builtin.include_tasks: "repos-{{ hm_packages_os_family }}.yml"
+  when: hm_packages_repos | length > 0
+
+- name: Package lists (Debian/Ubuntu)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: "{{ hm_packages_cache_valid_time }}"
+  changed_when: false   # a refresh is not a change of the host's configuration
+  when:
+    - hm_packages_os_family == 'Debian'
+    - (hm_packages_present + hm_packages_pinned) | length > 0
+
+- name: Packages installed
+  ansible.builtin.package:
+    name: "{{ hm_packages_present }}"
+    state: present
+  when: hm_packages_present | length > 0
+  register: hm_packages_install
+  # in check mode a repository added by this run doesn't exist yet: its packages can't be found
+  failed_when:
+    - hm_packages_install is failed
+    - not (ansible_check_mode and hm_packages_repos_changed | default(false) | bool)
+
+- name: Pinned versions
+  ansible.builtin.include_tasks: "pin-{{ hm_packages_os_family }}.yml"
+  when: hm_packages_pinned | length > 0
+
+- name: Packages removed
+  ansible.builtin.package:
+    name: "{{ hm_packages_absent }}"
+    state: absent
+  when: hm_packages_absent | length > 0

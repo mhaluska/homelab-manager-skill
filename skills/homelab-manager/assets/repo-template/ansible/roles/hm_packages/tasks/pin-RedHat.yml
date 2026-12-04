@@ -1,0 +1,21 @@
+- name: The versionlock plugin
+  ansible.builtin.package:
+    name: "{{ 'python3-dnf-plugin-versionlock' if ansible_facts.pkg_mgr == 'dnf' else 'dnf5-plugins' }}"
+    state: present
+
+- name: Pinned packages at their version
+  ansible.builtin.dnf:
+    name: "{{ item.name }}-{{ item.version }}"
+    state: present
+    allow_downgrade: true
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+
+- name: Pinned packages locked (dnf versionlock)
+  community.general.dnf_versionlock:
+    name: "{{ item.name }}-{{ item.version }}"
+    state: present
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }}"

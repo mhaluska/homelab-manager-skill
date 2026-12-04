@@ -1,0 +1,3 @@
+- name: Unknown OS family
+  ansible.builtin.fail:
+    msg: "hm_autoupdates: no automatic updates for {{ ansible_facts.os_family | default('this OS') }}"

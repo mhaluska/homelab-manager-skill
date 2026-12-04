@@ -1,0 +1,28 @@
+- name: Repository keys
+  ansible.builtin.rpm_key:
+    key: "{{ item.key_url }}"
+    state: present
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.key_url is defined and item.state | default('present') == 'present'
+  register: hm_packages_keys
+
+- name: Repositories (/etc/yum.repos.d/hm-<name>.repo)
+  ansible.builtin.yum_repository:
+    name: "{{ item.name }}"
+    file: "hm-{{ item.name }}"
+    description: "{{ item.description | default(item.name) }}"
+    baseurl: "{{ item.baseurl | default(item.url) if item.state | default('present') == 'present' else omit }}"
+    gpgcheck: "{{ (item.key_url is defined) if item.state | default('present') == 'present' else omit }}"
+    gpgkey: "{{ item.key_url | default(omit) if item.state | default('present') == 'present' else omit }}"
+    enabled: true
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: hm_packages_sources
+
+- name: Repositories changed
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed }}"

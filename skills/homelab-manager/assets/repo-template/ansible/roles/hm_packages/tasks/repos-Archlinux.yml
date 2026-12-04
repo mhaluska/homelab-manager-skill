@@ -1,0 +1,34 @@
+- name: Repository keys (pacman-key)
+  community.general.pacman_key:
+    id: "{{ item.key_id }}"
+    url: "{{ item.key_url }}"
+    state: present
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.key_url is defined and item.key_id is defined and item.state | default('present') == 'present'
+  register: hm_packages_keys
+
+- name: Repositories (blocks in /etc/pacman.conf)
+  ansible.builtin.blockinfile:
+    path: /etc/pacman.conf
+    marker: "# {mark} homelab-manager hm_packages {{ item.name }}"
+    block: |
+      [{{ item.name }}]
+      SigLevel = {{ item.sig_level | default('Required DatabaseOptional') }}
+      Server = {{ item.url | default(item.baseurl) }}
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ hm_packages_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: hm_packages_sources
+
+- name: Repositories changed
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed }}"
+
+- name: Package databases after a repository change
+  community.general.pacman:
+    update_cache: true
+  changed_when: false
+  when: hm_packages_repos_changed | bool and not ansible_check_mode

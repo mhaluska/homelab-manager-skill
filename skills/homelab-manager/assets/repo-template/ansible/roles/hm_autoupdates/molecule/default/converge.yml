@@ -1,0 +1,13 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_autoupdates_enabled: true
+    hm_autoupdates_policy:
+      security_only: true
+      reboot: true
+      reboot_time: "04:30"
+      schedule: "*-*-* 03:15"
+      origins: ["origin=Docker"]
+  roles:
+    - role: hm_autoupdates

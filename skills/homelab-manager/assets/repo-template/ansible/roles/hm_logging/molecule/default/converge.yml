@@ -1,0 +1,13 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_logging_journald: {Storage: persistent, SystemMaxUse: 200M, Compress: true}
+    hm_logging_forward: {host: 192.0.2.20, port: 514, protocol: tcp}
+    hm_logging_logrotate:
+      - name: demo
+        path: [/var/log/demo/*.log, /var/log/demo.log]
+        options: [daily, rotate 7, compress, missingok, notifempty]
+      - {name: old, state: absent}
+  roles:
+    - role: hm_logging

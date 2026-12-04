@@ -1,0 +1,38 @@
+- name: PermitRootLogin value is valid and doesn't lock Ansible out
+  ansible.builtin.assert:
+    that:
+      - hm_users_root_ssh_value in ['no', 'prohibit-password']
+      - >-
+        hm_users_root_ssh_value != 'no' or hm_users_root_ssh_force | bool
+        or (ansible_user | default(ansible_ssh_user | default(''))) != 'root'
+    fail_msg: >-
+      hm_users_root_ssh is "{{ hm_users_root_ssh_value }}": use "no" or "prohibit-password" (or null). "no" while
+      Ansible logs in as root would lock the next run out: give Ansible another user first, or set
+      hm_users_root_ssh_force.
+    quiet: true
+
+- name: Does sshd_config include sshd_config.d?
+  ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+  register: hm_users_sshd_include
+  changed_when: false
+  failed_when: false   # 1: no Include (EL8), 2: no sshd
+  check_mode: false
+
+- name: No sshd_config.d here
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ 'sshd is not installed' if hm_users_sshd_include.rc > 1 else 'sshd_config does not
+      include sshd_config.d (OpenSSH before 8.2)' }}: PermitRootLogin is not set here (sshd-settings.yml can).
+  when: hm_users_sshd_include.rc != 0
+
+- name: PermitRootLogin drop-in
+  ansible.builtin.copy:
+    dest: "/etc/ssh/sshd_config.d/{{ hm_users_sshd_dropin_name }}"
+    content: |
+      # homelab-manager hm_users (setting class users): edit the inventory data, not this file
+      PermitRootLogin {{ hm_users_root_ssh_value }}
+    owner: root
+    group: root
+    mode: "0644"
+  when: hm_users_sshd_include.rc == 0
+  notify: Hm_users sshd changed

@@ -1,0 +1,14 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Package cache (fresh containers have none)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: A timer to remove
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/hm-old.timer
+        content: "[Timer]\nOnCalendar=daily\n"
+        mode: "0644"

@@ -1,0 +1,32 @@
+# hm_services — services, systemd units and timers, and cron jobs as data (setting class `services`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty lists = the role changes nothing.
+
+# Services: state started | stopped (omitted: left as it is), enabled true | false (omitted: left as it is).
+#   - {name: nginx, state: started, enabled: true}
+hm_services: []  # noqa: var-naming[no-role-prefix] (the contract's name for the class's main list)
+
+# Unit files in /etc/systemd/system (full unit name with its suffix). A changed unit restarts the service when
+# hm_services wants it started (restart_on_change: false prevents that); state: absent stops, disables and
+# removes it. systemd only.
+#   - name: myapp.service
+#     content: |
+#       [Unit]
+#       Description=My app
+#       [Service]
+#       ExecStart=/usr/local/bin/myapp
+#       [Install]
+#       WantedBy=multi-user.target
+hm_services_units: []
+
+# Timers: a oneshot hm-<name>.service running `command` and hm-<name>.timer (OnCalendar, Persistent), enabled and
+# started. `command` is an ExecStart line: shell syntax needs `/bin/sh -c '…'`. systemd only.
+#   - {name: cleanup, on_calendar: "*-*-* 03:15", command: /usr/local/bin/cleanup, user: root,
+#      description: Nightly cleanup, randomized_delay: 10m, state: present}
+hm_services_timers: []
+
+# Cron jobs (ansible.builtin.cron): minute, hour, day, month, weekday (default *) or special_time; user (default
+# root); cron_file: a file in /etc/cron.d instead of the user's crontab; state: present | absent. The cron daemon
+# is installed and started when there are jobs (hm_services_cron_daemon: false leaves it alone).
+#   - {name: backup-check, job: /usr/local/bin/check-backup, minute: "*/30", user: root}
+hm_services_cron: []
+hm_services_cron_daemon: true

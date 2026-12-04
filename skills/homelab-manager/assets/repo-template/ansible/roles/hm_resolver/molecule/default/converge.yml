@@ -1,0 +1,23 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    # the container's own DNS server stays first, so package installs keep working
+    hm_resolver_nameservers: "{{ hm_resolver_container_dns + ['192.0.2.53'] }}"
+    hm_resolver_search: [example.com, lab.example.com]
+    hm_resolver_options: ["timeout:2"]
+    hm_resolver_hosts:
+      - {ip: 192.0.2.10, names: [nas.example.com, nas]}
+      - {ip: 192.0.2.11, names: pve1.example.com}
+  pre_tasks:
+    - name: Name servers the container uses now
+      ansible.builtin.command: awk '/^nameserver/ {print $2}' /etc/resolv.conf
+      register: hm_resolver_current
+      changed_when: false
+      check_mode: false
+
+    - name: Keep them
+      ansible.builtin.set_fact:
+        hm_resolver_container_dns: "{{ hm_resolver_current.stdout_lines | reject('eq', '192.0.2.53') | list }}"
+  roles:
+    - role: hm_resolver

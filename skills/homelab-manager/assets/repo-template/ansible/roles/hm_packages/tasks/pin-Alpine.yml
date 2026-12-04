@@ -1,0 +1,7 @@
+- name: Pinned packages (name=version in /etc/apk/world)
+  community.general.apk:
+    name: "{{ item.name }}={{ item.version }}"
+    state: present
+  loop: "{{ hm_packages_pinned }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"

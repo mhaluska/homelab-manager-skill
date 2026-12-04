@@ -1,0 +1,16 @@
+# hm_resolver — DNS resolver and /etc/hosts entries (setting class `resolver`).
+# Data in inventory group_vars/host_vars (all → site → OS group → host); empty lists = the role changes nothing.
+
+# Name servers (IP addresses) and search domains. Set either and the role owns the resolver configuration:
+# a systemd-resolved drop-in where /etc/resolv.conf points at systemd-resolved, else /etc/resolv.conf itself
+# (with NetworkManager told to leave it alone: dns=none).
+hm_resolver_nameservers: []
+hm_resolver_search: []
+# resolv.conf `options` (file backend only), e.g. ["timeout:2", "attempts:2"].
+hm_resolver_options: []
+# auto | resolved | file
+hm_resolver_backend: auto
+
+# /etc/hosts entries, in a marked block (other lines are left alone):
+#   - {ip: 192.0.2.10, names: [nas.example.com, nas]}
+hm_resolver_hosts: []

@@ -1,1 +1,87 @@
----
+- name: Gather the minimal facts the OS branches need
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Load the variables of this OS
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', hm_logging_vars_files) }}"
+  vars:
+    hm_logging_vars_files:
+      files:
+        - "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.distribution }}.yml"
+        - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "{{ ansible_facts.os_family }}.yml"
+        - default.yml
+      paths: ["{{ role_path }}/vars"]
+
+- name: Journald settings
+  when: hm_logging_journald | length > 0
+  block:
+    - name: Journald needs systemd
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} runs {{ ansible_facts.service_mgr }}: hm_logging_journald is not applied"
+      when: ansible_facts.service_mgr != 'systemd'
+
+    - name: Drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: ansible_facts.service_mgr == 'systemd'
+
+    - name: Journald drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/90-homelab-manager.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # homelab-manager hm_logging (setting class logging): edit the inventory data, not this file
+          [Journal]
+          {% for k, v in hm_logging_journald.items() %}
+          {{ k }}={{ 'yes' if v is sameas true else 'no' if v is sameas false else v }}
+          {% endfor %}
+      when: ansible_facts.service_mgr == 'systemd'
+      notify: Hm_logging restart journald
+
+- name: Log forwarding
+  ansible.builtin.include_tasks: forward.yml
+  when: hm_logging_forward is not none
+
+- name: Logrotate rules
+  when: hm_logging_logrotate | length > 0
+  block:
+    - name: Logrotate installed
+      ansible.builtin.package:
+        name: logrotate
+        state: present
+
+    - name: Rules
+      ansible.builtin.copy:
+        dest: "/etc/logrotate.d/hm-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # homelab-manager hm_logging (setting class logging): edit the inventory data, not this file
+          {{ [item.path] | flatten | join(' ') }} {
+          {% for o in item.options | default([]) %}
+              {{ o }}
+          {% endfor %}
+          }
+      loop: "{{ hm_logging_logrotate }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.state | default('present') == 'present'
+
+    - name: Rules removed
+      ansible.builtin.file:
+        path: "/etc/logrotate.d/hm-{{ item.name | regex_replace('[^A-Za-z0-9_-]', '_') }}"
+        state: absent
+      loop: "{{ hm_logging_logrotate }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.state | default('present') == 'absent'

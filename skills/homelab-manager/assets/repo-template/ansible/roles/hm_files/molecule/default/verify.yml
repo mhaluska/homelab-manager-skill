@@ -1,0 +1,25 @@
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/etc/hm-demo, /etc/hm-demo/app.ini, /etc/hm-demo/motd, /etc/hm-old.conf, /opt/hm-old]
+      register: hm_files_verify_stat
+
+    - name: Template result
+      ansible.builtin.slurp:
+        src: /etc/hm-demo/motd
+      register: hm_files_verify_motd
+
+    - name: Expected state
+      vars:
+        hm_files_verify_s: "{{ hm_files_verify_stat.results | map(attribute='stat') | list }}"
+      ansible.builtin.assert:
+        that:
+          - hm_files_verify_s[0].isdir and hm_files_verify_s[0].mode == '0750'
+          - hm_files_verify_s[1].mode == '0640'
+          - "'Welcome to hm-files' in (hm_files_verify_motd.content | b64decode)"
+          - not hm_files_verify_s[3].exists
+          - not hm_files_verify_s[4].exists

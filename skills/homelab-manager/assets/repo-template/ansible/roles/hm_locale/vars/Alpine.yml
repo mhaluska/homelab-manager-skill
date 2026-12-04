@@ -1,0 +1,4 @@
+# hm_locale on the Alpine family (internal values, not meant to be set from inventory)
+hm_locale_os_method: none   # musl: no generated locales
+hm_locale_os_packages: [musl-locales]
+hm_locale_os_conf: /etc/profile.d/00-homelab-manager-locale.sh

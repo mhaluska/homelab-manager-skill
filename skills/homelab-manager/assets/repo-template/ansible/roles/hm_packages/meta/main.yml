@@ -1,7 +1,20 @@
 galaxy_info:
   role_name: hm_packages
   author: homelab-manager
-  description: "Placeholder until the role lands (GitHub issue 249)"
+  description: Packages, repositories with their keys, pinned versions and removals as data
   license: MIT
   min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions: [all]
+    - name: Ubuntu
+      versions: [all]
+    - name: EL
+      versions: [all]
+    - name: opensuse
+      versions: [all]
+    - name: Alpine
+      versions: [all]
+    - name: ArchLinux
+      versions: [all]
 dependencies: []

@@ -1,0 +1,2 @@
+# hm_files needs no handlers: a service that reads a managed file is restarted by the class that owns the service.
+[]
