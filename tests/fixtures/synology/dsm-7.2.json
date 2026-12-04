@@ -1,0 +1,111 @@
+{
+  "_note": "Synthetic DSM 7.2 Web API answers for tests/test_synology.py (GitHub issue #254): the data part of each 'API method' answer, shaped after public client libraries. Replace a part with a redacted real answer (synology_api.py get) when DSM differs.",
+  "SYNO.API.Info query": {
+    "SYNO.API.Auth": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 7},
+    "SYNO.DSM.Info": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
+    "SYNO.Core.System": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 3},
+    "SYNO.Storage.CGI.Storage": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Upgrade.Server": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 4},
+    "SYNO.Core.Package": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
+    "SYNO.Core.Terminal": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 3},
+    "SYNO.Core.Security.Firewall": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Security.AutoBlock": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Web.DSM": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
+    "SYNO.Core.QuickConnect": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 3},
+    "SYNO.Core.PortForwarding.Rules": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.DDNS.Record": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.AppPortal.ReverseProxy": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.User": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.User.PasswordPolicy": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Certificate.CRT": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Share": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.Share.Snapshot": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
+    "SYNO.Backup.Task": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Docker.Container": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Docker.Project": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+    "SYNO.Core.System.Status": {"path": "entry.cgi", "minVersion": 1, "maxVersion": 1}
+  },
+  "SYNO.API.Auth login": {"sid": "fake-session-id", "did": "x"},
+  "SYNO.API.Auth logout": {},
+  "SYNO.DSM.Info getinfo": {"model": "DS920+", "ram": 4096, "serial": "XXXX", "temperature": 41, "uptime": 864000,
+                            "version": "69057", "version_string": "DSM 7.2.1-69057 Update 5"},
+  "SYNO.Core.System info": {"model": "DS920+", "firmware_ver": "DSM 7.2.1-69057 Update 5", "ram_size": 4096, "sys_temp": 41},
+  "SYNO.Storage.CGI.Storage load_info": {
+    "disks": [
+      {"id": "sata1", "name": "Drive 1", "longName": "Drive 1", "model": "WD40EFZX", "vendor": "WDC", "diskType": "SATA",
+       "size_total": "4000787030016", "status": "normal", "smart_status": "normal", "temp": 36,
+       "exceed_bad_sector_thr": false, "below_remain_life_thr": false},
+      {"id": "sata2", "name": "Drive 2", "longName": "Drive 2", "model": "WD40EFZX", "vendor": "WDC", "diskType": "SATA",
+       "size_total": "4000787030016", "status": "normal", "smart_status": "failing", "temp": 38,
+       "exceed_bad_sector_thr": true, "below_remain_life_thr": false}
+    ],
+    "storagePools": [
+      {"id": "reuse_1", "deploy_path": "volume_1", "status": "degraded", "raidType": "shr", "disks": ["sata1", "sata2"],
+       "size": {"total": "3995903590400", "used": "3800000000000"},
+       "data_scrubbing": {"last_done_time": 1700000000, "schedule": null}}
+    ],
+    "volumes": [
+      {"id": "volume_1", "vol_path": "/volume1", "status": "normal", "fs_type": "btrfs", "device_type": "shr_without_disk_protect",
+       "size": {"total": "3800000000000", "used": "3500000000000", "free_inode": "0", "total_inode": "0"}}
+    ]
+  },
+  "SYNO.Core.Upgrade.Server check": {"update": {"available": true, "version": "DSM 7.2.2-72806", "reboot": "now"}},
+  "SYNO.Core.Package list": {"packages": [
+    {"id": "ContainerManager", "name": "Container Manager", "version": "24.0.2-1535", "additional": {"status": "running"}},
+    {"id": "HyperBackup", "name": "Hyper Backup", "version": "4.1.0-3718", "additional": {"status": "running"}},
+    {"id": "SnapshotReplication", "name": "Snapshot Replication", "version": "8.2.0-1062", "additional": {"status": "running"}}
+  ], "total": 3},
+  "SYNO.Core.Terminal get": {"enable_ssh": true, "enable_telnet": true, "ssh_port": 22},
+  "SYNO.Core.Security.Firewall get": {"enable_firewall": false, "profile_name": "default"},
+  "SYNO.Core.Security.AutoBlock get": {"enable": false, "attempts": 10, "within_mins": 5, "expire_day": 0},
+  "SYNO.Core.Web.DSM get": {"enable_https_redirect": false, "enable_hsts": false, "http_port": 5000, "https_port": 5001},
+  "SYNO.Core.QuickConnect get": {"enabled": true, "server_alias": "example-nas"},
+  "SYNO.Core.PortForwarding.Rules load": {"rules": [{"ext_port": "5001", "int_port": "5001", "protocol": "tcp"}]},
+  "SYNO.Core.DDNS.Record list": {"records": [{"provider": "Synology", "hostname": "example-nas.synology.me", "status": "service_ready"}]},
+  "SYNO.Core.AppPortal.ReverseProxy list": {"entries": [
+    {"description": "photos", "frontend": {"fqdn": "photos.example.test", "port": 443, "protocol": 1},
+     "backend": {"fqdn": "localhost", "port": 5080, "protocol": 0}}
+  ]},
+  "SYNO.Core.User list": {"users": [
+    {"name": "admin", "expired": "normal", "groups": ["administrators", "users"], "2fa_status": false},
+    {"name": "guest", "expired": "now", "groups": ["users"], "2fa_status": false},
+    {"name": "alice", "expired": "normal", "groups": ["administrators", "users"], "2fa_status": true},
+    {"name": "bob", "expired": "normal", "groups": [{"name": "administrators"}], "2fa_status": false},
+    {"name": "hm-audit", "expired": "normal", "groups": ["administrators"], "2fa_status": false}
+  ], "total": 5},
+  "SYNO.Core.User.PasswordPolicy get": {"strong_password": {"exclude_username": true, "history_num": 0,
+    "included_numeric_char": true, "included_special_char": false, "min_length": 8, "min_length_enable": true,
+    "mixed_case": true}},
+  "SYNO.Core.Certificate.CRT list": {"certificates": [
+    {"id": "abc123", "desc": "nas web", "is_default": true, "renewable": true,
+     "subject": {"common_name": "nas1.example.test"}, "issuer": {"common_name": "Example CA"},
+     "valid_from": "Jan  1 00:00:00 2027 GMT", "valid_till": "Jan 20 00:00:00 2027 GMT",
+     "services": [{"display_name": "DSM Desktop Service", "service": "default"}]},
+    {"id": "old1", "desc": "old", "is_default": false, "subject": {"common_name": "old.example.test"},
+     "issuer": {"common_name": "old.example.test"}, "valid_till": "Mar  5 12:00:00 2026 GMT", "services": []}
+  ]},
+  "SYNO.Core.Share list": {"shares": [{"name": "homes", "vol_path": "/volume1"}, {"name": "media", "vol_path": "/volume1"},
+                                      {"name": "docs", "vol_path": "/volume1"}], "total": 3},
+  "SYNO.Core.Share.Snapshot list": {
+    "homes": {"snapshots": [{"time": "GMT+01-2027.01.14-03.00.00", "desc": "", "schedule_snapshot": true}], "total": 1},
+    "media": {"snapshots": [], "total": 0},
+    "docs": {"snapshots": [{"time": "GMT+01-2026.12.01-03.00.00", "schedule_snapshot": true}], "total": 1}
+  },
+  "SYNO.Backup.Task list": {"task_list": [
+    {"task_id": 1, "name": "offsite", "state": "backupable", "last_bkp_result": "failed", "last_bkp_time": "2027/01/14 02:00"},
+    {"task_id": 2, "name": "usb", "state": "backupable", "last_bkp_result": "done", "last_bkp_time": "2026/12/20 02:00"}
+  ], "total": 2},
+  "SYNO.Docker.Container list": {"containers": [
+    {"name": "web", "image": "nginx:1.27", "status": "running", "id": "c0ffee"},
+    {"name": "db", "image": "postgres:16", "status": "exited", "id": "dead01"}
+  ], "total": 2},
+  "SYNO.Docker.Container get": {
+    "web": {"details": {"Id": "c0ffee11", "Config": {"Image": "nginx:1.27"}, "State": {"Status": "running"},
+                        "NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.2"}}},
+                        "HostConfig": {"PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}}}},
+    "db": {"details": {"Id": "dead0122", "Config": {"Image": "postgres:16"}, "State": {"Status": "exited"},
+                       "NetworkSettings": {"Networks": {}}, "HostConfig": {"PortBindings": {}}}}
+  },
+  "SYNO.Docker.Project list": {"p-1": {"name": "site", "path": "/volume1/docker/site", "containerIds": ["c0ffee11"],
+                                       "status": "RUNNING"}}
+}

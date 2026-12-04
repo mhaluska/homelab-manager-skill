@@ -1419,6 +1419,24 @@ class ReadonlyTests(unittest.TestCase):
             f"{ws} '$x' -- python3 {self.S}/issues.py list", f"{ws} x -- python3 /tmp/mine.py",
             f"{ws} x -- curl https://example.com"])
 
+    def test_synology_api_reads(self):  # GitHub issue #254: every command only reads
+        ws = f"python3 {self.S}/with_secrets.py synology --"
+        py = self.py
+        self.check(allowed=[
+            py("synology_api.py", "info"), py("synology_api.py", "--site home audit nas1 --warn-days 14 --no-write"),
+            py("synology_api.py", "audit"), py("synology_api.py", "recompute"),
+            py("synology_api.py", "recompute --no-write"),
+            py("synology_api.py", "get nas1 SYNO.Core.Terminal get"),
+            py("synology_api.py", "get nas1 SYNO.Core.User list --param limit=-1 --max-chars 5000"),
+            f"{ws} python3 {self.S}/synology_api.py audit nas1",
+            f"{ws} python3 {self.S}/synology_api.py get nas1 SYNO.DSM.Info getinfo"],
+            refused=[
+            py("synology_api.py"), py("synology_api.py", "get nas1 SYNO.Core.Terminal"),   # parser errors
+            py("synology_api.py", "info --site home"),   # a main-parser option after the subcommand: an error
+            py("synology_api.py", "audit --apply"), py("synology_api.py", "audit --no"),
+            py("synology_api.py", "recompute nas1"), py("synology_api.py", "set nas1"),
+            f"{ws} python3 {self.S}/synology_api.py audit; env"])
+
     def test_proxmox_get(self):  # GitHub issue #244, phase 2
         ws = f"python3 {self.S}/with_secrets.py"
         self.check(allowed=[self.py("proxmox_inventory.py", "get /cluster/resources"),

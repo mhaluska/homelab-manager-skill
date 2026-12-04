@@ -1726,6 +1726,13 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
                                    "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
                                    "--recompute": F}, pos=True),
+    # GitHub issue #254: DSM reads only, under with_secrets.py <synology secret>; the client refuses any (API, method)
+    # outside its READ allowlist, `get` included
+    "synology_api.py": Cmd(opts={"--site": V}, sub={
+        "info": Cmd(opts={"--no-write": F}, pos=True),
+        "audit": Cmd(opts={"--warn-days": V, "--no-write": F}, pos=True),
+        "recompute": Cmd(opts={"--no-write": F}),
+        "get": Cmd(opts={"--param": V, "--max-chars": V}, pos=_n(3))}),
     "scheduled_check.py": Cmd(sub={"status": Cmd(), "install": WRITE, "uninstall": WRITE,
                                    # --config-check runs playbooks/config.yml; --enforce applies it
                                    "run": Cmd(writes={"--config-check": F, "--enforce": F})}),
