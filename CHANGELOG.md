@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+A fix to 0.75.0: the RouterOS CA certificates it asks you to commit can now be committed, and so can any other
+public CA certificate under `ca/`.
+
+### Fixed
+- **Public CA certificates under `ca/` can be committed.** The pre-commit hook refused every `*.pem`, so the
+  `ca/routeros/<host>.pem` files 0.75.0 asks you to commit were blocked. Under `ca/` the hook now checks the staged
+  file: certificates only pass, and a private key there is refused whatever its name. `.gitignore` keeps every
+  `ca/**/*.pem`, not only RouterOS's. ([#268](https://github.com/mhaluska/homelab-manager-skill/issues/268))
+
+### Upgrading
+- `init_repo.py --sync-managed` replaces an unedited `scripts/git-hooks/pre-commit` and changes `.gitignore`'s
+  `!ca/routeros/*.pem` to `!ca/**/*.pem`. A hook you edited by hand needs the new `ca/` check merged in.
+
 ## 0.75.0 — 2026-12-04
 
 Release upgrades get much safer: Rocky Linux and AlmaLinux 8 move to 9, and Debian upgrades take third-party
