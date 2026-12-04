@@ -737,6 +737,193 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertNotIn("split', '\\t'", pb)
         self.assertEqual(pb.count('    hm_tab: "\\t"'), 2)
 
+    def _el_fixture(self):
+        """A fixture root for tasks/el-upgrade.sh (GitHub issue #266) and stubs of rpm, dnf, curl and gpg in PATH."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        root, bin_ = d / "root", d / "bin"
+        repos = root / "etc/yum.repos.d"
+        for p in (repos, root / "etc/dnf/modules.d", root / "usr/local/bin", root / "etc/pki/rpm-gpg", bin_):
+            p.mkdir(parents=True)
+        (repos / "Rocky-BaseOS.repo").write_text(
+            "[baseos]\nname=BaseOS\nmirrorlist=https://mirrors.rockylinux.org/mirrorlist?repo=BaseOS-$releasever\n"
+            "enabled=1\n")
+        (repos / "Rocky-PowerTools.repo").write_text(
+            "[powertools]\nmirrorlist=https://mirrors.rockylinux.org/mirrorlist?repo=PowerTools-$releasever\nenabled=1\n")
+        (repos / "epel.repo").write_text(
+            "[epel]\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=epel-8&arch=$basearch\nenabled=1\n\n"
+            "[epel-testing]\nmetalink=https://mirrors.fedoraproject.org/metalink?repo=testing-epel8\nenabled=0\n")
+        (repos / "zabbix.repo").write_text(
+            "[zabbix]\nname=Zabbix\nbaseurl=https://repo.zabbix.com/zabbix/7.0/rhel/8/$basearch/\nenabled=1\n"
+            "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX\n\n"
+            "[zabbix-non-supported]\nbaseurl=https://repo.zabbix.com/non-supported/rhel/8/$basearch/\nenabled=1\n")
+        (repos / "docker-ce.repo").write_text(
+            "[docker-ce-stable]\nbaseurl=https://download.docker.com/linux/centos/$releasever/$basearch/stable\n"
+            "enabled=1\n")
+        (repos / "vendor.repo").write_text(
+            "[erlang]\nbaseurl=\n  https://packagecloud.io/rabbitmq/erlang/el/8/$basearch\nenabled=1\n\n"
+            "[old]\nbaseurl=https://repo.example/el8/\nenabled = 1\n\n[plain]\nbaseurl=https://repo.example/noarch/\n")
+        (root / "etc/dnf/modules.d/nodejs.module").write_text(
+            "[nodejs]\nname=nodejs\nstream=18\nprofiles=\nstate=enabled\n")
+        (root / "etc/dnf/modules.d/php.module").write_text("[php]\nname=php\nstream=\nprofiles=\nstate=\n")
+        (root / "usr/local/bin/certbot").write_text("#!/usr/bin/python3.9\nimport certbot\n")
+        (root / "usr/local/bin/tool.sh").write_text("#!/bin/sh\necho\n")
+        (root / "etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9").write_text("KEYID 350d275d\n")
+        log = d / "calls"
+        stubs = {
+            # rpm: owners, package lists, erase tests, requires, keys; every call logged
+            "rpm": r"""
+echo "rpm $*" >> "$LOG"
+case "$1" in
+  -qf) case "${4##*/}" in Rocky-*|rocky*) echo rocky-repos ;; epel*) echo epel-release ;;
+         *) echo "file $4 is not owned by any package"; exit 1 ;; esac ;;
+  -qa) case "$*" in
+         *python39*) [ -f "$D/python39-gone" ] || printf 'python39\npython39-six\n' ;;
+         *VENDOR*) printf 'kerio\tKerio Technologies\nbash\tRocky Enterprise Software Foundation\n' ;;
+         *ARCH*) printf 'spax\t1.5.3-13.el8.x86_64\nmailx\t12.5-30.el8_10.x86_64\nlibcroco\t0.6-4.el8_2.x86_64\n'
+                 printf 'bash\t5.1.8-9.el9.x86_64\ngpg-pubkey\t1-1.el8\n' ;;
+       esac ;;
+  -e) case "$*" in
+        *--test*spax*) echo 'error: Failed dependencies:'; echo '	spax is needed by (installed) foo-1-1.el9.x86_64'; exit 1 ;;
+        *--test*) exit 0 ;;
+        *python39*) touch "$D/python39-gone" ;;
+      esac ;;
+  -Uvh) printf '[crb]\nname=CRB\nenabled=0\n' > "$HM_EL_ROOT/etc/yum.repos.d/rocky.repo" ;;
+  -U) printf '\tfile /usr/lib/python3.9/site-packages/six.py from install of python3-six-1.15.0-9.el9.noarch conflicts with file from package python39-six-1.11.0-3.module+el8.4.0+595.noarch\n'
+      printf '\tfile /usr/sbin/x from install of x-nft-1-1.el9.x86_64 conflicts with file from package gone-pkg-2-1.el8.x86_64\n' ;;
+  -q) case "$2" in
+        iptables-ebtables) [ -f "$D/ebtables-gone" ] && exit 1; exit 0 ;;
+        --requires) [ "$3" = kerio ] && printf 'libcrypt.so.1()(64bit)\nlibc.so.6()(64bit)\nlibssl.so.1.1()(64bit)\n'; exit 0 ;;
+        --whatprovides) echo "$3" ;;
+        --qf) case "$4" in rocky-release) echo 8.10 ;; gpg-pubkey-*) echo "$4" ;; esac ;;
+        gpg-pubkey) printf 'gpg-pubkey-2f86d6a1-5cf7cefb\t2f86d6a1\tgpg(Fedora EPEL (8))\n'
+                    printf 'gpg-pubkey-350d275d-6279464b\t350d275d\tgpg(Rocky 9)\n'
+                    printf 'gpg-pubkey-a14fe591-578876fd\ta14fe591\tgpg(Zabbix old)\n' ;;
+      esac ;;
+esac
+case "$*" in *--nodeps*iptables-ebtables*) touch "$D/ebtables-gone" ;; esac
+exit 0
+""",
+            # dnf: a transaction for --assumeno, files for --downloadonly, URLs for repoquery
+            "dnf": r"""
+echo "dnf $*" >> "$LOG"
+for a in "$@"; do case $a in --downloaddir=*) dir=${a#*=} ;; esac; done
+case "$*" in
+  *--assumeno*) cat <<'EOF'
+Dependencies resolved.
+Installing:
+ python3                       x86_64   3.9.25-17.el9_9               hm-baseos      24 k
+Upgrading:
+ bash                          x86_64   5.1.8-9.el9                   hm-baseos     1.6 M
+ a-very-long-package-name-that-wraps-the-table
+                               noarch   1.0-1.el9                     hm-appstream   10 k
+Removing dependent packages:
+ iptables                      x86_64   1.8.5-11.el8                  @System       8.5 M
+ gone-pkg                      x86_64   2-1.el8                       @System        1 M
+Transaction Summary
+Install     1 Package
+Operation aborted.
+EOF
+    exit 1 ;;
+  *--downloadonly*) mkdir -p "$dir"; touch "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
+  *repoquery*) echo https://dl.example/rocky-release-9.9-1.0.el9.noarch.rpm
+               echo https://dl.example/rocky-repos-9.9-1.0.el9.noarch.rpm
+               echo https://dl.example/epel-release-9-11.el9.noarch.rpm ;;
+esac
+exit 0
+""",
+            "curl": r"""echo "curl $*" >> "$LOG"; while [ $# -gt 1 ]; do [ "$1" = -o ] && touch "$2"; shift; done""",
+            # gpg: the EPEL 8 key is SHA-1 signed; key files carry their id
+            "gpg": r"""
+case "$*" in
+  *--show-keys*) for f; do :; done; printf 'pub:-:4096:1:ABCDEF12%s:0:::\n' "$(sed -n 's/^KEYID //p' "$f")" ;;
+  *--list-packets*) if grep -q 2f86d6a1; then d=2; else d=8; fi
+    printf ':signature packet: algo 1, keyid X\n\tversion 4, created 1, md5len 0, sigclass 0x13\n\tdigest algo %s, begin\n' $d ;;
+esac
+""",
+        }
+        for name, body in stubs.items():
+            (bin_ / name).write_text("#!/bin/sh\n" + body.lstrip("\n"))
+            (bin_ / name).chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HM_EL_ROOT": str(root), "HM_EL_TMP": str(d),
+               "LOG": str(log), "D": str(d)}
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        sh = lambda *a: subprocess.run(["sh", str(script), *a], env=env, capture_output=True, text=True, check=True).stdout
+        return root, log, sh
+
+    def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
+        root, log, sh = self._el_fixture()
+        self.assertEqual(sh("modules"), "nodejs:18\n")
+        repos = {l.split("\t")[0]: l.split("\t")[1] for l in sh("repos", "8").splitlines()}
+        self.assertEqual(repos, {"baseos": "os", "powertools": "powertools", "epel": "epel", "zabbix": "hardcoded",
+                                 "zabbix-non-supported": "hardcoded", "docker-ce-stable": "releasever",
+                                 "erlang": "hardcoded", "old": "hardcoded", "plain": "plain"})
+        self.assertEqual(sh("conflicts"), "python39\tpython39 python39-six\tremovable\nebtables\tiptables-ebtables\n")
+        self.assertEqual(sh("vendor"), "kerio\tlibcrypt.so.1\tlibxcrypt-compat\nkerio\tlibssl.so.1.1\tcompat-openssl11\n")
+        self.assertEqual(sh("piptools"), "/usr/local/bin/certbot\t/usr/bin/python3.9\n")
+        self.assertEqual(sh("keys", "8"), "gpg-pubkey-2f86d6a1-5cf7cefb\tel8,sha1,nofile\tgpg(Fedora EPEL (8))\n"
+                                          "gpg-pubkey-350d275d-6279464b\tok\tgpg(Rocky 9)\n"
+                                          "gpg-pubkey-a14fe591-578876fd\tnofile\tgpg(Zabbix old)\n")
+        self.assertEqual(sh("leftovers", "8").splitlines(), ["libcroco\t0.6-4.el8_2.x86_64", "mailx\t12.5-30.el8_10.x86_64",
+                                                             "spax\t1.5.3-13.el8.x86_64"])
+        self.assertEqual(sh("removable", "8", "spax", "libcroco", "python2-*-wheel").split(), ["libcroco"])   # spax is needed
+        # the dry run: only the EL9 repositories (third-party ones rewritten, DISABLE switched off), the removals,
+        # and the file conflicts of rpm --test minus those with packages the transaction removes anyway
+        out = sh("dryrun", "8", "9", "rocky", "old", "test")
+        self.assertEqual(out.splitlines(), ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
+                                            "download\tok", "conflict\tpython39-six\tpython3-six"])
+        dnf = [l for l in log.read_text().splitlines() if l.startswith("dnf ") and "--assumeno" in l][0]
+        for opt in ("--releasever=9", "--setopt=module_platform_id=platform:el9", "--exclude=iptables-legacy*",
+                    "--allowerasing", "--nogpgcheck"):
+            self.assertIn(opt, dnf)
+        self.assertNotIn("hm-el-dryrun", " ".join(p.name for p in root.parent.iterdir()))     # deleted afterwards
+        tgt = root.parent / "tgt"
+        sh("targetrepos", "8", "9", "rocky", "old", str(tgt))
+        own = (tgt / "hm-el-target.repo").read_text()
+        self.assertIn("baseurl=https://dl.rockylinux.org/pub/rocky/$releasever/CRB/$basearch/os/", own)
+        self.assertIn("[hm-epel]", own)
+        self.assertEqual(sorted(p.name for p in tgt.iterdir()),
+                         ["docker-ce.repo", "hm-el-target.repo", "vendor.repo", "zabbix.repo"])   # no EL8 vendor files
+        self.assertIn("baseurl=https://repo.zabbix.com/zabbix/7.0/rhel/9/$basearch/", (tgt / "zabbix.repo").read_text())
+        self.assertIn("gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX\n", (tgt / "zabbix.repo").read_text())
+        vendor = (tgt / "vendor.repo").read_text()
+        self.assertIn("  https://packagecloud.io/rabbitmq/erlang/el/9/$basearch\n", vendor)
+        self.assertIn("[old]\nbaseurl=https://repo.example/el9/\n#hm-disabled enabled = 1\nenabled=0\n", vendor)
+        self.assertIn("[plain]\nbaseurl=https://repo.example/noarch/\n", vendor)
+        self.assertIn("linux/centos/$releasever/", (tgt / "docker-ce.repo").read_text())
+        self.assertFalse(any(l.startswith(("rpm -e python", "rpm -Uvh")) for l in log.read_text().splitlines()))
+
+    def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
+        root, log, sh = self._el_fixture()
+        out = sh("prepare", "8", "9", "rocky", "plain")
+        self.assertEqual([l.split("\t")[1] for l in out.splitlines() if l.startswith("done\t")],
+                         ["module reset", "removed", "removed", "swapped", "rewritten", "rewritten", "enabled"])
+        calls = log.read_text().splitlines()
+        order = [next(i for i, c in enumerate(calls) if c.startswith(p)) for p in
+                 ("dnf -y -q module reset nodejs", "rpm -e python39 python39-six", "rpm -e --nodeps iptables-ebtables",
+                  "dnf -q --releasever=9", "rpm -Uvh --replacepkgs")]
+        self.assertEqual(order, sorted(order))
+        repos = root / "etc/yum.repos.d"
+        self.assertIn("/rhel/9/", (repos / "zabbix.repo").read_text())
+        self.assertIn("/rhel/8/", (repos / "zabbix.repo.hm-el8").read_text())                # the original kept
+        self.assertIn("[plain]\nbaseurl=https://repo.example/noarch/\n#hm-disabled\nenabled=0\n", (repos / "vendor.repo").read_text())
+        self.assertEqual((repos / "rocky.repo").read_text(), "[crb]\nname=CRB\nenabled=1\n")
+        self.assertEqual((repos / "docker-ce.repo").read_text().count("$releasever"), 1)    # untouched
+        # a second run (after a failed transaction test) changes nothing the first one did: the stubbed rpm still
+        # reports release 8, so the swap (and the CRB its repo file brings) comes again
+        again = sh("prepare", "8", "9", "rocky", "plain")
+        self.assertEqual([l.split("\t")[1] for l in again.splitlines() if l.startswith("done\t")],
+                         ["module reset", "swapped", "enabled"])
+        logf = root.parent / "sync.log"
+        logf.write_text("old errors\n")
+        sh("sync", "9", str(logf), "libxcrypt-compat")
+        self.assertNotIn("old errors", logf.read_text())                                     # truncated
+        calls = log.read_text().splitlines()
+        self.assertIn("dnf -y --releasever=9 --allowerasing --setopt=deltarpm=false --exclude=iptables-legacy* distro-sync",
+                      calls)
+        self.assertIn("dnf -y --releasever=9 --exclude=iptables-legacy* install libxcrypt-compat", calls)
+        self.assertEqual(calls[-1], "rpm --rebuilddb")
+
     def test_dist_upgrade_playbook(self):  # GitHub issue #84
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-debian.yml").read_text()
         pre, upgrade = pb.split("\n- name: Debian release upgrade\n")
@@ -815,6 +1002,33 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertIn("RELEASE_UPGRADER_NO_SCREEN=1", upgrade)
         self.assertIn("ansible/playbooks/dist-upgrade-ubuntu.yml", (SCRIPTS / "init_repo.py").read_text())
 
+    def test_dist_upgrade_el_playbook(self):  # GitHub issue #266
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        pb = (pbs / "dist-upgrade-el.yml").read_text()
+        pre, rest = pb.split("\n- name: EL release upgrade of an LXC container (dnf distro-sync)\n")
+        lxc, rest = rest.split("\n- name: EL release upgrade of a VM (leapp/ELevate)\n")
+        vm, after = rest.split("\n- name: After an EL release upgrade (leftovers, keys, configuration review, checks)\n")
+        self.assertIn("any_errors_fatal: true", pre)
+        self.assertIn("if ansible_facts.distribution == 'RedHat'", pre)               # RHEL refused
+        self.assertIn("dryrun", pre)                                                # the transaction is tried first
+        for play in (lxc, vm, after):
+            self.assertIn("ansible.builtin.meta: end_play\n      when: ansible_check_mode", play)  # --check: pre-flight
+            self.assertIn("serial: 1", play)
+        order = [lxc.index(t) for t in ("- name: Snapshot\n", "- name: Prepare (", "'systemd-run', '--unit=hm-dist-upgrade'",
+                                        "- name: The upgrade succeeded", "sshd configuration still valid",
+                                        "ansible.builtin.reboot")]
+        self.assertEqual(order, sorted(order))
+        for play in (lxc, vm):                                                      # a script file, never sh -c
+            self.assertIn("/root/hm-el-upgrade.sh", play)
+            self.assertNotIn("sh -c", play)
+        self.assertLess(vm.index("- name: Snapshot\n"), vm.index("systemd-run"))
+        self.assertIn("leapp-report.yml", vm)
+        self.assertIn("when: el_cleanup | default(false) | bool", after)            # removals only with a yes
+        helper = (pbs / "tasks/el-upgrade.sh").read_text()
+        self.assertIn("--exclude='iptables-legacy*'", helper)
+        self.assertTrue(helper.startswith("#!/bin/sh"))
+        self.assertIn("ansible/playbooks/dist-upgrade-el.yml", (SCRIPTS / "init_repo.py").read_text())
+
     def test_routeros_restrict_playbook(self):  # GitHub issue #80
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/routeros-restrict-management.yml").read_text()
         order = [pb.index(t) for t in ("- name: Read the state\n", "- name: Safe to apply", "- name: Applying needs the user's yes",
@@ -875,7 +1089,7 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
             self.assertIn("{%- for pat in hm_protect_patterns", pb, name)
             self.assertNotIn("for pat in autoremove_protect", pb, name)
             self.assertLess(pb.index("tasks/python-package.yml"), pb.index("for pat in hm_protect_patterns"), name)
-        for name in ("dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml"):             # a release upgrade replaces it
+        for name in ("dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml", "dist-upgrade-el.yml"):  # an upgrade replaces it
             self.assertNotIn("python-package.yml", (pbs / name).read_text())
 
     def test_check_updates_target_scopes_every_play(self):  # GitHub issue #92
@@ -905,7 +1119,7 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         self.assertIn("if name in groups['all'] and name not in skip", pb)     # old entries of appliances dropped
         self.assertIn("skip: \"{{ groups['windows'] | default([]) + groups['appliances'] | default([]) + "
                       "groups['qnap'] | default([]) }}\"", pb)
-        for f in ("patch-linux.yml", "dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml"):
+        for f in ("patch-linux.yml", "dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml", "dist-upgrade-el.yml"):
             text = (pbs / f).read_text()
             hosts = [h for h in re.findall(r'^  hosts: "?([^"\n]+)"?$', text, re.M) if "target" in h]
             self.assertTrue(hosts, f)

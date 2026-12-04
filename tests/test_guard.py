@@ -283,6 +283,10 @@ class GuardInfraTests(unittest.TestCase):
         ubu = "ansible-playbook playbooks/dist-upgrade-ubuntu.yml -e target=jump -e target_release=noble"
         self.assertEqual(decision(ubu, self.d), "ask")                                   # GitHub issue #88
         self.assertIsNone(decision(ubu + " --check", self.d))
+        el = "ansible-playbook playbooks/dist-upgrade-el.yml -e target=ct1 -e target_release=9"
+        self.assertEqual(decision(el, self.d), "ask")                                    # GitHub issue #266
+        self.assertIsNone(decision(el + " --check", self.d))
+        self.assertEqual(decision(el + " -e el_after_only=true -e el_cleanup=true", self.d), "ask")
         ros = "ansible-playbook playbooks/routeros-restrict-management.yml -l sw1"      # GitHub issue #80
         self.assertIsNone(decision(ros + " --check", self.d))
         self.assertEqual(decision(ros + " -e homelab_read_only=false", self.d), "ask")
@@ -1070,8 +1074,8 @@ class GhLanguageTests(unittest.TestCase):
         self.assertIn("English", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-# the template playbooks auto-allowed in check mode (guard.playbook_check_mode). Not: dist-upgrade-debian/-ubuntu
-# (`apt-get update` runs in check mode), patch-linux (snapshot=true creates a snapshot in check mode),
+# the template playbooks auto-allowed in check mode (guard.playbook_check_mode). Not: dist-upgrade-debian/-ubuntu/-el
+# (`apt-get update` / `dnf makecache` run in check mode), patch-linux (snapshot=true creates a snapshot in check mode),
 # lxc-unprivileged-check (prints the network mounts of /etc/fstab, options and a CIFS password included)
 CHECK_SAFE_TEMPLATE_PLAYBOOKS = {
     "bmc-info.yml", "check-updates.yml", "config.yml", "docker-containers.yml", "lxc-baseline.yml",
