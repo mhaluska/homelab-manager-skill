@@ -1,0 +1,14 @@
+- name: The device is empty or has this file system
+  ansible.builtin.include_tasks: signature.yml
+  vars:
+    hm_storage_dev: "{{ hm_storage_fs.dev }}"
+    hm_storage_want: "{{ hm_storage_fs.fstype }}"
+
+- name: File system on {{ hm_storage_fs.dev }}
+  community.general.filesystem:
+    dev: "{{ hm_storage_fs.dev }}"
+    fstype: "{{ hm_storage_fs.fstype }}"
+    opts: "{{ hm_storage_fs.opts | default(omit) }}"
+    resizefs: "{{ hm_storage_fs.resize | default(false) | bool }}"
+    force: false
+  when: not (ansible_check_mode and hm_storage_package is changed)

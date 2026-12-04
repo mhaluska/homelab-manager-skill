@@ -1,0 +1,21 @@
+galaxy_info:
+  role_name: hm_storage
+  namespace: homelab_manager
+  author: homelab-manager
+  description: NFS/SMB/local mounts, swap file, LVM and file systems from data, never destroying data
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions: [bookworm, trixie]
+    - name: Ubuntu
+      versions: [jammy, noble]
+    - name: EL
+      versions: ["8", "9", "10"]
+    - name: opensuse
+      versions: [all]
+    - name: Alpine
+      versions: [all]
+    - name: ArchLinux
+      versions: [all]
+dependencies: []

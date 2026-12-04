@@ -1,0 +1,6 @@
+# Any other Linux
+hm_storage_packages:
+  nfs: [nfs-utils]
+  cifs: [cifs-utils]
+  lvm: [lvm2]
+  fs: {ext4: [e2fsprogs], xfs: [xfsprogs], btrfs: [btrfs-progs]}
