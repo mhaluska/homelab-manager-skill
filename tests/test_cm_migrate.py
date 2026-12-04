@@ -54,7 +54,7 @@ API = {
         {"id": "n1", "hostname": "web1.example.com", "ipAddresses": ["192.0.2.11"], "os": {"fullName": "Debian 12"}},
         {"id": "n2", "hostname": "db1", "ipAddresses": ["192.0.2.12"]},
         {"id": "n3", "hostname": "old1", "ipAddresses": ["192.0.2.13"]}]},
-    "nodes/compliance?level=2": {"nodes": [
+    "compliance/nodes?level=2": {"nodes": [
         {"id": "n1", "name": "web1", "compliance": 97.5, "policyMode": "enforce", "rules": [
             {"id": "r1", "directives": [{"id": "d-pkg", "compliance": 100}, {"id": "d-ntp", "compliance": 90}]},
             {"id": "r2", "directives": [{"id": "d-users", "compliance": 100}, {"id": "d-keys", "compliance": 100},
@@ -81,6 +81,26 @@ class RudderMapTests(unittest.TestCase):
         self.assertEqual(d["compliance"]["n1"]["directives"]["d-ntp"], 90)
         self.assertEqual(d["compliance"]["n2"]["directives"], {"d-pkg": 100})   # one directive as an object
         self.assertEqual(cm.base_url("https://rudder.example.com/"), "https://rudder.example.com/rudder/api/latest")
+
+    def test_read_uses_rudders_routes(self):
+        """A fake that routes like Rudder 8.x (GitHub issue #267): `nodes/<id>` is one node, so a path Rudder
+        reads as an unknown node ID fails with HTTP 500 instead of a fixture answering it."""
+        node_ids = {n["id"] for n in API["nodes?include=minimal,os,ipAddresses"]["nodes"]}
+        asked = []
+
+        def rudder(path):
+            asked.append(path)
+            route = path.split("?", 1)[0]
+            if path in API:
+                return API[path]
+            if route.startswith("nodes/") and route.split("/")[1] not in node_ids:
+                raise cm.RudderError(f"GET {path}: HTTP 500")
+            raise cm.RudderError(f"GET {path}: HTTP 404")
+        d = cm.read_rudder(rudder)
+        self.assertIn("compliance/nodes?level=2", asked)
+        self.assertEqual(sorted(d["compliance"]), ["n1", "n2"])
+        with self.assertRaisesRegex(cm.RudderError, "HTTP 500"):
+            rudder("nodes/compliance?level=2")
 
     def test_rule_targets(self):
         groups = {"g-web": {"n1"}, "g-db": {"n2"}}

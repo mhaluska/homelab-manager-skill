@@ -128,7 +128,7 @@ def read_rudder(fetch_fn) -> dict:
     directives = fetch_fn("directives").get("directives") or []
     groups = fetch_fn("groups").get("groups") or []
     nodes = fetch_fn("nodes?include=minimal,os,ipAddresses").get("nodes") or []
-    comp = fetch_fn("nodes/compliance?level=2").get("nodes") or []
+    comp = fetch_fn("compliance/nodes?level=2").get("nodes") or []
     out = {"rules": [{"id": r.get("id"), "name": clean(r.get("displayName"), 120), "enabled": r.get("enabled", True),
                       "directives": list(r.get("directives") or []), "targets": r.get("targets") or []}
                      for r in rules if not r.get("system")],
