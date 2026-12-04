@@ -19,7 +19,9 @@ listening sockets, Samba shares, NFS exports, containers, tunnel clients). This 
   frontend TLS, version, agent encryption and versions, proxies, server health, the Admin and guest accounts, MFA,
   API tokens; GitHub issue #173) and each host's Zabbix agent config from the playbook (system.run, remote
   commands, a wide Server=, AllowRoot); the OPNsense firewalls' findings that `opnsense_api.py audit` wrote
-  (opnsense.json, GitHub issue #235: counted with the site's, accepted like them);
+  (opnsense.json, GitHub issue #235: counted with the site's, accepted like them); the Synology NAS findings that
+  `synology_api.py audit` wrote (synology.json, GitHub issue #254: listed apart like the routers', with their own
+  accept list `synology_audit_accept`);
 - checks this Mac (FileVault, application firewall, SIP, Gatekeeper, SSH agent keys; `softwareupdate -l` only with
   --mac-updates, it is slow and asks Apple's servers).
 It prints a Markdown report and writes the findings back into discovery/security.json (unless --no-write), which
@@ -1369,6 +1371,24 @@ def opnsense_found(root: Path, scope_keys: set) -> tuple[dict, str]:
     return out, max(when, default="")
 
 
+# --------------------------------------------------------------------------- Synology (GitHub issue #254)
+
+def synology_found(root: Path, scope_keys: set) -> tuple[list, str, set]:
+    """([(NAS, finding)], date, NAS names) of the Synology NAS `synology_api.py audit` judged (discovery/synology.json):
+    the open findings of high, medium and low severity (synology_audit_accept, applied by that script, keeps the
+    others out), the date of the newest audit ('' when none) and the names of the NAS audited in scope."""
+    doc = read_json(root / "discovery" / "synology.json")
+    out, when, names = [], [], set()
+    for name, d in sorted((doc.get("devices") or {}).items()):
+        if not isinstance(d, dict) or d.get("site") not in scope_keys or not isinstance(d.get("findings"), list):
+            continue
+        when.append(str(d.get("audited_at") or "?")[:10])
+        names.add(name)
+        out += [(clean(name, 80), f) for f in d["findings"] if isinstance(f, dict) and not f.get("accepted")
+                and f.get("severity") in ("high", "medium", "low") and f.get("key")]
+    return out, max(when, default=""), names
+
+
 # --------------------------------------------------------------------------- report
 
 def counts(findings: list[dict]) -> dict:
@@ -1420,13 +1440,14 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
            today: dt.date | None = None, pve: dict | None = None, site_found: dict | None = None,
            routers: list | None = None, stale_site: dict | None = None, since: dict | None = None,
            sources: dict | None = None, todo: list | None = None, zabbix: dict | None = None,
-           policy: dict | None = None, stale_policy: dict | None = None) -> str:
+           policy: dict | None = None, stale_policy: dict | None = None, nas: list | None = None) -> str:
     """The Markdown report. pve {site key: Proxmox entry}, site_found {site key: [finding]} (port forwards, network
     scan), routers [(device, finding)] from routeros.json (listed, counted apart), stale_site {site key: keys},
     zabbix {findings, version, collected_at, not_checked, stale} from zabbix-audit.json,
     since {date, new, gone} against the last recorded audit, sources: what the joins read, todo: more lines for
     "Still to check by hand", policy {host: {key: var}} the keys from security_audit_accept_* vars (never stale on
-    one host), stale_policy {var: keys} those no host has any more."""
+    one host), stale_policy {var: keys} those no host has any more, nas [(NAS, finding)] from synology.json (listed,
+    counted apart like the routers)."""
     today = today or dt.date.today()
     pve, site_found, routers, sources = pve or {}, site_found or {}, routers or [], sources or {}
     st_title = hmlib.site_title(hmlib.site(cfg, site_name)) if site_name else "all sites"
@@ -1453,7 +1474,8 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
     if pve_ok:
         parts.append("Proxmox" + (f" at {', '.join(sorted(pve_ok))}" if multi else "") + " (read-only token)")
     for what, src in (("routeros.json", "the routers' port forwards and findings"), ("network.json", "the nmap scan"),
-                      ("updates.json", "pending updates"), ("opnsense.json", "the OPNsense firewalls' audit")):
+                      ("updates.json", "pending updates"), ("opnsense.json", "the OPNsense firewalls' audit"),
+                      ("synology.json", "the Synology NAS audit")):
         if sources.get(what):
             parts.append(f"{src} (`{what}`, {sources[what]})")
     if sources.get("pbs"):
@@ -1465,11 +1487,13 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
     if mac:
         parts.append("this Mac")
     rc = {s: sum(1 for _, f in routers if f.get("severity") == s) for s in ("critical", "high", "medium", "low")}
+    nc = {s: sum(1 for _, f in nas or [] if f.get("severity") == s) for s in ("high", "medium", "low")}
     lines = [f"# Security audit — {st_title} — {today.isoformat()}", "",
              "Draft from `security_audit.py`: " + ", ".join(parts) + ". Read-only: nothing was changed.", "",
              f"**Result: {c['high']} high, {c['medium']} medium, {c['low']} low"
              + (f" ({c['accepted']} accepted)" if c["accepted"] else "") + "."
              + (" Routers: " + ", ".join(f"{n} {s}" for s, n in rc.items() if n) + "." if any(rc.values()) else "")
+             + (" Synology NAS: " + ", ".join(f"{n} {s}" for s, n in nc.items() if n) + "." if any(nc.values()) else "")
              + "**", ""]
     if since:
         lines += [f"## Since the audit of {since['date']}", ""]
@@ -1493,6 +1517,12 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
                   "`routeros_audit_accept`): not counted above.", ""]
         order = {"critical": 0, **{k: v + 1 for k, v in ORDER.items()}}
         for dev, f in sorted(routers, key=lambda x: (order.get(x[1].get("severity"), 9), x[0], x[1].get("key", ""))):
+            lines.append(f"- {f.get('severity')}: {clean(f.get('text'), 500)} — {dev} · `{f.get('key')}`")
+        lines.append("")
+    if nas:
+        lines += ["## Synology NAS", "", "From `synology_api.py audit` (discovery/synology.json; its own accept list "
+                  "`synology_audit_accept`): not counted above.", ""]
+        for dev, f in sorted(nas, key=lambda x: (ORDER.get(x[1].get("severity"), 9), x[0], x[1].get("key", ""))):
             lines.append(f"- {f.get('severity')}: {clean(f.get('text'), 500)} — {dev} · `{f.get('key')}`")
         lines.append("")
     if ok:
@@ -1841,6 +1871,9 @@ def main(argv=None):
     opn, opn_when = ({}, "") if a.host else opnsense_found(root, keys_in_scope)
     if opn_when:
         sources["opnsense.json"] = opn_when
+    nas, nas_when, nas_names = ([], "", set()) if a.host else synology_found(root, keys_in_scope)
+    if nas_when:
+        sources["synology.json"] = nas_when
 
     # Proxmox: read each site's API (unless --no-proxmox), keep the last data when it can't be reached
     pve_db = dict(db.get("proxmox") or {})
@@ -1898,7 +1931,7 @@ def main(argv=None):
     pbs_sites = {k for k in keys_in_scope
                  if any(s.get("type") == "pbs" for s in (snaps.get(k) or {}).get("storage") or [])}
     audited = {host_ip.get(h) for h, e in hosts.items() if "error" not in e} | \
-        {x["ip"] for x in hmlib.routeros_addresses(cfg, inventory)}
+        {x["ip"] for x in hmlib.routeros_addresses(cfg, inventory)} | {host_ip.get(n) for n in nas_names}
     for st in scope:
         k = hmlib.site_key(st)
         acc = site_acc.get(k, set()) | site_acc.get("*", set())
@@ -1963,6 +1996,7 @@ def main(argv=None):
                     | {f"{x.get('where')} · {x['key']}" for fs in site_found.values() for x in fs
                        if x["severity"] in COUNTED and not x.get("accepted")}
                     | {f"{d} · {x.get('key')}" for d, x in routers}
+                    | {f"{d} · {x.get('key')}" for d, x in nas}
                     | ({f"{x.get('where')} · {x['key']}" for x in zabbix["findings"]
                         if x["severity"] in COUNTED and not x.get("accepted")} if zabbix else set())
                     | ({f"this Mac · {x['key']}" for x in mac["findings"] if x["severity"] in COUNTED
@@ -1992,6 +2026,10 @@ def main(argv=None):
     if not a.host and not opn_when and hmlib.get(cfg, "appliances.opnsense.firewalls"):
         todo.append("- OPNsense: `with_secrets.py opnsense-<fw>-ro … -- python3 …/opnsense_api.py audit`, then this "
                     "script again.")
+    if not a.host and not nas_when and any("synology" in (v.get("_groups_all") or v.get("groups") or [])
+                                           for v in inventory.values()):
+        todo.append("- Synology NAS: `with_secrets.py synology -- python3 …/synology_api.py audit`, then this script "
+                    "again.")
     if zabbix_todo:
         todo.append("- Zabbix: `with_secrets.py zabbix-ro zabbix-admin -- python3 …/zabbix_api.py audit` (the admin "
                     "token is optional and only read with), then this script again.")
@@ -2012,7 +2050,7 @@ def main(argv=None):
             if hmlib.accept_unused({k}, found_anywhere):
                 stale_policy.setdefault(var, set()).add(k)
     text = report(cfg, hosts, mac, accepts, mac_accepted, a.site, today, pve_out, site_found, routers, stale_site,
-                  since, sources, todo, zabbix, policy, stale_policy)
+                  since, sources, todo, zabbix, policy, stale_policy, nas)
     out = report_file(root, all_sites, a.site)
     kept = None
     adopted = False
