@@ -25,6 +25,7 @@ ansible/collections/
 .env
 .env.*
 *.pem
+!ca/routeros/*.pem
 *.key
 *.p12
 *.pfx

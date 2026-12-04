@@ -95,6 +95,7 @@ COMPONENTS = {
                     "ansible/playbooks/routeros-restrict-management.yml",
                     "ansible/playbooks/routeros-routerboot-upgrade.yml", "ansible/playbooks/routeros-upgrade.yml",
                     "ansible/playbooks/routeros-api-setup.yml", "ansible/playbooks/routeros-command.yml", "routeros/",
+                    "ansible/playbooks/filter_plugins/hm_routeros.py",
                     "ansible/inventory/managed/group_vars/qnap.yml", "ansible/playbooks/qnap-containers.yml",
                     "ansible/inventory/managed/group_vars/synology.yml"]),
     "kubernetes": ("Kubernetes clusters (rolling patching with drain/uncordon)", ["ansible"],
@@ -375,7 +376,7 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
     tokens = token_user_acls(target)
     if tokens:
         out.append(tokens)
-    for ignore in (site_pkrvars_ignore(target), pycache_ignore(target)):
+    for ignore in (site_pkrvars_ignore(target), pycache_ignore(target), routeros_ca_ignore(target)):
         if ignore:
             out.append(ignore)
     site_files = discovery_site_files(target)
@@ -422,6 +423,17 @@ def pycache_ignore(target: Path):
     """Since 0.71.0 Ansible loads the template's callback plugin (ansible/callback_plugins/hm_timing.py), and Python
     caches it in a __pycache__/ next to it (GitHub issue #220)."""
     return gitignore_line(target, PYCACHE_IGNORE, "*.retry", "ansible", "Python's cache of the Ansible timing plugin")
+
+
+ROUTEROS_CA_KEEP = "!ca/routeros/*.pem"
+
+
+def routeros_ca_ignore(target: Path):
+    """Until 0.74.2 `*.pem` also kept out the public CA certificates routeros-api-setup.yml writes to
+    ca/routeros/<host>.pem, which routeros_api.py verifies www-ssl against and the play says to commit (GitHub
+    issue #259)."""
+    return gitignore_line(target, ROUTEROS_CA_KEEP, "*.pem", "ansible",
+                          "commit the RouterOS REST API's public CA certificates")
 
 
 def discovery_site_files(target: Path):

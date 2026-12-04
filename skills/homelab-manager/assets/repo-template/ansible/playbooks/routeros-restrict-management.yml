@@ -25,11 +25,14 @@
     iface_list: "{{ routeros_management_interface_list | default('') }}"
     restrict_mac: "{{ routeros_restrict_mac_server | default(true) | bool and iface_list | length > 0 }}"
     restrict_discovery: "{{ routeros_restrict_discovery | default(true) | bool and iface_list | length > 0 }}"
-    # one line per fact: svc|name|disabled|address, mac|list, macwinbox|list, disc|list, list|name|members,
-    # me|user|address (active SSH sessions)
+    # One value per line, parsed by the hm_ros_state filter (filter_plugins/hm_routeros.py, GitHub issue #259): svc,
+    # addr (a service's ranges from its property map: `address` up to 7.23, `available-from` from 7.24), mac,
+    # macwinbox, disc, list (interface lists and their member counts), me (active SSH sessions)
     state_script: >-
-      :foreach s in=[/ip service find where !dynamic] do={:put ("svc|" . [/ip service get $s name] . "|"
-      . [/ip service get $s disabled] . "|" . [:tostr [/ip service get $s address]])};
+      :foreach s in=[/ip service find where !dynamic] do={:local m [/ip service get $s]; :local n ($m->"name");
+      :put ("svc|" . $n . "|disabled|" . ($m->"disabled"));
+      :foreach a in=($m->"address") do={:put ("addr|" . $n . "|" . $a)};
+      :foreach a in=($m->"available-from") do={:put ("addr|" . $n . "|" . $a)}};
       :put ("mac|" . [/tool mac-server get allowed-interface-list]);
       :put ("macwinbox|" . [/tool mac-server mac-winbox get allowed-interface-list]);
       :put ("disc|" . [/ip neighbor discovery-settings get discover-interface-list]);
@@ -60,62 +63,33 @@
 
     - name: Work out the plan
       ansible.builtin.set_fact:
-        hm_plan: "{{ plan }}"
-        hm_any: "{{ plan.services | length > 0 or plan.mac | length > 0 or plan.discovery | bool }}"
-        hm_me: "{{ me }}"
-        hm_outside: "{{ outside }}"
+        hm_plan: "{{ hm_wanted }}"
+        hm_any: "{{ hm_wanted.services | length > 0 or hm_wanted.mac | length > 0 or hm_wanted.discovery | bool }}"
+        hm_me: "{{ hm_seen }}"
+        hm_outside: "{{ hm_seen | hm_ros_outside(ranges) }}"
       vars:
-        lines: "{{ before.stdout_lines[0] | map('trim') | select | list }}"
-        svc: >-
-          {%- set out = {} -%}
-          {%- for l in lines if l.startswith('svc|') -%}
-            {%- set f = (l ~ '|').split('|') -%}
-            {%- set _ = out.update({f[1]: {'enabled': f[2] == 'false',
-                                            'address': f[3] | replace(';', ',') | split(',') | select | sort | list}}) -%}
-          {%- endfor -%}
-          {{ out }}
-        facts: >-
-          {%- set out = {'list': {}} -%}
-          {%- for l in lines -%}
-            {%- set f = l.split('|') -%}
-            {%- if f[0] in ['mac', 'macwinbox', 'disc'] -%}{%- set _ = out.update({f[0]: f[1] | default('')}) -%}
-            {%- elif f[0] == 'list' -%}{%- set _ = out.list.update({f[1]: f[2] | default(0) | int}) -%}{%- endif -%}
-          {%- endfor -%}
-          {{ out }}
-        me: >-
-          {{ lines | select('match', '^me\|' ~ (ansible_user | default('') | regex_replace('\+.*$', '') | regex_escape) ~ '\|')
-             | map('split', '|') | map('last') | unique | list }}
-        outside: >-
-          {%- macro num(ip) -%}{%- set o = (ip ~ '.0.0.0').split('.') -%}{{
-            ((o[0] | int * 256 + o[1] | int) * 256 + o[2] | int) * 256 + o[3] | int }}{%- endmacro -%}
-          {%- set out = [] -%}
-          {%- for a in me -%}
-            {%- set ns = namespace(ok=false) -%}
-            {%- for c in ranges -%}
-              {%- set size = 2 ** (32 - (c.split('/')[1] | int)) -%}
-              {%- if (num(a) | int) // size == (num(c.split('/')[0]) | int) // size -%}{%- set ns.ok = true -%}{%- endif -%}
-            {%- endfor -%}
-            {%- if not ns.ok -%}{%- set _ = out.append(a) -%}{%- endif -%}
-          {%- endfor -%}
-          {{ out }}
-        plan: >-
+        # never an Ansible built-in name (groups, hostvars, …) here: the built-in wins without a warning (#259)
+        hm_state: "{{ before.stdout_lines[0] | hm_ros_state }}"
+        hm_seen: "{{ hm_state | hm_ros_me(ansible_user | default('')) }}"
+        hm_wanted: >-
           {%- set out = {'services': [], 'mac': [], 'discovery': false, 'skipped': []} -%}
-          {%- for name in services if name in svc and svc[name].enabled and svc[name].address != ranges | sort | list -%}
+          {%- for name in services if hm_state.services.get(name, {}).get('enabled')
+              and hm_state.services[name].ranges != ranges | hm_ros_nets -%}
             {%- set _ = out.services.append(name) -%}
           {%- endfor -%}
           {%- if restrict_mac | bool -%}
-            {%- if facts.mac | default('') != iface_list -%}{%- set _ = out.mac.append('mac-server') -%}{%- endif -%}
-            {%- if facts.macwinbox | default('') != iface_list -%}{%- set _ = out.mac.append('mac-winbox') -%}{%- endif -%}
+            {%- if (hm_state.mac or '') != iface_list -%}{%- set _ = out.mac.append('mac-server') -%}{%- endif -%}
+            {%- if (hm_state.macwinbox or '') != iface_list -%}{%- set _ = out.mac.append('mac-winbox') -%}{%- endif -%}
           {%- elif routeros_restrict_mac_server | default(true) | bool -%}
             {%- set _ = out.skipped.append('MAC server: no routeros_management_interface_list') -%}
           {%- endif -%}
           {%- if restrict_discovery | bool -%}
-            {%- set _ = out.update({'discovery': facts.disc | default('') != iface_list}) -%}
+            {%- set _ = out.update({'discovery': (hm_state.disc or '') != iface_list}) -%}
           {%- elif routeros_restrict_discovery | default(true) | bool -%}
             {%- set _ = out.skipped.append('neighbour discovery: no routeros_management_interface_list') -%}
           {%- endif -%}
-          {%- set _ = out.update({'list_members': facts.list.get(iface_list, -1) if iface_list else none,
-                                  'lists': facts.list.keys() | list}) -%}
+          {%- set _ = out.update({'list_members': hm_state.lists.get(iface_list, -1) if iface_list else none,
+                                  'lists': hm_state.lists.keys() | list}) -%}
           {{ out }}
 
     - name: The plan
@@ -179,21 +153,17 @@
 
     - name: Everything planned is in place
       ansible.builtin.assert:
-        that: missing | length == 0
-        fail_msg: "Not applied on {{ inventory_hostname }}: {{ missing | join('; ') }}"
+        that: hm_missing | length == 0
+        fail_msg: "Not applied on {{ inventory_hostname }}: {{ hm_missing | join('; ') }}"
       vars:
-        lines: "{{ after.stdout_lines[0] | map('trim') | select | list }}"
-        missing: >-
+        hm_after: "{{ after.stdout_lines[0] | hm_ros_state }}"
+        hm_missing: >-
           {%- set out = [] -%}
-          {%- for name in hm_plan.services -%}
-            {%- set row = lines | select('match', '^svc\|' ~ name ~ '\|') | first | default('') -%}
-            {%- if (row ~ '|').split('|')[3] | replace(';', ',') | split(',') | select | sort | list != ranges | sort | list -%}
-              {%- set _ = out.append(name ~ ': ' ~ row) -%}
-            {%- endif -%}
+          {%- for name in hm_plan.services if hm_after.services.get(name, {}).get('ranges', []) != ranges | hm_ros_nets -%}
+            {%- set _ = out.append(name ~ ' address ' ~ (hm_after.services.get(name, {}).get('ranges', []) | join(',') or 'any')) -%}
           {%- endfor -%}
           {%- for key, label in [['mac', 'mac-server'], ['macwinbox', 'mac-winbox'], ['disc', 'discovery']]
-              if (label in hm_plan.mac or (key == 'disc' and hm_plan.discovery))
-                 and ('|' ~ key ~ '|' ~ iface_list) not in ('|' ~ lines | join('|')) -%}
+              if (label in hm_plan.mac or (key == 'disc' and hm_plan.discovery)) and hm_after[key] != iface_list -%}
             {%- set _ = out.append(label) -%}
           {%- endfor -%}
           {{ out }}

@@ -588,6 +588,147 @@ def playbook_regex(name: str, var: str) -> re.Pattern:
     return re.compile(pattern.replace("\\\\", "\\"))   # YAML double quotes: \\ is one backslash
 
 
+FILTERS = PLAYBOOKS / "filter_plugins" / "hm_routeros.py"
+# State lines of routeros-api-setup.yml's script (GitHub issue #259), with network_cli's echo of the command
+STATE_721 = """<foreach s in=[/ip service find where !dynamic] do={:local m [/ip service get $s]; :local n ($m->
+ver|7.21.4 (long-term)
+svc|www-ssl|disabled|false
+svc|www-ssl|port|443
+svc|www-ssl|certificate|CFSSL r1.example.lan
+addr|www-ssl|192.0.2.0/24
+addr|www-ssl|198.51.100.0/24
+addr|www-ssl|203.0.113.7
+svc|www|disabled|true
+svc|www|port|80
+svc|www|certificate|
+svc|api|disabled|false
+svc|api|port|8728
+svc|api|certificate|
+user|admin|full
+user|hm-ro|hm-api-read
+user|hm-rw|hm-api-write
+group|read
+pol|read|local
+pol|read|read
+group|hm-api-read
+pol|hm-api-read|read
+pol|hm-api-read|api
+pol|hm-api-read|rest-api
+pol|hm-api-read|!local
+pol|hm-api-read|!write
+group|hm-api-write
+pol|hm-api-write|ftp;reboot;read;write;policy;test;sensitive;api;rest-api;!local
+group|empty
+cert|CFSSL r1.example.lan
+me|auditor|192.0.2.50
+me|other|198.51.100.9
+"""
+# 7.24: the property map has both names, `address` and `available-from`; REST has only available-from
+STATE_724 = STATE_721.replace("7.21.4", "7.24.7").replace(
+    "addr|www-ssl|203.0.113.7\n", "addr|www-ssl|203.0.113.7\naddr|www-ssl|192.0.2.0/24\naddr|www-ssl|198.51.100.0/24\n"
+                                    "addr|www-ssl|203.0.113.7/32\n")
+
+
+def ansible_builtins_defined(doc, where="") -> list[str]:
+    """Places a YAML document (playbook or task list as JSON) defines an Ansible magic variable as a var: a task's
+    or play's vars:, set_fact keys, register, loop_var."""
+    out = []
+    if isinstance(doc, list):
+        for i, x in enumerate(doc):
+            out += ansible_builtins_defined(x, f"{where}[{i}]")
+    elif isinstance(doc, dict):
+        names = list(doc.get("vars") or {}) if isinstance(doc.get("vars"), dict) else []
+        for k in ("set_fact", "ansible.builtin.set_fact"):
+            if isinstance(doc.get(k), dict):
+                names += list(doc[k])
+        if isinstance(doc.get("register"), str):
+            names.append(doc["register"])
+        if isinstance(doc.get("loop_control"), dict) and doc["loop_control"].get("loop_var"):
+            names.append(doc["loop_control"]["loop_var"])
+        out += [f"{where}.{doc.get('name', '')}: {n}" for n in names if n in ANSIBLE_MAGIC]
+        for k, v in doc.items():
+            if isinstance(v, (list, dict)) and k != "vars":
+                out += ansible_builtins_defined(v, f"{where}.{k}")
+    return out
+
+
+# Ansible's magic variables: a var of the same name is silently shadowed (GitHub issue #259)
+ANSIBLE_MAGIC = {"groups", "group_names", "hostvars", "inventory_hostname", "inventory_hostname_short", "inventory_dir",
+                 "inventory_file", "omit", "play_hosts", "playbook_dir", "role_name", "role_names", "role_path",
+                 "ansible_play_hosts", "ansible_play_hosts_all", "ansible_play_batch", "ansible_play_name",
+                 "ansible_play_role_names", "ansible_role_names", "ansible_check_mode", "ansible_diff_mode",
+                 "ansible_forks", "ansible_limit", "ansible_loop", "ansible_loop_var", "ansible_index_var",
+                 "ansible_run_tags", "ansible_skip_tags", "ansible_verbosity", "ansible_version", "ansible_facts",
+                 "ansible_local", "ansible_config_file", "ansible_search_path", "ansible_parent_role_names",
+                 "ansible_dependent_role_names", "ansible_collection_name", "ansible_role_name", "environment",
+                 "vars", "item"}
+
+
+class RouterosStateFilterTests(unittest.TestCase):  # GitHub issue #259
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hm_routeros", FILTERS)
+        self.f = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.f)
+
+    def test_721_and_724_read_the_same(self):
+        a, b = self.f.hm_ros_state(STATE_721.splitlines()), self.f.hm_ros_state(STATE_724)
+        self.assertEqual(a["version"], "7.21.4 (long-term)")
+        self.assertEqual(b["version"], "7.24.7 (long-term)")
+        a.pop("version"), b.pop("version")
+        self.assertEqual(a, b)
+        www = a["services"]["www-ssl"]
+        self.assertEqual(www, {"enabled": True, "port": "443", "certificate": "CFSSL r1.example.lan",
+                               "ranges": ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.7/32"]})
+        self.assertEqual(www["ranges"], self.f.hm_ros_nets(["198.51.100.0/24", "203.0.113.7/32", "192.0.2.0/24"]))
+        self.assertEqual(self.f.hm_ros_nets("192.0.2.0/24,198.51.100.0/24"), ["192.0.2.0/24", "198.51.100.0/24"])
+        self.assertFalse(a["services"]["www"]["enabled"])
+        self.assertEqual(a["services"]["www"]["ranges"], [])                       # any address
+        self.assertTrue(a["services"]["api"]["enabled"])
+        self.assertEqual(a["groups"]["hm-api-read"], ["api", "read", "rest-api"])  # !policies are not granted
+        self.assertEqual(a["groups"]["hm-api-write"],
+                         ["api", "ftp", "policy", "read", "reboot", "rest-api", "sensitive", "test", "write"])
+        self.assertEqual(a["groups"]["empty"], [])
+        self.assertEqual(a["users"], {"admin": "full", "hm-ro": "hm-api-read", "hm-rw": "hm-api-write"})
+        self.assertEqual(a["certs"], ["CFSSL r1.example.lan"])
+        self.assertEqual(self.f.hm_ros_me(a, "auditor+cet1024w"), ["192.0.2.50"])
+        self.assertEqual(self.f.hm_ros_outside(["192.0.2.50", "10.1.1.1", "x"], www["ranges"]), ["10.1.1.1", "x"])
+        empty = self.f.hm_ros_state("")
+        self.assertEqual((empty["services"], empty["mac"], empty["lists"]), ({}, None, {}))
+
+    def test_restrict_management_lines(self):
+        st = self.f.hm_ros_state(["svc|ssh|disabled|false", "addr|ssh|192.0.2.0/24", "mac|MGMT", "macwinbox|all",
+                                  "disc|", "list|MGMT|3", "list|WAN|x", "me|auditor|192.0.2.50"])
+        self.assertEqual(st["services"]["ssh"]["ranges"], ["192.0.2.0/24"])
+        self.assertEqual((st["mac"], st["macwinbox"], st["disc"]), ("MGMT", "all", ""))
+        self.assertEqual(st["lists"], {"MGMT": 3, "WAN": 0})
+
+    def test_playbooks_use_the_filter_and_one_value_per_line(self):
+        for name in ("routeros-api-setup.yml", "routeros-restrict-management.yml"):
+            text = (PLAYBOOKS / name).read_text()
+            with self.subTest(name=name):
+                self.assertNotIn("get $s address", text)                           # empty on 7.24
+                self.assertIn('($m->"available-from")', text)
+                self.assertIn('($m->"address")', text)
+                self.assertIn("hm_ros_state", text)
+                self.assertNotRegex(text, r":tostr \[/user group get")          # one policy per line
+        text = (PLAYBOOKS / "routeros-api-setup.yml").read_text()
+        copy = text.index("- name: Keep it in the repository")
+        self.assertIn("state: directory", text[text.rindex("- name:", 0, copy):copy])   # ca/routeros/ first
+
+    def test_no_playbook_var_takes_an_ansible_builtin_name(self):
+        tpl = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template" / "ansible"
+        files = sorted([*tpl.glob("playbooks/**/*.yml"), *tpl.glob("roles/*/tasks/*.yml"),
+                        *tpl.glob("roles/*/handlers/*.yml")])
+        self.assertGreater(len(files), 10)
+        bad = []
+        for f in files:
+            doc = json.loads(yq(".", f) or "null")
+            bad += [f"{f.relative_to(tpl)}{x}" for x in ansible_builtins_defined(doc)]
+        self.assertEqual(bad, [])
+        self.assertTrue(ansible_builtins_defined([{"name": "t", "vars": {"groups": 1}}]))   # the check works
+
+
 class RouterosPlaybookTests(unittest.TestCase):
     def test_routerboot_verify_reads_the_value_line(self):  # GitHub issue #160
         m = playbook_regex("routeros-routerboot-upgrade.yml", "running").search(ECHOED)

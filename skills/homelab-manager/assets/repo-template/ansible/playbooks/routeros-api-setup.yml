@@ -44,16 +44,19 @@
     make_cert: "{{ routeros_api_certificate | default('', true) | length == 0 }}"
     san: "{{ ('IP:' if api_host is match('^[0-9.]+$') or ':' in api_host else 'DNS:') ~ api_host }}"
     password_ok: '^[A-Za-z0-9._+=@#%^&*!,:-]{12,}$'
-    # one line per fact: ver|version, svc|name|disabled|port|address|certificate, user|name|group,
-    # group|name|policy, cert|name, me|user|address (active SSH sessions)
+    # One value per line, parsed by the hm_ros_state filter (filter_plugins/hm_routeros.py, GitHub issue #259): no
+    # line outgrows the terminal, and a service's ranges come from its property map as `address` (up to 7.23) and
+    # `available-from` (7.24 on), so neither name is an error where the device lacks it.
     state_script: >-
       :put ("ver|" . [/system resource get version]);
-      :foreach s in=[/ip service find where !dynamic] do={:put ("svc|" . [/ip service get $s name] . "|"
-      . [/ip service get $s disabled] . "|" . [/ip service get $s port] . "|" . [:tostr [/ip service get $s address]]
-      . "|" . [:tostr [/ip service get $s certificate]])};
+      :foreach s in=[/ip service find where !dynamic] do={:local m [/ip service get $s]; :local n ($m->"name");
+      :put ("svc|" . $n . "|disabled|" . ($m->"disabled")); :put ("svc|" . $n . "|port|" . ($m->"port"));
+      :put ("svc|" . $n . "|certificate|" . [:tostr ($m->"certificate")]);
+      :foreach a in=($m->"address") do={:put ("addr|" . $n . "|" . $a)};
+      :foreach a in=($m->"available-from") do={:put ("addr|" . $n . "|" . $a)}};
       :foreach u in=[/user find] do={:put ("user|" . [/user get $u name] . "|" . [/user get $u group])};
-      :foreach g in=[/user group find] do={:put ("group|" . [/user group get $g name] . "|"
-      . [:tostr [/user group get $g policy]])};
+      :foreach g in=[/user group find] do={:local n [/user group get $g name]; :put ("group|" . $n);
+      :foreach p in=[/user group get $g policy] do={:put ("pol|" . $n . "|" . $p)}};
       :foreach c in=[/certificate find] do={:put ("cert|" . [/certificate get $c name])};
       :foreach u in=[/user active find where via=ssh] do={:put ("me|" . [/user active get $u name] . "|"
       . [/user active get $u address])}
@@ -80,69 +83,33 @@
 
     - name: Work out the plan
       ansible.builtin.set_fact:
-        hm_plan: "{{ plan }}"
-        hm_any: "{{ plan.groups | length > 0 or plan.users | length > 0 or plan.cert or plan.service | length > 0 }}"
-        hm_me: "{{ me }}"
-        hm_outside: "{{ outside }}"
-        hm_version: "{{ version }}"
+        hm_plan: "{{ hm_wanted }}"
+        hm_any: "{{ hm_wanted.groups | length > 0 or hm_wanted.users | length > 0 or hm_wanted.cert or hm_wanted.service | length > 0 }}"
+        hm_me: "{{ hm_seen }}"
+        hm_outside: "{{ hm_seen | hm_ros_outside(ranges) }}"
+        hm_version: "{{ hm_state.version or '?' }}"
       vars:
-        lines: "{{ before.stdout_lines[0] | map('trim') | select | list }}"
-        version: "{{ (lines | select('match', '^ver\\|') | first | default('ver|?')).split('|')[1] }}"
-        svc: >-
-          {%- set out = {} -%}
-          {%- for l in lines if l.startswith('svc|') -%}
-            {%- set f = (l ~ '||||').split('|') -%}
-            {%- set _ = out.update({f[1]: {'enabled': f[2] == 'false', 'port': f[3],
-                                            'address': f[4] | replace(';', ',') | split(',') | select | sort | list,
-                                            'certificate': f[5]}}) -%}
-          {%- endfor -%}
-          {{ out }}
-        users: >-
-          {%- set out = {} -%}
-          {%- for l in lines if l.startswith('user|') -%}{%- set f = (l ~ '|').split('|') -%}
-            {%- set _ = out.update({f[1]: f[2]}) -%}{%- endfor -%}
-          {{ out }}
-        groups: >-
-          {%- set out = {} -%}
-          {%- for l in lines if l.startswith('group|') -%}{%- set f = (l ~ '|').split('|') -%}
-            {%- set _ = out.update({f[1]: f[2] | replace(';', ',') | split(',') | reject('match', '^!') | select | sort | list}) -%}
-          {%- endfor -%}
-          {{ out }}
-        certs: "{{ lines | select('match', '^cert\\|') | map('split', '|') | map('last') | list }}"
-        me: >-
-          {{ lines | select('match', '^me\|' ~ (ansible_user | default('') | regex_replace('\+.*$', '') | regex_escape) ~ '\|')
-             | map('split', '|') | map('last') | unique | list }}
-        outside: >-
-          {%- macro num(ip) -%}{%- set o = (ip ~ '.0.0.0').split('.') -%}{{
-            ((o[0] | int * 256 + o[1] | int) * 256 + o[2] | int) * 256 + o[3] | int }}{%- endmacro -%}
-          {%- set out = [] -%}
-          {%- for a in me -%}
-            {%- set ns = namespace(ok=false) -%}
-            {%- for c in ranges -%}
-              {%- set size = 2 ** (32 - (c.split('/')[1] | int)) -%}
-              {%- if (num(a) | int) // size == (num(c.split('/')[0]) | int) // size -%}{%- set ns.ok = true -%}{%- endif -%}
-            {%- endfor -%}
-            {%- if not ns.ok -%}{%- set _ = out.append(a) -%}{%- endif -%}
-          {%- endfor -%}
-          {{ out }}
-        plan: >-
+        # never an Ansible built-in name (groups, hostvars, …) here: the built-in wins without a warning (#259)
+        hm_state: "{{ before.stdout_lines[0] | hm_ros_state }}"
+        hm_seen: "{{ hm_state | hm_ros_me(ansible_user | default('')) }}"
+        hm_wanted: >-
           {%- set out = {'groups': [], 'users': [], 'passwords': [], 'cert': false, 'service': [], 'plain': [],
                          'missing_cert': false} -%}
           {%- for g, pol in [[ro_group, ro_policy], [rw_group, rw_policy]] -%}
-            {%- if groups.get(g) != pol | sort | list -%}{%- set _ = out.groups.append(g) -%}{%- endif -%}
+            {%- if hm_state.groups.get(g) != pol | sort | list -%}{%- set _ = out.groups.append(g) -%}{%- endif -%}
           {%- endfor -%}
           {%- for u, g in [[ro_user, ro_group], [rw_user, rw_group]] -%}
-            {%- if u not in users or users[u] != g -%}{%- set _ = out.users.append(u) -%}{%- endif -%}
-            {%- if u not in users or routeros_api_rotate | default(false) | bool -%}{%- set _ = out.passwords.append(u) -%}{%- endif -%}
+            {%- if hm_state.users.get(u) != g -%}{%- set _ = out.users.append(u) -%}{%- endif -%}
+            {%- if u not in hm_state.users or routeros_api_rotate | default(false) | bool -%}{%- set _ = out.passwords.append(u) -%}{%- endif -%}
           {%- endfor -%}
-          {%- if make_cert | bool and cert_name not in certs -%}{%- set _ = out.update({'cert': true}) -%}{%- endif -%}
-          {%- if not make_cert | bool and cert_name not in certs -%}{%- set _ = out.update({'missing_cert': true}) -%}{%- endif -%}
-          {%- set w = svc.get('www-ssl', {}) -%}
+          {%- if make_cert | bool and cert_name not in hm_state.certs -%}{%- set _ = out.update({'cert': true}) -%}{%- endif -%}
+          {%- if not make_cert | bool and cert_name not in hm_state.certs -%}{%- set _ = out.update({'missing_cert': true}) -%}{%- endif -%}
+          {%- set w = hm_state.services.get('www-ssl', {}) -%}
           {%- if not w.get('enabled', false) -%}{%- set _ = out.service.append('enable') -%}{%- endif -%}
           {%- if w.get('port', '') | string != api_port | string -%}{%- set _ = out.service.append('port ' ~ api_port) -%}{%- endif -%}
-          {%- if w.get('address', []) != ranges | sort | list -%}{%- set _ = out.service.append('address ' ~ ranges | join(',')) -%}{%- endif -%}
+          {%- if w.get('ranges', []) != ranges | hm_ros_nets -%}{%- set _ = out.service.append('address ' ~ ranges | join(',')) -%}{%- endif -%}
           {%- if w.get('certificate', '') != cert_name -%}{%- set _ = out.service.append('certificate ' ~ cert_name) -%}{%- endif -%}
-          {%- for p in ['www', 'api'] if svc.get(p, {}).get('enabled') -%}{%- set _ = out.plain.append(p) -%}{%- endfor -%}
+          {%- for p in ['www', 'api'] if hm_state.services.get(p, {}).get('enabled') -%}{%- set _ = out.plain.append(p) -%}{%- endfor -%}
           {{ out }}
 
     - name: The plan
@@ -253,12 +220,23 @@
       changed_when: false
       when: make_cert | bool and not ansible_check_mode
 
+    - name: The CA's folder in the repository
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/../../ca/routeros"
+        state: directory
+        mode: "0755"
+      vars:
+        ansible_connection: local
+      delegate_to: localhost
+      when: make_cert | bool and not ansible_check_mode
+
     - name: Keep it in the repository (routeros_api.py verifies www-ssl against it)
       ansible.builtin.copy:
         content: "{{ pem }}\n"
         dest: "{{ playbook_dir }}/../../ca/routeros/{{ inventory_hostname }}.pem"
         mode: "0644"
       vars:
+        ansible_connection: local
         pem: "{{ ca_pem.stdout[0] | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}"
       delegate_to: localhost
       when: make_cert | bool and not ansible_check_mode and pem | length > 0
@@ -272,20 +250,23 @@
 
     - name: Everything planned is in place
       ansible.builtin.assert:
-        that: missing | length == 0
-        fail_msg: "Not applied on {{ inventory_hostname }}: {{ missing | join('; ') }}"
+        that: hm_missing | length == 0
+        fail_msg: "Not applied on {{ inventory_hostname }}: {{ hm_missing | join('; ') }}"
       vars:
-        lines: "{{ after.stdout_lines[0] | map('trim') | select | list }}"
-        www: "{{ ((lines | select('match', '^svc\\|www-ssl\\|') | first | default('')) ~ '|||||').split('|') }}"
-        missing: >-
+        hm_after: "{{ after.stdout_lines[0] | hm_ros_state }}"
+        hm_www: "{{ hm_after.services.get('www-ssl', {}) }}"
+        hm_missing: >-
           {%- set out = [] -%}
-          {%- if www[2] != 'false' -%}{%- set _ = out.append('www-ssl not enabled') -%}{%- endif -%}
-          {%- if www[3] != api_port | string -%}{%- set _ = out.append('www-ssl port ' ~ www[3]) -%}{%- endif -%}
-          {%- if www[4] | replace(';', ',') | split(',') | select | sort | list != ranges | sort | list -%}
-            {%- set _ = out.append('www-ssl address ' ~ www[4]) -%}{%- endif -%}
-          {%- if www[5] != cert_name -%}{%- set _ = out.append('www-ssl certificate ' ~ www[5]) -%}{%- endif -%}
-          {%- for u, g in [[ro_user, ro_group], [rw_user, rw_group]] -%}
-            {%- if ('user|' ~ u ~ '|' ~ g) not in lines -%}{%- set _ = out.append('user ' ~ u ~ ' in ' ~ g) -%}{%- endif -%}
+          {%- if not hm_www.get('enabled', false) -%}{%- set _ = out.append('www-ssl not enabled') -%}{%- endif -%}
+          {%- if hm_www.get('port', '') | string != api_port | string -%}{%- set _ = out.append('www-ssl port ' ~ hm_www.get('port', '')) -%}{%- endif -%}
+          {%- if hm_www.get('ranges', []) != ranges | hm_ros_nets -%}
+            {%- set _ = out.append('www-ssl address ' ~ (hm_www.get('ranges', []) | join(',') or 'any')) -%}{%- endif -%}
+          {%- if hm_www.get('certificate', '') != cert_name -%}{%- set _ = out.append('www-ssl certificate ' ~ hm_www.get('certificate', '')) -%}{%- endif -%}
+          {%- for g, pol in [[ro_group, ro_policy], [rw_group, rw_policy]] if hm_after.groups.get(g) != pol | sort | list -%}
+            {%- set _ = out.append('group ' ~ g ~ ' policy ' ~ (hm_after.groups.get(g) or ['missing']) | join(',')) -%}
+          {%- endfor -%}
+          {%- for u, g in [[ro_user, ro_group], [rw_user, rw_group]] if hm_after.users.get(u) != g -%}
+            {%- set _ = out.append('user ' ~ u ~ ' in ' ~ g) -%}
           {%- endfor -%}
           {{ out }}
       when: hm_any | bool and not ansible_check_mode

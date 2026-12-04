@@ -255,9 +255,10 @@ and the same with `-e homelab_read_only=false`. It creates groups `hm-api-read` 
 `hm-api-write` (also write, policy, sensitive, test, reboot, ftp: backup, restore and user paths need them; no
 ssh, winbox, web or local, so the user can't log in interactively) and the two users; makes a CA and a server
 certificate for the REST address on the device (or uses `routeros_api_certificate`) and writes the CA's public
-certificate to `ca/routeros/<host>.pem` (commit it); enables `www-ssl` with it, limited to
-`network.management_ranges`, and refuses when this Mac's SSH session comes from outside them. Plain `www`/`api`
-stay off. `routeros_api.py info <host>` then checks it (TLS is always verified; the read-only user's group must
+certificate to `ca/routeros/<host>.pem` (commit it: `.gitignore` keeps `*.pem` out except there); enables `www-ssl`
+with it, limited to `network.management_ranges`, and refuses when this Mac's SSH session comes from outside them.
+Plain `www`/`api` stay off. It reads the state back and fails unless everything planned is in place; a second run
+plans nothing. `routeros_api.py info <host>` then checks it (TLS is always verified; the read-only user's group must
 not have write, policy, sensitive or a login policy).
 
 Read-only, with `with_secrets.py routeros-ro -- python3 $HM/scripts/routeros_api.py …`:

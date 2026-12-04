@@ -835,6 +835,32 @@ class PythonCacheTests(unittest.TestCase):  # GitHub issue #220: the template ha
         self.assertIsNone(init_repo.pycache_ignore(d))                       # no Ansible, nothing to cache
 
 
+    def test_gitignore_keeps_routeros_ca_certificates(self):  # GitHub issue #259
+        import init_repo
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        run("init_repo.py", str(d), "--components", "ansible,appliances", cwd=d)
+        ignore = d / ".gitignore"
+        lines = ignore.read_text().splitlines()
+        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/routeros/*.pem")
+        ignore.write_text(ignore.read_text().replace("!ca/routeros/*.pem\n", "") + "my-own/\n")   # edited: patched
+        out = run("init_repo.py", str(d), "--sync-managed", "--dry-run", cwd=d).stdout
+        self.assertIn(".gitignore: add !ca/routeros/*.pem", out)
+        run("init_repo.py", str(d), "--sync-managed", cwd=d)
+        lines = ignore.read_text().splitlines()
+        self.assertEqual(lines[lines.index("*.pem") + 1], "!ca/routeros/*.pem")
+        self.assertIn("my-own/", lines)
+        self.assertIsNone(init_repo.routeros_ca_ignore(d))                   # once
+        if shutil.which("git"):                                               # git keeps the CA, not other keys
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
+            (d / "ca/routeros").mkdir(parents=True)
+            (d / "ca/routeros/r1.pem").write_text("x")
+            (d / "server.pem").write_text("x")
+            r = subprocess.run(["git", "-C", str(d), "check-ignore", "ca/routeros/r1.pem", "server.pem"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.stdout.split(), ["server.pem"])
+
+
 class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68
     TPL = "skills/homelab-manager/assets/repo-template/"
 
