@@ -1,0 +1,51 @@
+# hm_backup: file backups with restic, borg or the Proxmox Backup Server client, class `backup` (GitHub issue #249).
+# README.md has examples. Empty defaults: with hm_backup_tool null the role changes nothing.
+
+# restic, borg or pbs (proxmox-backup-client). null: leave the host's backups alone.
+hm_backup_tool: null
+
+# Where the backups go, each one gets every run: [{name, url, password_env, secret_env, env, ssh_key, fingerprint,
+#   namespace, init}] (a plain string is {url: <string>})
+#   name         short id (letters, digits, - _): /etc/hm-backup/<name>.env holds its settings (0600)
+#   url          restic: a repository (sftp:user@host:/srv/restic, s3:https://s3.example.com/bucket, rest:..., /path);
+#                borg: ssh://user@host/./repo or /path; pbs: user@realm!token@host:datastore
+#   password_env the controller environment variable with this repository's password (default
+#                hm_backup_password_env); pbs: the API token's secret
+#   secret_env   more secrets for the host, {VARIABLE on the host: controller environment variable}, e.g.
+#                {AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: AWS_SECRET_ACCESS_KEY}
+#   env          plain settings for the host, e.g. {RESTIC_COMPRESSION: max}
+#   ssh_key      borg over SSH: the private key on the host (BORG_RSH)
+#   fingerprint  pbs: the server certificate's SHA-256 fingerprint (PBS_FINGERPRINT)
+#   namespace    pbs: the datastore namespace
+#   init         restic and borg: create the repository when it does not exist yet (default true)
+hm_backup_repositories: []
+
+# What to back up and what to leave out (patterns as the tool takes them).
+hm_backup_paths: []
+hm_backup_excludes: []
+
+# When: a systemd OnCalendar expression, with a random delay; hosts without systemd (Alpine) use the cron line.
+hm_backup_schedule: daily
+hm_backup_random_delay: 30min
+hm_backup_cron: "17 3 * * *"
+
+# What to keep: {last, hourly, daily, weekly, monthly, yearly}. Empty: nothing is ever deleted (pruning is off).
+# pbs: pruning is the server's job (prune jobs); the client prunes only with hm_backup_pbs_prune, which needs a token
+# that may delete backups (a finding of the security audit).
+hm_backup_retention: {}
+hm_backup_pbs_prune: false
+
+# Secrets never go into the data. Each repository's password comes from the controller environment variable named in
+# its password_env, else in hm_backup_password_env (with_secrets.py sets it from the keychain), else from the variable
+# hm_backup_password (Ansible Vault). In --check without them the settings files are not compared.
+hm_backup_password_env: null
+
+# Commands before the backup (e.g. a database dump into a backed-up path); a failing one stops the run.
+hm_backup_pre_commands: []
+
+# borg: the encryption of new repositories.
+hm_backup_borg_encryption: repokey-blake2
+
+# Freshness: /var/lib/hm-backup/last-success holds the time (epoch seconds) of the last run that reached every
+# repository; the compliance report and this role call a backup older than this stale.
+hm_backup_max_age_hours: 26

@@ -1,0 +1,51 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# hm_backup: back up {{ hm_backup_paths | join(' ') }} with {{ hm_backup_tool }} to every repository, then prune
+# ({{ 'retention ' ~ (hm_backup_retention | dictsort | map('join', '=') | join(' ')) if hm_backup_retention and (hm_backup_tool != 'pbs' or hm_backup_pbs_prune | bool) else 'no pruning' }}).
+# When every repository succeeded, {{ hm_backup_marker }} gets the time (epoch seconds): the freshness marker.
+set -u
+umask 077
+mkdir -p {{ hm_backup_state_dir }}
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/hm-backup.lock
+  flock -n 9 || { echo "hm-backup: another run is still going" >&2; exit 0; }
+fi
+{% for cmd in hm_backup_pre_commands %}
+{{ cmd }} || { echo "hm-backup: pre command {{ loop.index }} failed, no backup" >&2; exit 1; }
+{% endfor %}
+{% set keep = hm_backup_retention | dictsort | map('join', ' ') | map('regex_replace', '^(\\w+) ', '--keep-\\1 ') | join(' ') %}
+rc=0
+{% for repo in hm_backup_repos %}
+if (
+  set -e
+  set -a; . {{ hm_backup_conf_dir }}/{{ repo.name }}.env; set +a
+{% if hm_backup_tool == 'restic' %}
+  restic backup --tag hm-backup --exclude-file {{ hm_backup_conf_dir }}/excludes{% for p in hm_backup_paths %} '{{ p }}'{% endfor %}
+
+{% if hm_backup_retention %}
+  restic forget --prune --tag hm-backup --group-by host,tags {{ keep }}
+{% endif %}
+{% elif hm_backup_tool == 'borg' %}
+  borg create --stats --exclude-from {{ hm_backup_conf_dir }}/excludes '::{hostname}-{now:%Y-%m-%dT%H:%M:%S}'{% for p in hm_backup_paths %} '{{ p }}'{% endfor %}
+
+{% if hm_backup_retention %}
+  borg prune --glob-archives '{hostname}-*' {{ keep }}
+  borg compact 2>/dev/null || true
+{% endif %}
+{% else %}
+  proxmox-backup-client backup{% for p in hm_backup_paths %} '{{ 'root' if p == '/' else (p | regex_replace('^/+', '') | regex_replace('[^A-Za-z0-9_-]+', '_')) }}.pxar:{{ p }}'{% endfor %}{% for e in hm_backup_excludes %} --exclude '{{ e }}'{% endfor %} ${HM_BACKUP_PBS_NS:+--ns "$HM_BACKUP_PBS_NS"}
+{% if hm_backup_retention and hm_backup_pbs_prune | bool %}
+  proxmox-backup-client prune "host/$(hostname)" {{ keep }} ${HM_BACKUP_PBS_NS:+--ns "$HM_BACKUP_PBS_NS"}
+{% endif %}
+{% endif %}
+); then
+  date +%s > {{ hm_backup_state_dir }}/last-success-{{ repo.name }}
+else
+  echo "hm-backup: repository {{ repo.name }} failed" >&2
+  rc=1
+fi
+{% endfor %}
+if [ "$rc" = 0 ]; then
+  date +%s > {{ hm_backup_marker }}.tmp && mv {{ hm_backup_marker }}.tmp {{ hm_backup_marker }}
+fi
+exit "$rc"

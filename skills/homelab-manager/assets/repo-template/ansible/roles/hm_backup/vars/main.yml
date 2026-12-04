@@ -1,0 +1,33 @@
+# Internal values (role vars: not meant to be overridden)
+hm_backup_conf_dir: /etc/hm-backup
+hm_backup_state_dir: /var/lib/hm-backup
+hm_backup_marker: /var/lib/hm-backup/last-success
+hm_backup_script: /usr/local/sbin/hm-backup
+# the repositories as dicts, each with its name and its secrets resolved on the controller ('' when not provided)
+hm_backup_repos: >-
+  {%- set out = [] -%}
+  {%- for given in hm_backup_repositories -%}
+    {%- set r = {'url': given} if given is string else given -%}
+    {%- set penv = r.password_env | default(hm_backup_password_env) -%}
+    {%- set pw = lookup('ansible.builtin.env', penv) if penv else (hm_backup_password | default('')) -%}
+    {%- set secrets = {} -%}
+    {%- for k, v in (r.secret_env | default({})).items() -%}
+      {%- set _ = secrets.update({k: lookup('ansible.builtin.env', v)}) -%}
+    {%- endfor -%}
+    {%- set _ = out.append(r | combine({'name': r.name | default('repo' ~ loop.index), 'password': pw,
+                                        'secrets': secrets, 'password_from': penv or 'hm_backup_password', 'init': r.init | default(true) | bool})) -%}
+  {%- endfor -%}
+  {{ out }}
+# where the secrets that were not provided should come from (borg without encryption needs no password)
+hm_backup_missing: >-
+  {%- set miss = [] -%}
+  {%- for r in hm_backup_repos -%}
+    {%- if r.password == '' and not (hm_backup_tool == 'borg' and hm_backup_borg_encryption == 'none') -%}
+      {%- set _ = miss.append(r.password_from) -%}
+    {%- endif -%}
+    {%- for k, v in r.secrets.items() if v == '' -%}
+      {%- set _ = miss.append(r.secret_env[k]) -%}
+    {%- endfor -%}
+  {%- endfor -%}
+  {{ miss | unique }}
+hm_backup_systemd: "{{ ansible_facts.service_mgr | default('') == 'systemd' }}"

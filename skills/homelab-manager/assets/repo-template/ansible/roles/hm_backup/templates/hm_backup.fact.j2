@@ -1,0 +1,6 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# hm_backup local fact: Ansible's setup module runs it (ansible_local.hm_backup); the compliance report reads it.
+last=$(cat {{ hm_backup_marker }} 2>/dev/null)
+case "$last" in ''|*[!0-9]*) last=null ;; esac
+printf '{"tool": "{{ hm_backup_tool }}", "last_success": %s, "max_age_hours": {{ hm_backup_max_age_hours | int }}, "marker": "{{ hm_backup_marker }}"}\n' "$last"

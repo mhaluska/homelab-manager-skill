@@ -1,0 +1,6 @@
+# Alpine (OpenRC: the schedule is a cron line)
+hm_backup_packages:
+  restic: [restic]
+  borg: [borgbackup]
+  pbs: [proxmox-backup-client]
+hm_backup_epel: false

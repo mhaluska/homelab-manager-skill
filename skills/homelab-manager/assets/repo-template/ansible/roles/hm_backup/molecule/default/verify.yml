@@ -1,0 +1,40 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: One backup run
+      ansible.builtin.command: /usr/local/sbin/hm-backup
+      changed_when: true
+
+    - name: Snapshots in the repository
+      ansible.builtin.shell: set -a; . /etc/hm-backup/local.env; set +a; restic snapshots --json
+      register: hm_backup_verify_snapshots
+      changed_when: false
+
+    - name: Settings, marker and timer
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/etc/hm-backup/local.env, /var/lib/hm-backup/last-success, /etc/systemd/system/hm-backup.timer]
+      register: hm_backup_verify_files
+
+    - name: The timer unit
+      ansible.builtin.systemd_service:
+        name: hm-backup.timer
+      register: hm_backup_verify_timer
+
+    - name: Facts with the local fact
+      ansible.builtin.setup:
+        filter: ansible_local
+
+    - name: As in the data
+      ansible.builtin.assert:
+        that:
+          - hm_backup_verify_snapshots.stdout | from_json | length >= 1
+          - (hm_backup_verify_snapshots.stdout | from_json | first).paths == ['/etc']
+          - hm_backup_verify_files.results[0].stat.mode == '0600'
+          - hm_backup_verify_files.results[1].stat.exists
+          - hm_backup_verify_files.results[2].stat.exists
+          - hm_backup_verify_timer.status.UnitFileState == 'enabled'
+          - ansible_local.hm_backup.tool == 'restic'
+          - ansible_local.hm_backup.last_success | int > 0

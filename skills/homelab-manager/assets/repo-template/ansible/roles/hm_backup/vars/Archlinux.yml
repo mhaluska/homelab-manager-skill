@@ -1,0 +1,6 @@
+# Arch Linux
+hm_backup_packages:
+  restic: [restic]
+  borg: [borg]
+  pbs: [proxmox-backup-client]
+hm_backup_epel: false
