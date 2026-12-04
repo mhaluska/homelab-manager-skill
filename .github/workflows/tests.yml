@@ -23,7 +23,7 @@ jobs:
           brew install yq
           pipx install ansible-core   # ansible-inventory: drift, overview, ssh_probe and routeros tests read the inventory
           # the hm_* role tests run the roles in check mode: the collections their modules come from
-          ansible-galaxy collection install ansible.posix community.general community.crypto
+          .github/galaxy_install.sh ansible.posix community.general community.crypto
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests
@@ -46,7 +46,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y packer
           pipx install --include-deps ansible
           pipx install ansible-lint   # config.yml and the hm_* roles (validate_template.sh)
-          ansible-galaxy collection install -r skills/homelab-manager/assets/repo-template/ansible/requirements.yml
+          .github/galaxy_install.sh -r skills/homelab-manager/assets/repo-template/ansible/requirements.yml
 
       - name: Validate the scaffolded template
         run: .github/validate_template.sh
