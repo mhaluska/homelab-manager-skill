@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import glob
+import hashlib
 import json
 import os
 import posixpath
@@ -1418,6 +1419,7 @@ def check_scan_script(script_name: str, tok: list[str], cwd: str) -> list[tuple[
 
 
 def check_script_content(script: Path, content: str, tok: list[str], depth: int) -> list[tuple[str, str]]:
+    content = content.replace("\0", " ")   # a binary program: its strings are still scanned, a path can't hold NUL
     if is_python(script, tok, content):
         sub = evaluate_python(content, str(script.parent), depth + 1)
     else:
@@ -1535,7 +1537,9 @@ def evaluate(command: str, cwd: str, depth: int = 0, remote: bool = False) -> li
                     and (script_name not in PLUGIN_SCRIPT_NAMES or script_name in produced):
                 findings.append((ASK, f"runs {script_name}, which does not exist yet (written by this same command?) "
                                       f"or not at {script}; this hook cannot check it."))
-        elif state == "file" and script_name not in SCAN_SCRIPTS and depth < 2:
+        elif state == "file" and script_name not in SCAN_SCRIPTS and depth < 2 and not (
+                remote and Path(str(script)).parent.as_posix() in ("/bin", "/sbin", "/usr/bin", "/usr/sbin")):
+            # (on another system /usr/sbin/sshd is its own program, not this Mac's file)
             try:
                 plugin_owned = script.resolve().is_relative_to(PLUGIN_ROOT)
             except OSError:
@@ -1621,6 +1625,8 @@ _LXD_SNAP = {"--name": V, "--older-than": V, "--prefix": V, "--dry-run": F, "--j
 _DRY = {"need": ("--dry-run",)}
 _MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V}
 _APPLY = {"--apply": F}
+_ZBX_QUERY = {"--since": V, "--limit": V, "--admin": F, "--json": F}
+_ZBX_SERIES = {"--from": V, "--to": V, "--limit": V, "--admin": F, "--json": F}
 
 
 def _pve_api_path(p: list[str]) -> bool:
@@ -1636,6 +1642,12 @@ PVE_PATH_DENY_RE = re.compile(r"(file-read|file-restore|exec-status|/agent/exec|
 # entries for subcommands a script does not have (yet) are harmless.
 READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "check_env.py": Cmd(opts={"--json": F}, writes={"--keychain": F, "--store": V}),   # no argparse
+    # nothing changes on managed systems: ansible-playbook --check only; --from-json --apply-run records a finished run
+    "config_plan.py": Cmd(opts={"--target": V, "-l": V, "--limit": V, "--tags": V, "--parity": F, "--no-write": F,
+                                "--status": F, "--from-json": V, "--apply-run": F}),
+    "cm_migrate.py": Cmd(sub={"rudder": Cmd(sub={   # Rudder API GETs; map drafts into ansible/migration/rudder/
+        "read": Cmd(opts={"--no-write": F}), "map": Cmd(opts={"--out": O, "--host": V}),
+        "parity": Cmd(opts={"--host": V}), "handover": Cmd(opts={"--host": V, "--class": V})})}),   # prints steps
     "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
     "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
     "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
@@ -1666,11 +1678,14 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
             "get": Cmd(pos=True),
             "set": Cmd(opts={"--server": V, "--server-active": V, "--hostname": V, "--metadata": V, "--no-psk": F},
                        writes=_APPLY, pos=True)}),
-        "haproxy-state": Cmd(opts={"--server": V, "--backend": V, "--state": V}, writes=_APPLY, pos=True),
+        "haproxy-state": Cmd(opts={"--server": V, "--match": V, "--backend": V, "--state": V}, writes=_APPLY,
+                             pos=True),
         "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
                              "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
-        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True), "remove": WRITE}),
-        "get": Cmd(pos=True), "rules": Cmd(pos=True)}),   # GitHub issues #243, #244
+        "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True),
+                            "remove": Cmd(opts={"--critical-ok": F}, writes=_APPLY, pos=True)}),   # else a dry run
+        "get": Cmd(opts={"--max-chars": V}, pos=True),   # the read-only key, masked output
+        "rules": Cmd(opts={"--no-write": F}, pos=True)}),   # GitHub issues #243, #244
     "overview.py": Cmd(opts={"--out": O, "--check": F, "--no-ansible": F}),
     "packer_vars.py": Cmd(opts={"--site": V, "--all": F, "--check": F, "--stdout": F},
                           when=lambda s, p: bool(s & {"--check", "--stdout"})),   # else writes the Packer var files
@@ -1685,10 +1700,22 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
     "pve_snapshot.py": _choices(_PVE_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "rollback": _DRY,
                                             "restore": _DRY, "prune": _DRY}, pos=True),
+    "routeros_api.py": Cmd(opts={"--site": V}, sub={   # bare or under with_secrets.py routeros-ro|routeros-rw
+        "info": Cmd(opts={"--no-write": F}, pos=True), "drift": Cmd(opts={"--no-write": F}, pos=True),
+        "get": Cmd(opts={"--where": V}, pos=lambda p: len(p) == 2 and not ROUTEROS_DENY_RE.search(p[1])),
+        "plan": Cmd(opts={"--json": F}, pos=True),
+        "export": Cmd(opts={"--paths": V, "--managed": V, "--no-write": F}, pos=_n(1)),   # into routeros/<dev>.yaml
+        "backup": Cmd(writes={"--system": F, "--dest": V}, pos=True),   # /export terse into routeros/export/
+        # without --apply a dry run: the plan, nothing changed on the device
+        "apply": Cmd(opts={"--plan-id": V, "--allow-destructive": F, "--hold": F, "--no-export": F}, writes=_APPLY,
+                     pos=_n(1)),
+        "confirm": Cmd(writes=_APPLY, pos=_n(1)), "rollback": Cmd(writes=_APPLY, pos=_n(1))}),
     "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
                                    "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
                                    "--recompute": F}, pos=True),
-    "scheduled_check.py": Cmd(sub={"status": Cmd(), "run": Cmd(), "install": WRITE, "uninstall": WRITE}),
+    "scheduled_check.py": Cmd(sub={"status": Cmd(), "install": WRITE, "uninstall": WRITE,
+                                   # --config-check runs playbooks/config.yml; --enforce applies it
+                                   "run": Cmd(writes={"--config-check": F, "--enforce": F})}),
     "security_audit.py": Cmd(opts={"--site": V, "--host": V, "--no-mac": F, "--mac-updates": F, "--no-proxmox": F,
                                    "--no-write": F, "--report": F, "--force": F, "--refresh": F}),
     "ssh_probe.py": Cmd(opts={"--user": V, "--port": V, "--timeout": V, "--jobs": V, "--include-managed": F,
@@ -1704,8 +1731,9 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "problems": Cmd(opts={"--host": V, "--min": V}),
         "plan": Cmd(opts={"--out": O, "--admin": F, "--rotate-psk": F}),   # the admin token too (#244 decision)
         "apply": WRITE,
-        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F}, **_DRY),
-        "export": Cmd(opts={"--no-write": F}),
+        "init-config": Cmd(opts={"--dry-run": F, "--force": F, "--with-tags": F, "--with-macros": F, "--with": V,
+                                 "--admin": F}, **_DRY),   # else writes zabbix/config.yaml (desired state)
+        "export": Cmd(opts={"--no-write": F, "--objects": V, "--all": F, "--admin": F}),   # into zabbix/export/
         "report": Cmd(opts={"--no-write": F}),
         "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
         "maintenance": _choices(_MAINTENANCE, {"list": {}}, write=("start", "stop")),
@@ -1717,10 +1745,13 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "template-import": Cmd(opts={"--compare": F, "--admin": F, "--keep-missing": F}, pos=_n(1),
                                need=("--compare",)),
         # GitHub issues #244, #247 (generic reads: zabbix_api.py get only takes <object>.get methods)
-        "get": Cmd(opts={"--params": V, "--admin": F},
+        "get": Cmd(opts={"--params": V, "--admin": F, "--limit": V},
                    pos=lambda p: len(p) == 1 and re.fullmatch(r"[a-z]+\.get", p[0]) is not None),
-        "groups": Cmd(opts={"--admin": F}),
-        "history": Cmd(), "trends": Cmd(), "events": Cmd(), "alerts": Cmd(), "auditlog": Cmd()}),
+        "groups": Cmd(opts={"--group": V, "--json": F}),
+        "history": Cmd(opts=_ZBX_SERIES, pos=_n(2)), "trends": Cmd(opts=_ZBX_SERIES, pos=_n(2)),
+        "events": Cmd(opts={**_ZBX_QUERY, "--host": V, "--severity": V}),
+        "alerts": Cmd(opts={**_ZBX_QUERY, "--host": V}),
+        "auditlog": Cmd(opts={"--since": V, "--user": V, "--action": V, "--resource": V, "--limit": V, "--json": F})}),
 }
 HOOK_SCRIPTS: dict[str, Cmd | str] = {"update_check.py": Cmd(opts={"--force": F})}   # no argparse
 # files that are no command line of their own: the wrapper (with_secrets_readonly) and hooks Claude Code runs;
@@ -2284,11 +2315,12 @@ ANSIBLE_PLAYBOOK_VALUES = {"-i", "--inventory", "-l", "--limit", "-t", "--tags",
 
 
 def _ansible_playbook(args: list[str], ctx: ReadContext) -> bool:
-    """ansible-playbook --check (or --syntax-check, --list-*) of playbooks in the repository whose tasks, and those of
-    their local roles, all honour check mode: no `check_mode: false` task (it runs even in check mode), no pipe
-    lookup (it runs on this Mac while templating). Extra vars must not touch check mode or connection variables."""
-    check = listing = False
-    books, k = [], 0
+    """ansible-playbook --check (or --syntax-check, --list-*) of playbooks in the repository that only read in check
+    mode (playbook_check_mode), with extra vars that don't touch check mode or connection variables (extra_vars_ok);
+    without --check only routeros-command.yml with read-only routeros_commands. Where check_mode: false tasks run,
+    no -v: it prints their raw output."""
+    check = listing = verbose = False
+    books, extras, k = [], [], 0
     while k < len(args):
         a = args[k]
         name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
@@ -2296,16 +2328,19 @@ def _ansible_playbook(args: list[str], ctx: ReadContext) -> bool:
             check = True
         elif a in ("--syntax-check", "--list-hosts", "--list-tasks", "--list-tags"):
             listing = True
-        elif a in ("--diff", "-D", "-b", "--become") or re.fullmatch(r"-v+", a):
+        elif a in ("--diff", "-D", "-b", "--become"):
             pass
+        elif re.fullmatch(r"-v+", a) or a == "--verbose":
+            verbose = True
         elif name in ANSIBLE_PLAYBOOK_VALUES:
             if not eq:
                 if k + 1 >= len(args):
                     return False
                 value, k = args[k + 1], k + 1
-            if name in ("-e", "--extra-vars") and (re.search(r"check_mode|ansible_", value)
-                                                    or (value.startswith("@") and not ctx.readable(value[1:]))):
-                return False
+            if name in ("-e", "--extra-vars"):
+                if value.startswith("@") and not ctx.readable(value[1:]):
+                    return False
+                extras.append(value)
             if name in ("-i", "--inventory") and not ctx.readable(value):
                 return False
         elif a.startswith("-"):
@@ -2316,8 +2351,17 @@ def _ansible_playbook(args: list[str], ctx: ReadContext) -> bool:
     if not books or not all(ctx.readable(b) and ctx.resolved(b).is_file() for b in books):
         return False
     if listing and not check:
-        return True
-    return check and all(check_safe_playbook(ctx.resolved(b), ctx.repo) for b in books)
+        return extra_vars_ok(extras, "pure", set())
+    if not check:   # only routeros-command.yml, with routeros_commands that all read (extra_vars_ok checks them)
+        top = REVIEWED_CHECK_MODE_READS.get(hashlib.sha256(ctx.resolved(books[0]).read_bytes()).hexdigest())
+        if len(books) != 1 or top != ROUTEROS_COMMAND_PLAYBOOK or not any(v.lstrip().startswith("{") for v in extras):
+            return False
+    results = [playbook_check_mode(ctx.resolved(b), ctx.repo, ctx) for b in books]
+    if any(r is None for r in results):
+        return False
+    state = "reads" if any(r[0] == "reads" for r in results) else "pure"
+    labels = set().union(*(r[1] for r in results))
+    return extra_vars_ok(extras, state, labels) and not (verbose and state == "reads")
 
 
 CHECK_MODE_OFF_RE = re.compile(r"^[\s-]*check_mode\s*:\s*(?!(true|yes|on)\s*(#.*)?$)\S", re.I | re.M)
@@ -2326,45 +2370,287 @@ INCLUDE_RE = re.compile(r"^[\s-]*(?:ansible\.builtin\.)?(import_playbook|include
                         r"[ \t]*(.*)$", re.M)
 PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-safe
 
+# Template files whose `check_mode: false` tasks were reviewed as reads, by the SHA-256 of the whole file (any edit
+# drops it from here and its tasks go through task_reads again): shell scripts too long for the remote-read rules.
+# tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
+# its new hash here (the test failure prints it).
+REVIEWED_CHECK_MODE_READS: dict[str, str] = {
+    "8ef9a7d407e47900c42062a45fc2856ecdc675519d07601764e7a7a000ed894b": "playbooks/check-updates.yml",
+    "1609366972e54e3ea8fa5cb5d8b9d8797adb7e7be9c6fae8be445f3a9217a289": "playbooks/docker-containers.yml",
+    "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
+    "b4be64957601e539d714e1ff6e480f3cde96b144d47c78ddda33f0ba4c086995": "playbooks/patch-windows.yml",
+    "73e2616624eec71b865e199a15384b3e5989f58671420b18bdf19f5c38e15173": "playbooks/qnap-containers.yml",
+    "c85045363fcb10a6cc8d428e61e02672fed6f3a111ad64deaf9f2471059780ee": "playbooks/routeros-api-setup.yml",
+    "94533220b825cb2e1edd152a4fac929d151c65b9dd6da1402339a83e1a19e71e": "playbooks/routeros-command.yml",
+    "8f1357e8f9e0fd8bd33a7d7a85adefc5b0238f71b8d9a2e16ba27ab4b8dae373": "playbooks/routeros-disable-services.yml",
+    "7d43137cd55ef188d692643a420c88747e84781b0cb9f6e23c05dadf55ed5b2c": "playbooks/routeros-restrict-management.yml",
+    "f2b80b243135c8f7b317298044d3a1f4cd466fe5cfc732f576db664d6d9da320": "playbooks/routeros-routerboot-upgrade.yml",
+    "cf65af69b0d3d8b59dc05ea39866166c724014440fc2bfc06281374e47260b11": "playbooks/routeros-upgrade.yml",
+    "11ed5aa8f9433852a11422b5b584e83c020efecd0804d86f69caa3288fa0f80b": "playbooks/security-audit.yml",
+    "9935c4e4c4147b6dedffd91904ef87b43ca357d47561778cb0af52809015e711": "playbooks/ssh-keys-only.yml",
+    "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
+    "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
+    "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
+    "eaff90db656cb671e085a3c085a9538e1571a53dbffd2be8a5c833712845c7f4": "roles/zabbix_agent2/tasks/linux.yml",
+}
+# Shell scripts of check_mode: false tasks reviewed as reads, by the SHA-256 of the task's command text exactly as
+# written (Jinja included: its variables come from the repository's data, and -e can't set them, extra_vars_ok):
+# loops and `$(…)` the remote-read rules don't parse, wherever a role or playbook uses them.
+REVIEWED_READ_SCRIPTS: dict[str, str] = {
+    "c5c48fb46270fd3e0d04b5835d260723c6275b3e939bf615a46f1071655f6224": "roles/hm_firewall/tasks/main.yml: Firewall services active now",
+    "b835008b63308817739d609e36c41ff3c8d9c57e447474d9ac37aee1327a2ecf": "roles/hm_hardening/tasks/ssh.yml: Accounts with a password and a login shell but no SSH key",
+    "b7d8c0cb755495da732fe83c05e3f24409963999d3b8ea1f6f5b1955f5b0331c": "roles/hm_storage/tasks/signature.yml: Signatures on {{ hm_storage_dev }}",
+}
+ROUTEROS_COMMAND_PLAYBOOK = "playbooks/routeros-command.yml"   # its routeros_commands are checked (routeros_play_read)
 
-def check_safe_playbook(playbook: Path, repo: Path) -> bool:
-    """The playbook, the files it imports or includes, and every local role whose name it (or a scanned file)
-    mentions, have no task that runs in check mode (`check_mode: false`) and no pipe lookup; an include whose file
-    can't be found, or is templated, makes it unsafe."""
+# task keywords: everything else in a task is its module
+TASK_KEYWORDS = {"name", "action", "args", "async", "become", "become_exe", "become_flags", "become_method",
+                 "become_user", "changed_when", "check_mode", "collections", "connection", "debugger", "delay",
+                 "delegate_facts", "delegate_to", "diff", "environment", "failed_when", "ignore_errors",
+                 "ignore_unreachable", "loop", "loop_control", "module_defaults", "no_log", "notify", "poll", "port",
+                 "register", "remote_user", "retries", "run_once", "tags", "throttle", "timeout", "until", "vars",
+                 "when", "listen"}
+# modules that only read the host, or only work on the controller's variables
+READ_MODULES = {"stat", "slurp", "find", "package_facts", "service_facts", "setup", "ping", "getent", "uri", "debug",
+                "set_fact", "assert", "fail", "group_by", "wait_for_connection"}
+COMMAND_ARGS_OK = {"cmd", "argv", "chdir", "creates", "removes", "strip_empty_ends", "warn"}
+SHELLS_OK = {"/bin/sh", "/bin/bash", "/usr/bin/bash", "/usr/bin/sh"}
+JINJA_EXPR_RE = re.compile(r"\{\{.*?\}\}", re.S)
+
+
+def _builtin_module(name: str) -> str | None:
+    """`command` for command, ansible.builtin.command and ansible.legacy.command; None for another collection's."""
+    for prefix in ("ansible.builtin.", "ansible.legacy."):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return None if "." in name else name
+
+
+def _skipped_in_check_mode(when) -> bool:
+    items = when if isinstance(when, list) else [when]
+    return any(isinstance(w, str) and re.fullmatch(r"\s*not\s+ansible_check_mode\s*", w) for w in items)
+
+
+def _changed_false(task: dict) -> bool:
+    v = task.get("changed_when")
+    return v is False or (isinstance(v, str) and v.strip().lower() in ("false", "no"))
+
+
+def _jinja_words(text: str) -> str | None:
+    """The command with each {{ expression }} as one plain word; None with other Jinja ({% … %}, {# … #})."""
+    if "{%" in text or "{#" in text:
+        return None
+    return JINJA_EXPR_RE.sub("HMVAR", text)
+
+
+def _task_command(name: str, value, task: dict, raw: bool = False) -> str | None:
+    """The command line of a command, shell or raw task; None when it can't be read (argv built by Jinja, stdin,
+    another shell). raw: as written, Jinja and all."""
+    args = dict(task["args"]) if isinstance(task.get("args"), dict) else {}
+    if isinstance(value, dict):
+        args.update(value)
+        value = None
+    executable = args.pop("executable", None)
+    if executable is not None and (name != "shell" or executable not in SHELLS_OK):
+        return None
+    if not set(args) <= COMMAND_ARGS_OK or (value is not None and ("cmd" in args or "argv" in args)):
+        return None
+    if value is None:
+        argv = args.get("argv")
+        if isinstance(argv, list) and argv and all(isinstance(x, (str, int)) for x in argv):
+            value = " ".join(shlex.quote(str(x)) for x in argv)
+        else:
+            value = args.get("cmd")
+    if not isinstance(value, str):
+        return None
+    return value if raw else _jinja_words(value)
+
+
+def task_reads(task, ctx: "ReadContext | None") -> bool:
+    """A task that runs even in check mode (check_mode: false) only reads: it is skipped in check mode (`when: not
+    ansible_check_mode`), a read module (*_info, *_facts, stat, slurp, find, uri GET, …), or command/shell/raw (or
+    community.routeros.command) with changed_when: false and a command the remote-read rules accept."""
+    if not isinstance(task, dict):
+        return False
+    if _skipped_in_check_mode(task.get("when")):
+        return True
+    modules = [k for k in task if k not in TASK_KEYWORDS and not k.startswith("with_")]
+    if len(modules) != 1:
+        return False
+    module, value = modules[0], task[modules[0]]
+    if module.split(".")[-1].endswith(("_info", "_facts")):
+        return True
+    name = _builtin_module(module)
+    if name in READ_MODULES:
+        if name == "uri":
+            v = value if isinstance(value, dict) else {}
+            return str(v.get("method", "GET")).upper() == "GET" and not {"dest", "src", "body", "unix_socket"} & set(v)
+        if name == "slurp":
+            src = value.get("src", value.get("path", "")) if isinstance(value, dict) else ""
+            return isinstance(src, str) and not REMOTE_FILES_DENY_RE.search(src)
+        return True
+    if not _changed_false(task):
+        return False
+    if name in ("command", "shell", "raw"):
+        written = _task_command(name, value, task, raw=True)
+        if written is not None and hashlib.sha256(written.encode()).hexdigest() in REVIEWED_READ_SCRIPTS:
+            return True
+        command = _task_command(name, value, task)
+        return command is not None and remote_readonly(command, ctx)
+    if module == "community.routeros.command":
+        commands = value.get("commands") if isinstance(value, dict) else None
+        commands = [commands] if isinstance(commands, str) else commands
+        return isinstance(commands, list) and bool(commands) and all(
+            isinstance(c, str) and _jinja_words(c) == c and routeros_read(c.split()) for c in commands)
+    return False
+
+
+def _check_mode_off_tasks(node, off: bool, out: list):
+    """The tasks of a parsed playbook or task file that run even in check mode (check_mode: false on them, or on
+    the play, block or role entry around them)."""
+    if isinstance(node, list):
+        for x in node:
+            _check_mode_off_tasks(x, off, out)
+        return
+    if not isinstance(node, dict):
+        return
+    if "check_mode" in node:
+        v = node["check_mode"]
+        off = not (v is True or (isinstance(v, str) and v.strip().lower() in ("true", "yes", "on")))
+    children = [k for k in ("tasks", "pre_tasks", "post_tasks", "handlers", "roles", "block", "rescue", "always")
+                if k in node]
+    if children and not _skipped_in_check_mode(node.get("when")):
+        for k in children:
+            _check_mode_off_tasks(node[k], off, out)
+    elif off and not children:
+        out.append(node)   # a role entry (`- role: x`) with check_mode: false has no module: never a read
+
+
+def yaml_data(path: Path):
+    """A YAML file as data (yq), within the hook's time budget."""
+    res = subprocess.run([hmlib.yq_bin(), "-o=json", ".", str(path)], capture_output=True, text=True,
+                         timeout=time_left(10))
+    if res.returncode != 0:
+        raise ValueError(res.stderr.strip())
+    return json.loads(res.stdout or "null")
+
+
+def playbook_check_mode(playbook: Path, repo: Path, ctx: "ReadContext | None" = None) -> tuple[str, set] | None:
+    """Whether `ansible-playbook --check` of this playbook only reads, judged from the playbook, the files it imports
+    or includes, and every local role whose name it (or a scanned file) mentions. None: something may change (a
+    check_mode: false task that isn't a read, a pipe lookup, an include that is templated or can't be found).
+    Otherwise ("pure" — nothing runs outside check mode — or "reads" — check_mode: false tasks that only read, so
+    extra vars are limited; the labels of the REVIEWED_CHECK_MODE_READS files used)."""
     roots = [d / "roles" for d in [playbook.parent, *playbook.parents] if d.is_relative_to(repo)]
     roles = {r.name: r for d in roots if d.is_dir() for r in d.iterdir() if r.is_dir()}
     todo, seen, scanned_roles = [playbook], set(), set()
+    state, labels = "pure", set()
     while todo:
         f = todo.pop()
         if f in seen:
             continue
         seen.add(f)
         if len(seen) > PLAYBOOK_SCAN_LIMIT:
-            return False
+            return None
         try:
             text = read_regular(f, 2_000_000)
         except OSError:
-            return False
-        if CHECK_MODE_OFF_RE.search(text) or PIPE_LOOKUP_RE.search(text):
-            return False
+            return None
+        if PIPE_LOOKUP_RE.search(text):
+            return None
+        if CHECK_MODE_OFF_RE.search(text):
+            if f.suffix not in (".yml", ".yaml"):
+                return None
+            label = REVIEWED_CHECK_MODE_READS.get(hashlib.sha256(text.encode()).hexdigest())
+            if label:
+                labels.add(label)
+            else:
+                try:
+                    data = yaml_data(f)
+                except (OSError, ValueError, subprocess.SubprocessError, hmlib.ConfigError):
+                    return None
+                off: list = []
+                _check_mode_off_tasks(data, False, off)
+                if not all(task_reads(t, ctx) for t in off):
+                    return None
+            state = "reads"
         if f.suffix not in (".yml", ".yaml"):
             continue
         for m in INCLUDE_RE.finditer(text):
             target = m.group(2).strip().strip("'\"")
             if not target:   # the dict form: `include_tasks:` then `file: x.yml` on a following line
-                nxt = re.match(r"(?:\s*\n)*\s*file\s*:\s*(\S+)", text[m.end():])
-                target = nxt.group(1).strip("'\"") if nxt else ""
-            if not target or "{{" in target:
-                return False
+                nxt = re.match(r"(?:[ \t]*\n)*[ \t]*file[ \t]*:[ \t]*(.+)", text[m.end():])
+                target = nxt.group(1).strip().strip("'\"") if nxt else ""
+            if "{{" in target:   # in a role, whose files are all scanned: fine when it names one of them
+                role_dir = next((roles[n] for n in scanned_roles if f.is_relative_to(roles[n])), None)
+                pattern = JINJA_EXPR_RE.sub("*", target)
+                if role_dir is None or ".." in pattern or pattern.startswith("/") or "{%" in pattern \
+                        or not glob.glob(os.path.join(glob.escape(str(f.parent)), pattern)):
+                    return None
+                continue
+            if not target:
+                return None
             found = next((c for c in (f.parent / target, playbook.parent / target, f.parent.parent / "tasks" / target)
                           if c.is_file()), None)
             if found is None:
-                return False
+                return None
             todo.append(found)
         for name, d in roles.items():
             if name not in scanned_roles and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text):
                 scanned_roles.add(name)
-                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")]
+                todo += [p for p in d.rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".j2", ".json")
+                         and "molecule" not in p.relative_to(d).parts]   # role tests: no part of a run
+    return state, labels
+
+
+def check_safe_playbook(playbook: Path, repo: Path, ctx: "ReadContext | None" = None) -> bool:
+    return playbook_check_mode(playbook, repo, ctx) is not None
+
+
+# extra vars a playbook whose check_mode: false tasks only read may take: they select hosts or switch a read on, never
+# a command (those vars are the playbook's own); values without spaces or shell characters
+CHECK_MODE_EXTRA_VARS = {"target": r"[\w.,:!&*@-]+", "proxmox_node": r"[\w.-]+", "proxmox_patch_node": r"[\w.-]+",
+                         "vmid": r"\d+", "security_only": r"\w+", "hm_collect_state": r"\w+",
+                         "hm_parity_check": r"\w+", "config_serial": r"[\w%]+"}
+
+# routeros-command.yml: the read-only commands its header lists, and nothing that prints a secret
+_ROS_SAFE = r"[^;{}\[\]$]*"
+ROUTEROS_PLAY_READ_RE = re.compile(
+    rf"(/[a-z0-9 /-]+[ /]print(?!.*\b(file=|follow|interval=)){_ROS_SAFE}"
+    rf"|/export( (terse|compact|verbose|hide-sensitive))*"
+    rf"|/ping {_ROS_SAFE}\bcount=\d+{_ROS_SAFE}|/tool traceroute {_ROS_SAFE}\bcount=\d+{_ROS_SAFE}"
+    rf"|/tool torch {_ROS_SAFE}\bduration=\d+[smh]?{_ROS_SAFE}"
+    rf"|/interface (ethernet )?monitor(-traffic)? {_ROS_SAFE}\bonce\b{_ROS_SAFE})")
+
+
+def routeros_play_read(commands) -> bool:
+    return isinstance(commands, list) and bool(commands) and all(
+        isinstance(c, str) and ROUTEROS_PLAY_READ_RE.fullmatch(c) and not ROUTEROS_DENY_RE.search(c)
+        and "show-sensitive" not in c for c in commands)
+
+
+def extra_vars_ok(values: list[str], state: str, labels: set) -> bool:
+    """The -e values of an ansible-playbook run judged read-only: none touches check mode or connection variables;
+    when check_mode: false tasks run, only CHECK_MODE_EXTRA_VARS (and routeros-command.yml's routeros_commands,
+    every one a read)."""
+    for value in values:
+        if re.search(r"check_mode|ansible_", value):
+            return False
+        if state == "pure":
+            continue
+        if value.lstrip().startswith("{"):
+            try:
+                data = json.loads(value)
+            except ValueError:
+                return False
+            if not (isinstance(data, dict) and set(data) == {"routeros_commands"}
+                    and ROUTEROS_COMMAND_PLAYBOOK in labels and routeros_play_read(data["routeros_commands"])):
+                return False
+            continue
+        for pair in value.split():
+            key, eq, val = pair.partition("=")
+            if not eq or key not in CHECK_MODE_EXTRA_VARS or not re.fullmatch(CHECK_MODE_EXTRA_VARS[key], val):
+                return False
     return True
 
 
@@ -2460,6 +2746,7 @@ def _kubectl(args: list[str], ctx: ReadContext) -> bool:
 
 # files a remote read may print: logs, kernel state and a few system files; never keys, passwords or the environment
 REMOTE_FILES_OK = ("/var/log/", "/proc/", "/sys/", "/etc/pve/", "/etc/apt/sources.list", "/etc/os-release",
+                   "/etc/ssh/sshd_config", "/etc/sudoers",
                    "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/fstab", "/etc/network/interfaces",
                    "/etc/debian_version", "/etc/redhat-release", "/etc/timezone")
 REMOTE_FILES_DENY_RE = re.compile(r"(?i)priv|secret|passw|token|credential|key|\.pem|\.psk|shadow|environ|auth|"
@@ -2514,7 +2801,27 @@ def _ip(words: list[str], globs: list[bool]) -> bool:
     return bool(pos) and pos[0] in objects and not set(pos) & changes
 
 
+def _sh_c(words: list[str], globs: list[bool]) -> bool:
+    """sh -c '<a command that only reads>' (no arguments after it)."""
+    return len(words) == 2 and words[0] == "-c" and remote_readonly(words[1], None)
+
+
+def _pct(words: list[str], globs: list[bool]) -> bool:
+    """pct list|config|status|…, or pct exec <id> -- <a command that only reads> (inside the container)."""
+    if words[:1] == ["exec"] and len(words) > 3 and words[2] == "--":
+        check = REMOTE_READS.get(Path(words[3]).name)
+        return check is not None and check(words[4:], globs[4:])
+    return _verbs("list", "config", "status", "pending", "listsnapshot", "df")(words, globs)
+
+
 def _systemctl(words: list[str], globs: list[bool]) -> bool:
+    """Status and lists; `show` only with -p/--property (all properties include Environment=)."""
+    if words[:1] == ["show"]:
+        props = [w.partition("=")[2] or None for w in words if w.startswith("--property")] + \
+            [words[i + 1] for i, w in enumerate(words[:-1]) if w == "-p"]
+        rest = [w for i, w in enumerate(words[1:], 1) if w.startswith("-") and w != "-p" and not w.startswith(
+            "--property") and w != "--value" and words[i - 1] != "-p"]
+        return bool(props) and all(p and not re.search(r"(?i)environment|exec", p) for p in props) and not rest
     return _verbs("status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-unit-files",
                   "list-sockets", "list-dependencies")(words, globs)
 
@@ -2564,7 +2871,10 @@ def _local(check):
     return lambda words, globs: check(words, None)
 
 
-ROUTEROS_DENY_RE = re.compile(r"(?i)file|show-sensitive|secret|passw|key|security|interval|follow")
+# also menus whose print shows a secret to a user with the sensitive policy (hotspot and User Manager users,
+# WireGuard keys, IPsec identities, SNMP communities)
+ROUTEROS_DENY_RE = re.compile(r"(?i)file|show-sensitive|secret|passw|key|security|interval|follow|hotspot|"
+                              r"user-manager|wireguard|ipsec|community")
 
 
 def routeros_read(words: list[str]) -> bool:
@@ -2595,13 +2905,29 @@ REMOTE_READS = {
     "lsblk": _remote_any, "lscpu": _remote_any, "lspci": _remote_any, "lsusb": _remote_any, "nproc": _remote_any,
     "ps": _ps, "w": _remote_any, "who": _remote_any, "last": _remote_any, "ss": _remote_any,
     "netstat": _remote_any, "ip": _ip, "systemctl": _systemctl, "journalctl": _journalctl,
-    "qm": _verbs("list", "config", "status", "pending", "listsnapshot"),
-    "pct": _verbs("list", "config", "status", "pending", "listsnapshot", "df"),
+    "qm": _verbs("list", "config", "status", "pending", "listsnapshot"), "pct": _pct,
     "pvesh": _pvesh, "pvecm": _verbs("status", "nodes"), "pveversion": _remote_any,
     "pvesm": _verbs("status", "list"), "ha-manager": _verbs("status", "config"),
     "zpool": _verbs("status", "list", "iostat", "get"), "zfs": _verbs("list", "get"),
-    "docker": _verbs("ps", "images", "version"), "dpkg": lambda w, g: bool(w) and w[0] in ("-l", "--list", "-s", "-L"),
+    "docker": _verbs("ps", "images", "version"),
+    "dpkg": lambda w, g: bool(w) and w[0] in ("-l", "--list", "-s", "-L", "--audit", "-C"),
     "apt": _verbs("list", "policy"), "apt-cache": _verbs("policy", "show", "search"),
+    "apt-mark": _verbs("showhold", "showauto", "showmanual"), "ufw": lambda w, g: w[:1] == ["status"],
+    "sshd": lambda w, g: w in (["-T"], ["-t"]), "lvs": _remote_any, "vgs": _remote_any, "pvs": _remote_any,
+    "needs-restarting": lambda w, g: w in ([], ["-r"], ["-s"]), "test": _remote_any,
+    "sh": _sh_c, "bash": _sh_c, "command": lambda w, g: bool(w) and w[0] in ("-v", "-V"),
+    "firewall-cmd": lambda w, g: bool(w) and all(re.fullmatch(r"--(state|list-[\w-]+|get-[\w-]+|query-[\w-]+(=\S+)?|"
+                                                              r"zone=[\w-]+|permanent)", a) for a in w),
+    "printenv": lambda w, g: bool(w) and all(re.fullmatch(r"SSH_(CLIENT|CONNECTION|TTY)", a) for a in w),
+    "nft": lambda w, g: _options_ok(w, ("-f", "--file", "-i", "--interactive"))
+    and [a for a in w if not a.startswith("-")][:1] == ["list"],
+    "aa-status": _remote_any, "getenforce": _remote_none, "sestatus": _remote_any, "findmnt": _remote_any,
+    "blkid": _remote_any, "pacman": lambda w, g: bool(w) and re.fullmatch(r"-Q\w*", w[0]) is not None,
+    "zypper": lambda w, g: [a for a in w if not a.startswith("-")][:1] in (
+        ["locks"], ["ll"], ["search"], ["se"], ["info"], ["if"], ["list-updates"], ["lu"], ["repos"], ["lr"]),
+    "swapon": lambda w, g: any(a.startswith("--show") or a == "-s" for a in w),
+    "readlink": _remote_any, "getent": lambda w, g: bool(w) and w[0] in ("passwd", "group", "hosts"),
+    "rpm": lambda w, g: bool(w) and re.fullmatch(r"-q\w*", w[0]) is not None,
     "smartctl": _smartctl, "sensors": _remote_none, "timedatectl": _verbs("status", "show"),
     "hostnamectl": lambda w, g: not w or w == ["status"], "kubectl": lambda w, g: _kubectl(w, None),
 }
