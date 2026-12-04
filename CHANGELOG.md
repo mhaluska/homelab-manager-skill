@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Follow-up fixes to 0.74.0: read-only commands from pipx-installed tools run without a prompt, and every
+configuration role now passes its own tests on Debian, Ubuntu and Rocky Linux.
+
+### Fixed
+- **Reads through pipx-installed tools no longer prompt.** A tool installed with `pipx` (for example
+  `ansible-core`, linked from `~/.local/bin`) now counts as an installed program, like one from Homebrew, so its
+  read-only commands are auto-allowed. ([#244](https://github.com/mhaluska/homelab-manager-skill/issues/244))
+- **`hm_mac` leaves AppArmor alone in containers.** An LXC or Docker guest uses the host's kernel and profiles, so
+  the role now reports that and changes nothing there; on EL, where AppArmor isn't packaged, it skips it too.
+  ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+- **The role tests run in CI.** Molecule checks for all 17 configuration roles now pass on Debian 12 and 13, Ubuntu
+  24.04 and Rocky Linux 9; the `hm_logging` README notes that Ubuntu's `/var/log` needs `su root syslog` in a
+  logrotate entry. ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+
 ## 0.74.0 — 2026-12-04
 
 Your homelab as code, much further: Linux hosts get desired state and a compliance report, MikroTik routers and every
