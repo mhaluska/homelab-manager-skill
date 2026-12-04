@@ -78,7 +78,13 @@ COMPONENTS = {
                  "ansible/playbooks/dist-upgrade-ubuntu.yml",
                  "ansible/playbooks/tasks/", "ansible/playbooks/vars/",
                  "ansible/playbooks/hooks/vrrp-health.yml",
-                 "ansible/inventory/managed/group_vars/proxmox_nodes.yml", "ansible/roles/"]),
+                 "ansible/inventory/managed/group_vars/proxmox_nodes.yml", "ansible/roles/",
+                 "ansible/ownership.yml", "ansible/playbooks/config.yml",
+                 "ansible/inventory/managed/group_vars/os_debian.yml",
+                 "ansible/inventory/managed/group_vars/os_redhat.yml",
+                 "ansible/inventory/managed/group_vars/os_suse.yml",
+                 "ansible/inventory/managed/group_vars/os_alpine.yml",
+                 "ansible/inventory/managed/group_vars/os_archlinux.yml"]),
     "discovery": ("Network discovery with nmap in authorized ranges", [], []),
     "windows": ("Windows hosts (Ansible over OpenSSH)", ["ansible"], ["ansible/inventory/managed/group_vars/windows.yml",
                                                                          "ansible/playbooks/patch-windows.yml"]),
@@ -100,7 +106,7 @@ COMPONENTS = {
 # Top-level homelab.yaml sections of a component: --add-components inserts the template's (with its comments) into a
 # repo that lacks them (GitHub issue #176).
 SECTIONS = {"proxmox": ["proxmox", "vmid_ranges", "opentofu"], "templates": ["templates"],
-            "ansible": ["ansible", "clusters"], "discovery": ["discovery"], "monitoring": ["zabbix"]}
+            "ansible": ["ansible", "clusters", "config_management"], "discovery": ["discovery"], "monitoring": ["zabbix"]}
 DEFAULT_ENV = "tofu/environments/homelab/"
 CORE = ["homelab.yaml", "README.md", "CLAUDE.md", "skill_issues.md", ".gitignore", ".claude/", "docs/README.md",
         "docs/decisions.md", "docs/recovery.md", "scripts/", "discovery/"]

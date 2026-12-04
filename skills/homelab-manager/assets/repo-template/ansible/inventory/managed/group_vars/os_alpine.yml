@@ -1,0 +1,7 @@
+# Configuration data for every Alpine Linux host (OpenRC, apk; references/config-management.md "Data").
+# Merge order: group_vars/all, site_<name>, os_alpine (this file), host_vars/<host>; later wins.
+# playbooks/config.yml puts each host in its os_<family> group from its facts. Only the classes ansible/ownership.yml
+# gives to the skill are applied. Everything here is commented out: an empty file changes nothing. Examples:
+# hm_packages_present: [chrony]
+# hm_services:
+#   - {name: chronyd, state: started, enabled: true}

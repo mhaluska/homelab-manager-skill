@@ -1,0 +1,18 @@
+---
+# Read-only state for the compliance report (config_plan.py; references/config-management.md "Compliance"):
+# installed packages, services, and the backup role's freshness marker. Imported by playbooks/config.yml when
+# hm_collect_state is true; check-mode safe, changes nothing.
+- name: "Config state: packages"
+  ansible.builtin.package_facts:
+  failed_when: false
+
+- name: "Config state: services"
+  ansible.builtin.service_facts:
+  failed_when: false
+
+- name: "Config state: backup marker"
+  ansible.builtin.slurp:
+    src: /var/lib/hm-backup/last-success
+  register: hm_state_backup
+  failed_when: false
+  when: "'backup' in hm_owned_classes"

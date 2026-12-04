@@ -6,6 +6,10 @@ collections:
     version: ">=2.0.0,<3.0.0"
   - name: community.general        # redfish_info / redfish_command (bmc-info.yml)
     version: ">=13.0.0,<15.0.0"
+  - name: community.crypto         # certificates: ACME, internal CA trust (roles/hm_certificates, config.yml)
+    version: ">=3.0.0,<4.0.0"
+  - name: devsec.hardening         # os and ssh hardening (roles/hm_hardening, config.yml)
+    version: ">=11.0.0,<12.0.0"
   - name: ansible.windows
     version: ">=3.0.0,<4.0.0"
   - name: community.windows
