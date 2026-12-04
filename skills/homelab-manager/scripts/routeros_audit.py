@@ -22,7 +22,9 @@ ignored on CHR, and a command that fails doesn't stop the others.
 
 Collects identity, resource, routerboard, package update status, licence, interfaces, addresses, bridges
 and VLANs, IP services, users, the MAC server, neighbour discovery and the NAT rules (port forwards, listed in
-OVERVIEW.md) and the firewall filter rules. Flags: plain-text services enabled
+OVERVIEW.md), the firewall filter rules, interface list members, bridge ports and the NTP client; on a device with a
+wlan/wifi interface also its Wi-Fi interfaces and security profiles (legacy wireless, wifi or wifiwave2, whichever
+menu exists; always with proplist=, so pre-shared keys never leave the device). Flags: plain-text services enabled
 (telnet, ftp, www, api), ssh/winbox/www-ssl/api-ssl open to any address, the MAC server, MAC Winbox or
 neighbour discovery on all interfaces, RouterBOOT
 firmware behind the installed RouterOS, an update RouterOS already knows about (no check is triggered), low
@@ -31,7 +33,13 @@ an `info`; larger flash under 10 % or 5 MiB is `low` — GitHub issue #112), the
 the devices. Compared with the fleet (the devices of this run and those already in routeros.json, GitHub issue
 #159): a device behind the newest RouterOS another device on its channel runs or was offered, whose own update
 check is missing or stale (`behind-fleet-<version>`, low), and a user name whose group differs between devices
-(`user-group-drift-<name>`, info: a shared service account with more rights on one device). Merges per-device data into discovery/routeros.json (unless --no-write) and prints a Markdown
+(`user-group-drift-<name>`, info: a shared service account with more rights on one device). Firewall structure,
+accounts, Wi-Fi and time (GitHub issue #255): an interface list used by `in-interface-list` drop rules that holds a
+bridge port instead of its bridge (high), an input chain with rules but no drop for the rest (high; jumps followed,
+a device without input rules is left alone), input accepts by source list or address on every port and forward
+accepts from a tunnel to any destination (medium, one key per list, address or interface), users in group full
+other than the inventory user and accounts that never logged in (low), SSIDs on different bridges sharing a
+security profile, WPA1/TKIP (medium), management frame protection off and the NTP client off (low). Merges per-device data into discovery/routeros.json (unless --no-write) and prints a Markdown
 report. A service open to any address shows how the IPv4 input chain treats new connections to its port, as
 evidence; the severity stays (GitHub issue #138). Everything a device returns is UNTRUSTED data. Each finding has a stable key (`ssh-any-address`,
 `plaintext-www`, `default-admin`, `update-7.20.1`, …); the host or group var `routeros_audit_accept: [keys]` marks
@@ -84,7 +92,31 @@ COMMANDS = {
     "discovery": ("/ip neighbor discovery-settings print without-paging", False),
     "nat": ("/ip firewall nat print terse without-paging", True),   # port forwards in OVERVIEW.md (GitHub #89)
     "filter": ("/ip firewall filter print terse without-paging", True),   # input chain evidence (GitHub #138)
+    # firewall structure, accounts, time (GitHub issue #255)
+    "list_members": ("/interface list member print terse without-paging", True),
+    "bridge_ports": ("/interface bridge port print terse without-paging", True),
+    "ntp": ("/system ntp client print without-paging", False),
 }
+# Wi-Fi (GitHub issue #255): read only on a device with a wlan/wifi interface, from whichever menu it has; a menu
+# it lacks is absent, not an error. Always with proplist=, so pre-shared keys never leave the device. Each section
+# lists its commands in order: the next one runs when the device refuses the one before (a property it lacks).
+_WIFI_IFACE = "name,master-interface,configuration,security,configuration.ssid,configuration.mode"
+_WIFI_SEC = "authentication-types,encryption,management-protection"
+WIRELESS_COMMANDS = {
+    "wireless": ["/interface wireless print terse without-paging proplist=name,ssid,mode,security-profile,master-interface"],
+    "wireless_security": ["/interface wireless security-profiles print terse without-paging "
+                          "proplist=name,mode,authentication-types,unicast-ciphers,group-ciphers,management-protection"],
+    **{f"{menu}{part}": [f"/interface {menu}{path} print terse without-paging proplist={full}",
+                         f"/interface {menu}{path} print terse without-paging proplist={short}"]
+       for menu in ("wifi", "wifiwave2")
+       for part, path, full, short in (
+           ("", "", _WIFI_IFACE + "," + ",".join("security." + x for x in _WIFI_SEC.split(",")),
+            "name,master-interface,configuration,security"),
+           ("_configuration", " configuration",
+            "name,ssid,mode,security," + ",".join("security." + x for x in _WIFI_SEC.split(",")), "name,ssid,mode,security"),
+           ("_security", " security", "name," + _WIFI_SEC, "name,authentication-types"))},
+}
+WIRELESS_TYPES = re.compile(r"^(wlan|wifi\w*)$")
 LEASE_COMMANDS = {   # --leases (GitHub issue #100): names for unknown scanned addresses
     "leases": ("/ip dhcp-server lease print terse without-paging", True),
     "arp": ("/ip arp print terse without-paging", True),
@@ -318,11 +350,14 @@ BATCH_MARK = re.compile(r"^==hm:(\w+)==\s*$")
 BATCH_ERROR = "==hm-error=="
 
 
+def quoted(cmd: str) -> str:
+    """A command as a RouterOS string literal's content: `\\`, `"` and `$` escaped."""
+    return cmd.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+
+
 def batch_script(sections: dict) -> str:
     """One RouterOS script that prints every section after a `==hm:<section>==` marker (GitHub issue #131).
     `:parse` compiles the command at run time, so a command the device lacks is caught by its own on-error."""
-    def quoted(cmd: str) -> str:
-        return cmd.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
     return "\n".join(f':put "==hm:{name}=="\n:do {{ [:parse "{quoted(cmd)}"] }} on-error={{ :put "{BATCH_ERROR}" }}'
                      for name, (cmd, _) in sections.items())
 
@@ -339,6 +374,44 @@ def split_batch(out: str) -> dict[str, str]:
         elif cur is not None:
             parts[cur].append(line)
     return {k: "".join(v) for k, v in parts.items()}
+
+
+def wireless_script() -> str:
+    """One script that prints each Wi-Fi section after its marker, trying its commands in order (GitHub issue #255)."""
+    out = []
+    for name, cmds in WIRELESS_COMMANDS.items():
+        body = f':put "{BATCH_ERROR}"'
+        for cmd in reversed(cmds):
+            body = f':do {{ [:parse "{quoted(cmd)}"] }} on-error={{ {body} }}'
+        out += [f':put "==hm:{name}=="', body]
+    return "\n".join(out)
+
+
+def has_wireless(dev: dict) -> bool:
+    return any(WIRELESS_TYPES.match(str(r.get("type") or "")) for r in dev.get("interfaces") or [])
+
+
+def collect_wireless(host: str, user: str | None, port: int, timeout: int, runner, dev: dict, batch: bool = True) -> None:
+    """The Wi-Fi sections into dev, on a device with a wlan/wifi interface; a menu the device lacks stays out."""
+    if not has_wireless(dev):
+        return
+    if batch:
+        ok, out = runner(host, user, port, timeout, wireless_script())
+        parts = split_batch(out) if ok else {}
+        if not ok:
+            dev["errors"]["wireless"] = out
+        for name in WIRELESS_COMMANDS:
+            text = parts.get(name)
+            if text is not None and BATCH_ERROR not in text and not ros_error(text):
+                dev[name] = parse_terse(text)
+        if not ok or parts:
+            return
+    for name, cmds in WIRELESS_COMMANDS.items():   # no batch: one connection per command
+        for cmd in cmds:
+            ok, text = runner(host, user, port, timeout, cmd)
+            if ok:
+                dev[name] = parse_terse(text)
+                break
 
 
 def collect(host: str, user: str | None, port: int, timeout: int, runner=ssh_run, leases: bool = False,
@@ -380,7 +453,9 @@ def collect(host: str, user: str | None, port: int, timeout: int, runner=ssh_run
             dev[section] = parse_terse(text) if terse else parse_detail(text)
         else:
             dev["errors"][section] = text
-    return {k: dev[k] for k in ("host", "user", "errors", "reachable", *sections) if k in dev}
+    if "interfaces" in sections:
+        collect_wireless(host, user, port, timeout, runner, dev)
+    return {k: dev[k] for k in ("host", "user", "errors", "reachable", *sections, *WIRELESS_COMMANDS) if k in dev}
 
 
 def collect_each(host: str, user: str | None, port: int, timeout: int, runner, sections: dict) -> dict:
@@ -403,6 +478,8 @@ def collect_each(host: str, user: str | None, port: int, timeout: int, runner, s
             dev[section] = parse_terse(out) if terse else parse_detail(out)
         else:
             dev["errors"][section] = out
+    if "interfaces" in sections:
+        collect_wireless(host, user, port, timeout, runner, dev, batch=False)
     return dev
 
 
@@ -476,6 +553,7 @@ def keyed_findings(dev: dict, today: dt.date | None = None, min_free: float = MI
     for row in dev.get("users") or []:
         if row.get("name") == "admin" and enabled(row):
             out.append(("default-admin", "low", "default user `admin` is enabled: use named accounts and disable it"))
+    out += structure_findings(dev)
     lic = dev.get("license") or {}
     if is_chr(res):
         level = lic.get("level", "?")
@@ -613,6 +691,261 @@ def open_management(dev: dict) -> list[str]:
     """Management services enabled without an address limit (GitHub issue #80); live connections (D) don't count."""
     return [r.get("name") for r in ip_services(dev) if r.get("name") in MANAGEMENT and enabled(r)
             and not svc_ranges(r)]
+
+
+# --------------------------------------------------------------------------- firewall structure, accounts, Wi-Fi, time
+# (GitHub issue #255). Only from sections that were read: data from before these existed gives no finding.
+
+FIREWALL_DROPS = ("drop", "reject", "tarpit")
+POLICY_MATCHERS = {"in-interface", "in-interface-list", "connection-state", "connection-nat-state"}
+PORTLESS = {"icmp", "1", "icmpv6", "58", "gre", "47", "ipsec-esp", "50", "ipsec-ah", "51", "ipv6-encap", "41",
+            "ipencap", "4", "ospf", "89", "vrrp", "112", "igmp", "2", "pim", "103", "l2tp", "115", "sctp", "132"}
+TUNNEL_TYPES = re.compile(r"^(wg|wireguard|zerotier|vxlan|ipip|eoip|gre|6to4)\b|tunnel$|^(ovpn|l2tp|pptp|sstp)-(in|out)$")
+DESTINATION = ("dst-address", "dst-address-list", "out-interface", "out-interface-list", "dst-address-type")
+
+
+def key_part(value) -> str:
+    """A device-supplied name as part of a finding key: lower case, letters, digits and ._- only."""
+    return re.sub(r"[^a-z0-9._]+", "-", str(value or "").lower()).strip("-")[:40] or "unnamed"
+
+
+RULE_META = {"chain", "action", "comment", "log", "log-prefix", "disabled", "jump-target", "reject-with", "address-list",
+             "address-list-timeout", "bytes", "packets", "hw-offload", "_flags"}
+
+
+def matchers(rule: dict) -> dict:
+    """The conditions of a firewall rule (what it matches on), without action, comments, counters and flags."""
+    return {k: v for k, v in rule.items() if k not in RULE_META and v not in ("", None)}
+
+
+def new_connections(rule: dict) -> bool:
+    """Whether a rule's connection-state matcher lets new connections through (no matcher: yes)."""
+    states = str(rule.get("connection-state") or "")
+    return not states or ("new" in states.lstrip("!").split(",")) != states.startswith("!")
+
+
+def policy_drop(rule: dict) -> bool:
+    """A drop for whole interfaces or everything (`drop in-interface-list=!LAN`, `drop`), not for one kind of
+    traffic: what makes the end of the input chain a drop. A negated source limit (`src-address-list=!mgmt`) counts."""
+    if not enabled(rule) or rule.get("action") not in FIREWALL_DROPS or not new_connections(rule):
+        return False
+    for k, v in matchers(rule).items():
+        if k in POLICY_MATCHERS or (k in ("src-address", "src-address-list") and str(v).startswith("!")):
+            continue
+        return False
+    return True
+
+
+def input_chains(rules: list[dict]) -> list[str]:
+    """input and every chain it jumps to (followed through further jumps)."""
+    seen, todo = [], ["input"]
+    while todo:
+        c = todo.pop(0)
+        if c in seen:
+            continue
+        seen.append(c)
+        todo += [str(r.get("jump-target")) for r in rules if r.get("chain") == c and enabled(r)
+                 and r.get("action") == "jump" and r.get("jump-target")]
+    return seen
+
+
+def input_default_drop(dev: dict) -> list[tuple[str, str, str]]:
+    """Input chain with rules but no drop for the rest (GitHub issue #255): a device without input rules (a switch,
+    an AP) is left alone, and a drop in a chain input jumps to counts."""
+    rules = dev.get("filter")
+    if not rules or "filter" in (dev.get("errors") or {}):
+        return []
+    ins = [r for r in rules if r.get("chain") == "input"]
+    if not any(enabled(r) for r in ins):
+        return []
+    chains = input_chains(rules)
+    if any(policy_drop(r) for r in rules if r.get("chain") in chains):
+        return []
+    off = [r for r in rules if r.get("chain") in chains and not enabled(r)
+           and policy_drop({**r, "_flags": "", "disabled": "no"})]
+    why = (f" (a disabled rule would: `{clean(off[0].get('comment') or 'drop ' + ' '.join(f'{k}={v}' for k, v in matchers(off[0]).items()), 60)}`)"
+           if off else "")
+    return [("input-no-final-drop", "high",
+             "the IPv4 input chain ends without a drop for the rest: whatever no rule names reaches the router's "
+             f"own services from every interface{why}: end it with a drop (e.g. `drop in-interface-list=!LAN`) after the "
+             "accepts it needs")]
+
+
+def bridge_port_in_list(dev: dict) -> list[tuple[str, str, str]]:
+    """An interface list used by in-interface-list drop rules that holds a bridge port, not its bridge (GitHub issue
+    #255): routed traffic comes in on the bridge, so those rules never match it."""
+    members, ports, rules = dev.get("list_members"), dev.get("bridge_ports"), dev.get("filter")
+    if members is None or ports is None or not rules:
+        return []
+    bridge_of = {str(p.get("interface")): str(p.get("bridge")) for p in ports if enabled(p) and p.get("interface")}
+    used: dict[str, int] = {}
+    for r in rules:
+        lst = str(r.get("in-interface-list") or "")
+        if enabled(r) and r.get("action") in FIREWALL_DROPS and lst and not lst.startswith("!"):
+            used[lst] = used.get(lst, 0) + 1
+    out = []
+    for lst, n in used.items():
+        names = {str(m.get("interface")) for m in members if enabled(m) and m.get("list") == lst}
+        for m in sorted(names):
+            br = bridge_of.get(m)
+            if br and br not in names:
+                out.append((f"list-bridge-port-{key_part(lst)}-{key_part(m)}", "high",
+                            f"interface list `{clean(lst, 30)}` holds `{clean(m, 30)}`, a port of bridge `{clean(br, 30)}`, "
+                            f"not the bridge: routed traffic from it comes in on `{clean(br, 30)}`, so the {n} "
+                            f"`in-interface-list={clean(lst, 30)}` drop rule(s) never match it. Put the bridge (or the "
+                            "interface that holds the address) in the list instead; only bridged traffic, with "
+                            "`/interface bridge settings use-ip-firewall=yes`, is seen with the port"))
+    return out
+
+
+def open_accepts(dev: dict) -> list[tuple[str, str, str]]:
+    """Input accepts by source address or list with no port limit, and forward accepts from a tunnel with no
+    destination limit (GitHub issue #255): one finding per list, address or interface, so each can be accepted."""
+    rules = dev.get("filter")
+    if not rules or "filter" in (dev.get("errors") or {}):
+        return []
+    types = {str(i.get("name")): str(i.get("type") or "") for i in dev.get("interfaces") or []}
+    members: dict[str, set] = {}
+    for m in dev.get("list_members") or []:
+        if enabled(m):
+            members.setdefault(str(m.get("list")), set()).add(str(m.get("interface")))
+    tunnel = lambda i: bool(TUNNEL_TYPES.search(types.get(i, "")))
+    found: dict[str, tuple[str, str, str]] = {}
+    for r in rules:
+        if not enabled(r) or (r.get("action") or "accept") != "accept" or not new_connections(r):
+            continue
+        proto = str(r.get("protocol") or "").lower()
+        if r.get("chain") == "input" and not r.get("dst-port") and not r.get("port") and proto not in PORTLESS:
+            for field, kind in (("src-address-list", "list"), ("src-address", "address")):
+                v = r.get(field)
+                if v:
+                    k = f"input-accept-{kind}-{key_part(v)}"
+                    found.setdefault(k, (k, "medium", f"the input chain accepts {'' if not proto else proto + ' '}"
+                                     f"connections from {kind} `{clean(v, 40)}` to every port of the router"
+                                     + (f" (`{clean(r.get('comment'), 40)}`)" if r.get("comment") else "")
+                                     + ": limit the rule to the ports it is for (e.g. ssh, winbox) — or accept the "
+                                     "key if that source manages the router"))
+        if r.get("chain") == "forward" and not any(r.get(x) for x in DESTINATION):
+            iface, lst = str(r.get("in-interface") or ""), str(r.get("in-interface-list") or "")
+            tun = None
+            if iface and not iface.startswith("!") and tunnel(iface):
+                tun = iface
+            elif lst and not lst.startswith("!") and members.get(lst) and all(tunnel(i) for i in members[lst]):
+                tun = lst
+            if tun:
+                k = f"forward-accept-tunnel-{key_part(tun)}"
+                found.setdefault(k, (k, "medium", f"the forward chain accepts everything from tunnel "
+                                     f"{'interface' if tun == iface else 'list'} `{clean(tun, 30)}` to any destination"
+                                     + (f" (`{clean(r.get('comment'), 40)}`)" if r.get("comment") else "")
+                                     + ": limit it to the networks and ports the other side needs"))
+    return list(found.values())
+
+
+def account_findings(dev: dict) -> list[tuple[str, str, str]]:
+    """Users in group full other than the inventory user (default admin aside: default-admin) and accounts that never
+    logged in (GitHub issue #255)."""
+    me = re.sub(r"\+.*$", "", str(dev.get("user") or ""))
+    users = dev.get("users") or []
+    known = any("last-logged-in" in u for u in users)   # RouterOS 6 and older data have no last login
+    out = []
+    for u in users:
+        name = str(u.get("name") or "")
+        if not name or not enabled(u):
+            continue
+        if u.get("group") == "full" and name not in (me, "admin") and me:
+            out.append((f"full-user-{key_part(name)}", "low",
+                        f"user `{clean(name, 30)}` has group `full` (every right): give it the smallest group it needs, "
+                        "or accept the key for a named admin"))
+        if known and name != me and not u.get("last-logged-in"):
+            out.append((f"never-logged-in-{key_part(name)}", "low",
+                        f"user `{clean(name, 30)}` (group `{clean(u.get('group'), 20)}`) never logged in: remove or "
+                        "disable it if nobody uses it (an API user that only applies changes may not have yet)"))
+    return out
+
+
+def wireless_networks(dev: dict) -> list[dict]:
+    """[{iface, ssid, bridge, profile, auth, ciphers, mgmt}] of the enabled AP interfaces, from the legacy wireless
+    menu or wifi/wifiwave2 (profile None: security set on the interface itself)."""
+    bridge_of = {str(p.get("interface")): str(p.get("bridge")) for p in dev.get("bridge_ports") or [] if enabled(p)}
+    out = []
+    profiles = {str(p.get("name")): p for p in dev.get("wireless_security") or []}
+    for r in dev.get("wireless") or []:
+        if not enabled(r) or str(r.get("mode") or "").startswith("station"):
+            continue
+        name, prof = str(r.get("name")), str(r.get("security-profile") or "default")
+        p = profiles.get(prof, {})
+        if str(p.get("mode") or "") == "none":
+            continue   # open network: no key to share
+        out.append({"iface": name, "ssid": r.get("ssid"), "bridge": bridge_of.get(name), "profile": prof,
+                    "auth": p.get("authentication-types"),
+                    "ciphers": ",".join(x for x in (p.get("unicast-ciphers"), p.get("group-ciphers")) if x),
+                    "mgmt": p.get("management-protection")})
+    for menu in ("wifi", "wifiwave2"):
+        confs = {str(c.get("name")): c for c in dev.get(f"{menu}_configuration") or []}
+        secs = {str(c.get("name")): c for c in dev.get(f"{menu}_security") or []}
+        for r in dev.get(menu) or []:
+            if not enabled(r):
+                continue
+            c = confs.get(str(r.get("configuration") or ""), {})
+            if str(r.get("configuration.mode") or c.get("mode") or "ap").startswith("station"):
+                continue
+            prof = r.get("security") or c.get("security") or None
+            sec = secs.get(str(prof), {}) if prof else {}
+
+            def pick(field, r=r, c=c, sec=sec):
+                return r.get("security." + field) or c.get("security." + field) or sec.get(field)
+            name = str(r.get("name"))
+            out.append({"iface": name, "ssid": r.get("configuration.ssid") or c.get("ssid"),
+                        "bridge": bridge_of.get(name), "profile": prof, "auth": pick("authentication-types"),
+                        "ciphers": pick("encryption"), "mgmt": pick("management-protection")})
+    return out
+
+
+def wireless_findings(dev: dict) -> list[tuple[str, str, str]]:
+    """SSIDs on different bridges sharing one security profile (one key), WPA1/TKIP allowed, management frame
+    protection off (GitHub issue #255)."""
+    nets = wireless_networks(dev)
+    out = []
+    by_prof: dict[str, list[dict]] = {}
+    for n in nets:
+        if n["profile"]:
+            by_prof.setdefault(n["profile"], []).append(n)
+    for prof, ns in by_prof.items():
+        if len({n["bridge"] for n in ns}) > 1 and len({n["ssid"] for n in ns}) > 1:
+            out.append((f"wifi-shared-security-{key_part(prof)}", "medium",
+                        f"SSIDs {', '.join(f'`{clean(n['ssid'], 32)}` ({clean(n['bridge'], 20) if n['bridge'] else 'no bridge'})' for n in ns)} "
+                        f"share security profile `{clean(prof, 30)}`, so one password: whoever may join one network can "
+                        "join the other. Give each network its own profile and key"))
+    seen = set()
+    for n in nets:
+        who = n["profile"] or n["iface"]
+        if who in seen:
+            continue
+        seen.add(who)
+        what = f"security profile `{clean(who, 30)}`" if n["profile"] else f"Wi-Fi interface `{clean(who, 30)}`"
+        auth = {a.strip() for a in str(n["auth"] or "").split(",")}
+        if auth & {"wpa-psk", "wpa-eap"} or "tkip" in str(n["ciphers"] or ""):
+            out.append((f"wifi-wpa1-{key_part(who)}", "medium",
+                        f"{what} still allows WPA1 or TKIP: allow only WPA2/WPA3 with AES (CCMP)"))
+        if str(n["mgmt"] or "") == "disabled":
+            out.append((f"wifi-management-protection-off-{key_part(who)}", "low",
+                        f"{what} has management frame protection off: `allowed` (or `required` with WPA3) stops "
+                        "forged disconnects"))
+    return out
+
+
+def ntp_findings(dev: dict) -> list[tuple[str, str, str]]:
+    ntp = dev.get("ntp")
+    if ntp and str(ntp.get("enabled") or "").lower() in ("no", "false"):
+        return [("ntp-client-off", "low", "NTP client disabled: the clock drifts, and logs, certificates and "
+                 "scheduled jobs depend on it — enable it with the site's NTP servers")]
+    return []
+
+
+def structure_findings(dev: dict) -> list[tuple[str, str, str]]:
+    """The firewall-structure, account, Wi-Fi and time checks (GitHub issue #255)."""
+    return (bridge_port_in_list(dev) + input_default_drop(dev) + open_accepts(dev) + account_findings(dev)
+            + wireless_findings(dev) + ntp_findings(dev))
 
 
 def wide_open(dev: dict) -> bool:

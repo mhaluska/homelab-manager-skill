@@ -184,6 +184,23 @@ in one SSH session (routers may refuse logins that come too quickly one after an
 A service open to any address also shows how the IPv4 input chain treats new connections to its port (the
 deciding rules in order, e.g. `accept in-interface-list=TRUSTED; drop the rest`; jumps are not followed). That is
 evidence for the user to judge, not a verdict: the severity stays, and IPv6 is not covered.
+
+It also checks the firewall's structure, the accounts, Wi-Fi and time (IPv4 only):
+- `list-bridge-port-<list>-<port>` (high): an interface list that `in-interface-list` drop rules use (e.g. WAN)
+  holds a bridge port, not the bridge; routed traffic comes in on the bridge, so those rules never match.
+- `input-no-final-drop` (high): the input chain has rules but no drop for the rest (a drop for whole interfaces such
+  as `in-interface-list=!LAN` counts, also in a chain input jumps to). Switches and APs without input rules are left
+  alone.
+- `input-accept-list-<name>` / `input-accept-address-<addr>` (medium): accepted on every port of the router;
+  `forward-accept-tunnel-<interface>` (medium): everything from a tunnel (WireGuard, IPIP, OpenVPN …) forwarded to
+  any destination. Intended ones (a partner's admin access) are accepted by key.
+- `full-user-<name>` (users in group `full` other than the inventory user; `admin` has `default-admin`) and
+  `never-logged-in-<name>` (low).
+- Wi-Fi, read only on a device with a wlan/wifi interface (legacy `wireless`, `wifi` or `wifiwave2`, whichever exists;
+  pre-shared keys are never read): `wifi-shared-security-<profile>` (SSIDs on different bridges with one key) and
+  `wifi-wpa1-<profile>` (WPA1 or TKIP allowed), medium; `wifi-management-protection-off-<profile>`, low.
+- `ntp-client-off` (low).
+
 Each finding ends with its key (`ssh-any-address`, `plaintext-www`, `default-admin`, `routerboot-<version>`, …).
 When the user decides to keep a device as it is (e.g. management limited by the input firewall or port knocking
 instead of a service address), record the decision with its reason in `docs/decisions.md` and the keys in the host

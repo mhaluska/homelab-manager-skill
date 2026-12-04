@@ -76,6 +76,9 @@ out = {
    " 7    chain=input action=accept protocol=tcp dst-port=80 src-address=10.0.0.0/24 comment=\"web ui\"\n"
    " 8    chain=input action=drop\n"
    " 9    chain=forward action=fasttrack-connection\n"),
+ "/interface list member print terse without-paging": " 0   list=WAN interface=ether1\n 1   list=LAN interface=bridge\n",
+ "/interface bridge port print terse without-paging": " 0   interface=ether2 bridge=bridge\n",
+ "/system ntp client print without-paging": "  enabled: yes\n  mode: unicast\n",
  "/ip firewall nat print terse without-paging": "" if chr_ else (
    " 0    comment=web chain=dstnat action=dst-nat to-addresses=10.0.0.5 to-ports=443 protocol=tcp dst-port=443\n"),
 }
@@ -573,6 +576,173 @@ class RouterosAuditTests(unittest.TestCase):  # issue 26
         r = self.audit("10.0.0.9", "--no-write")
         self.assertEqual(r.returncode, 4)
         self.assertFalse((self.d / "discovery/routeros.json").exists())
+
+
+class StructureFindingTests(unittest.TestCase):  # GitHub issue #255
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import routeros_audit
+        self.ra = routeros_audit
+
+    def keys(self, dev):
+        return {k: sev for k, sev, _ in self.ra.structure_findings({"errors": {}, **dev})}
+
+    def rule(self, chain, action="accept", flags="", **kw):
+        return {"chain": chain, "action": action, "_flags": flags, **kw}
+
+    def test_wan_list_holds_a_bridge_port(self):
+        dev = {"filter": [self.rule("input", "drop", **{"in-interface-list": "WAN"}),
+                          self.rule("forward", "drop", **{"in-interface-list": "WAN", "connection-nat-state": "!dstnat"})],
+               "list_members": [{"list": "WAN", "interface": "ether1", "_flags": ""},
+                                {"list": "LAN", "interface": "ether2", "_flags": ""}],
+               "bridge_ports": [{"interface": "ether1", "bridge": "bridge", "_flags": ""},
+                                {"interface": "ether2", "bridge": "bridge", "_flags": ""}]}
+        f = {k: (s, t) for k, s, t in self.ra.bridge_port_in_list({"errors": {}, **dev})}
+        self.assertEqual(list(f), ["list-bridge-port-wan-ether1"])     # LAN: no drop rule uses it
+        self.assertEqual(f["list-bridge-port-wan-ether1"][0], "high")
+        self.assertIn("2 `in-interface-list=WAN` drop rule(s) never match it", f["list-bridge-port-wan-ether1"][1])
+        self.assertIn("use-ip-firewall=yes", f["list-bridge-port-wan-ether1"][1])
+        dev["list_members"].append({"list": "WAN", "interface": "bridge", "_flags": ""})   # the bridge is in it
+        self.assertEqual(self.ra.bridge_port_in_list({"errors": {}, **dev}), [])
+        dev["list_members"].pop()
+        dev["bridge_ports"][0]["_flags"] = "X"                                             # port disabled
+        self.assertEqual(self.ra.bridge_port_in_list({"errors": {}, **dev}), [])
+        self.assertEqual(self.ra.bridge_port_in_list({"errors": {}, "filter": dev["filter"]}), [])   # not read
+
+    def test_input_chain_without_a_final_drop(self):
+        accepts = [self.rule("input", **{"connection-state": "established,related"}),
+                   self.rule("input", **{"protocol": "icmp"}),
+                   self.rule("input", "drop", **{"connection-state": "invalid"})]
+        self.assertEqual(self.keys({"filter": accepts}), {"input-no-final-drop": "high"})
+        off = accepts + [self.rule("input", "drop", "X", **{"in-interface-list": "!LAN"},
+                                   comment="defconf: drop all not coming from LAN")]
+        f = self.ra.input_default_drop({"errors": {}, "filter": off})
+        self.assertIn("a disabled rule would: `defconf: drop all not coming from LAN`", f[0][2])
+        for last in (self.rule("input", "drop", **{"in-interface-list": "!LAN"}),     # defconf
+                     self.rule("input", "drop", **{"in-interface-list": "WAN"}),
+                     self.rule("input", "drop"),
+                     self.rule("input", "reject", **{"src-address-list": "!mgmt"})):
+            with self.subTest(last=last):
+                self.assertEqual(self.ra.input_default_drop({"errors": {}, "filter": accepts + [last]}), [])
+        port_only = accepts + [self.rule("input", "drop", protocol="tcp", **{"dst-port": "22"})]
+        self.assertEqual(len(self.ra.input_default_drop({"errors": {}, "filter": port_only})), 1)
+        jumped = accepts + [self.rule("input", "jump", **{"jump-target": "mgmt"}), self.rule("mgmt", "jump", **{"jump-target": "end"}),
+                            self.rule("end", "drop")]
+        self.assertEqual(self.ra.input_default_drop({"errors": {}, "filter": jumped}), [])   # jumps followed
+        for dev in ({"filter": []}, {"filter": [self.rule("forward", "drop")]},           # a switch, an AP
+                    {"filter": [self.rule("input", flags="X")]}, {},
+                    {"filter": accepts, "errors": {"filter": "timeout"}}):
+            with self.subTest(dev=dev):
+                self.assertEqual(self.ra.input_default_drop({"errors": {}, **dev}), [])
+
+    def test_open_accepts(self):
+        dev = {"interfaces": [{"name": "wg-partner", "type": "wg"}, {"name": "ipip1", "type": "ipip-tunnel"},
+                              {"name": "ether1", "type": "ether"}],
+               "list_members": [{"list": "VPN", "interface": "wg-partner", "_flags": ""}],
+               "filter": [self.rule("input", **{"src-address-list": "partner"}, comment="remote admin"),
+                          self.rule("input", **{"src-address-list": "partner", "protocol": "tcp"}),   # same list: one
+                          self.rule("input", **{"src-address": "198.51.100.7"}),
+                          self.rule("input", protocol="tcp", **{"dst-port": "22", "src-address-list": "mgmt"}),
+                          self.rule("input", protocol="icmp", **{"src-address-list": "mon"}),
+                          self.rule("input", protocol="ipv6-encap", **{"src-address": "192.0.2.9"}),
+                          self.rule("input", "accept", "X", **{"src-address-list": "old"}),
+                          self.rule("input", **{"src-address-list": "est", "connection-state": "established,related"}),
+                          self.rule("forward", **{"in-interface": "wg-partner"}),
+                          self.rule("forward", **{"in-interface": "ipip1", "dst-address": "10.1.0.0/24"}),
+                          self.rule("forward", **{"in-interface-list": "VPN"}),
+                          self.rule("forward", **{"in-interface": "ether1"})]}
+        f = {k: (s, t) for k, s, t in self.ra.open_accepts({"errors": {}, **dev})}
+        self.assertEqual(sorted(f), ["forward-accept-tunnel-vpn", "forward-accept-tunnel-wg-partner",
+                                     "input-accept-address-198.51.100.7", "input-accept-list-partner"])
+        self.assertTrue(all(s == "medium" for s, _ in f.values()))
+        self.assertIn("from list `partner` to every port of the router (`remote admin`)", f["input-accept-list-partner"][1])
+
+    def test_accounts(self):
+        users = [{"name": "admin", "group": "full", "last-logged-in": "2026-11-01 10:00:00", "_flags": ""},
+                 {"name": "auditor", "group": "read", "_flags": ""},
+                 {"name": "partner", "group": "full", "last-logged-in": "2026-10-01 10:00:00", "_flags": ""},
+                 {"name": "spare", "group": "write", "_flags": ""},
+                 {"name": "gone", "group": "full", "_flags": "X"}]
+        self.assertEqual(self.keys({"users": users, "user": "auditor+ct512w"}),
+                         {"full-user-partner": "low", "never-logged-in-spare": "low"})
+        self.assertEqual(self.keys({"users": users}), {"never-logged-in-spare": "low", "never-logged-in-auditor": "low"})
+        old = [{k: v for k, v in u.items() if k != "last-logged-in"} for u in users]   # RouterOS 6: no last login
+        self.assertEqual(self.keys({"users": old, "user": "auditor"}), {"full-user-partner": "low"})
+
+    def test_wireless_legacy_and_wifi(self):
+        legacy = {"bridge_ports": [{"interface": "wlan1", "bridge": "bridge-home", "_flags": ""},
+                                   {"interface": "wlan2", "bridge": "bridge-work", "_flags": ""}],
+                  "wireless": [{"name": "wlan1", "ssid": "home", "mode": "ap-bridge", "security-profile": "shared", "_flags": ""},
+                               {"name": "wlan2", "ssid": "work", "security-profile": "shared", "_flags": ""},
+                               {"name": "wlan3", "ssid": "uplink", "mode": "station", "security-profile": "old", "_flags": ""},
+                               {"name": "wlan4", "ssid": "guest", "security-profile": "default", "_flags": ""}],
+                  "wireless_security": [
+                      {"name": "shared", "mode": "dynamic-keys", "authentication-types": "wpa-psk,wpa2-psk",
+                       "unicast-ciphers": "aes-ccm", "group-ciphers": "aes-ccm,tkip", "management-protection": "disabled"},
+                      {"name": "old", "mode": "dynamic-keys", "authentication-types": "wpa-psk"},
+                      {"name": "default", "mode": "none", "management-protection": "disabled"}]}
+        self.assertEqual(self.keys(legacy), {"wifi-shared-security-shared": "medium", "wifi-wpa1-shared": "medium",
+                                             "wifi-management-protection-off-shared": "low"})
+        text = dict((k, t) for k, _, t in self.ra.wireless_findings(legacy))["wifi-shared-security-shared"]
+        self.assertIn("`home` (bridge-home), `work` (bridge-work) share security profile `shared`", text)
+        wifi = {"bridge_ports": legacy["bridge_ports"],
+                "wifi": [{"name": "wlan1", "configuration.ssid": "home", "security.authentication-types": "wpa2-psk,wpa3-psk",
+                          "_flags": ""},
+                         {"name": "wlan2", "configuration": "cfg-work", "_flags": ""},
+                         {"name": "wlan3", "configuration": "cfg-guest", "security": "sec-guest", "_flags": ""}],
+                "wifi_configuration": [{"name": "cfg-work", "ssid": "work", "security": "sec-guest"},
+                                       {"name": "cfg-guest", "ssid": "guest"}],
+                "wifi_security": [{"name": "sec-guest", "authentication-types": "wpa2-psk", "encryption": "ccmp,tkip",
+                                   "management-protection": "disabled"}]}
+        self.assertEqual(self.keys(wifi), {"wifi-shared-security-sec-guest": "medium", "wifi-wpa1-sec-guest": "medium",
+                                           "wifi-management-protection-off-sec-guest": "low"})   # wlan1 inline: fine
+        self.assertEqual(self.keys({"wifi": [], "wireless": []}), {})
+
+    def test_ntp(self):
+        self.assertEqual(self.keys({"ntp": {"enabled": "no"}}), {"ntp-client-off": "low"})
+        self.assertEqual(self.keys({"ntp": {"enabled": "yes"}}), {})
+        self.assertEqual(self.keys({}), {})
+
+    def test_wireless_read_only_with_a_wlan_and_never_the_keys(self):
+        calls = []
+        menus = {"/interface wireless print": " 0   name=wlan1 ssid=home mode=ap-bridge security-profile=default\n",
+                 "/interface wireless security-profiles print": " 0   name=default mode=dynamic-keys "
+                                                                "authentication-types=wpa2-psk management-protection=allowed\n"}
+
+        def runner(host, user, port, timeout, cmd):
+            calls.append(cmd)
+            if cmd.startswith(':put "==hm:'):
+                out = []
+                for put, body in zip(*[iter(cmd.split("\n"))] * 2):
+                    out.append(put[6:-1])
+                    first = re.search(r'\[:parse "([^"]+)"\]', body).group(1)
+                    hit = next((v for k, v in menus.items() if first.startswith(k)), None)
+                    out.append(hit if hit is not None else "==hm-error==")
+                return True, "\n".join(out) + "\n"
+            if "print" in cmd and "/system resource" in cmd:
+                return True, "  board-name: hAP\n"
+            return True, ""
+        dev = {"errors": {}, "interfaces": [{"name": "ether1", "type": "ether"}]}
+        self.ra.collect_wireless("h", None, 22, 5, runner, dev)
+        self.assertEqual(calls, [])                                            # no Wi-Fi interface: not read
+        dev["interfaces"].append({"name": "wlan1", "type": "wlan"})
+        self.ra.collect_wireless("h", None, 22, 5, runner, dev)
+        self.assertEqual(len(calls), 1)                                        # one session
+        self.assertEqual(dev["wireless"][0]["ssid"], "home")
+        self.assertNotIn("wifi", dev)                                          # menu absent: not an error
+        self.assertEqual(dev["errors"], {})
+        for cmds in self.ra.WIRELESS_COMMANDS.values():
+            for c in cmds:
+                self.assertIn(" proplist=", c)
+                self.assertNotRegex(c, r"key|passphrase|secret")
+        script = self.ra.wireless_script()
+        self.assertEqual(script.count("on-error"), sum(len(c) for c in self.ra.WIRELESS_COMMANDS.values()))
+        self.assertIn('proplist=name,master-interface,configuration,security\"] } on-error={ :put', script)
+        each = []                                                               # no batch: command by command
+        self.ra.collect_wireless("h", None, 22, 5, lambda *a: (each.append(a[-1]) or (False, "bad command name")),
+                                 dev2 := {"errors": {}, "interfaces": [{"name": "wifi1", "type": "wifi"}]}, batch=False)
+        self.assertEqual(len(each), sum(len(c) for c in self.ra.WIRELESS_COMMANDS.values()))
+        self.assertEqual(dev2["errors"], {})
 
 
 PLAYBOOKS = ROOT / "skills" / "homelab-manager" / "assets" / "repo-template" / "ansible" / "playbooks"
