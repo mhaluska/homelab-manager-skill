@@ -1,5 +1,90 @@
 # Changelog
 
+## Unreleased
+
+Release upgrades get much safer: Rocky Linux and AlmaLinux 8 move to 9, and Debian upgrades take third-party
+repositories along and check known pitfalls first. Also new: a Synology NAS audit, deeper RouterOS checks, and scans
+that understand macOS Local Network privacy.
+
+### New
+- **Upgrade Rocky Linux and AlmaLinux 8 to 9.** `playbooks/dist-upgrade-el.yml` upgrades one host per run: LXC
+  containers with `dnf distro-sync`, VMs with leapp/ELevate. `--check` is a read-only pre-flight with a real dry run
+  against the EL9 repositories; the run snapshots first and can be resumed. RHEL is not covered.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **Clean-up after an EL upgrade.** The same playbook lists packages still built for EL8, rpmnew files, old GPG keys
+  and the inventory group to move the host to. `-e el_cleanup=true` removes the known leftovers, and
+  `-e el_sshd_config=rpmnew` switches to the EL9 sshd configuration.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **Third-party repositories follow the Debian release upgrade.** `-e foreign_sources=upgrade` points each
+  third-party source at the new release when its repository has one and switches the others off
+  (`-e foreign_fallback=keep` leaves them). Raspberry Pi OS moves to `archive.raspberrypi.com` for trixie.
+  ([#262](https://github.com/mhaluska/homelab-manager-skill/issues/262), [#264](https://github.com/mhaluska/homelab-manager-skill/issues/264))
+- **Known release pitfalls are checked before a Debian upgrade.** For trixie, `/etc/sysctl.conf` settings move to
+  `/etc/sysctl.d/99-local.conf`, and Debian's `docker-compose` next to Docker's plugin is refused unless
+  `-e remove_conflicting=docker-compose`, with a list of what still calls it.
+  ([#263](https://github.com/mhaluska/homelab-manager-skill/issues/263), [#265](https://github.com/mhaluska/homelab-manager-skill/issues/265))
+- **Read-only Synology NAS audit.** Put a NAS in the new `synology` group and `synology_api.py audit` reads model,
+  DSM version, pools, disks and containers for OVERVIEW.md, plus findings on updates, disks, exposure, accounts,
+  2FA, certificates, backups and snapshots for the security audit. DSM has no read-only admin, so it needs a
+  dedicated admin account. ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+- **The RouterOS audit checks firewall structure, accounts, Wi-Fi and time.** `routeros_audit.py` flags a WAN list
+  holding a bridge port, an input chain with no final drop, accepts with no limit, extra `full` users, unused
+  accounts, Wi-Fi networks sharing a key, WPA1/TKIP and a disabled NTP client. Wi-Fi keys are never read.
+  ([#255](https://github.com/mhaluska/homelab-manager-skill/issues/255))
+- **`check_env.py` checks macOS Local Network access.** It reads the setting of the app Claude runs in and warns
+  when it is off or was never asked, which blocks scans and SSH to your own network. It sends nothing.
+  ([#253](https://github.com/mhaluska/homelab-manager-skill/issues/253))
+- **Rewrite one-line Zabbix object lists as readable YAML.** `zabbix_api.py format-objects [--dry-run]` rewrites
+  `objects` kinds that an older version wrote as one huge line, one entry per item; data and other lines stay the
+  same. ([#257](https://github.com/mhaluska/homelab-manager-skill/issues/257))
+
+### Improved
+- **A release upgrade no longer silently drops agents from third-party repositories.** The Debian simulation stops
+  if a package installed only from a third-party repository would be removed (`-e allow_remove=pkg,…` when you mean
+  it). Removals Debian makes on purpose, such as `polkitd-pkla`, no longer stop it.
+  ([#262](https://github.com/mhaluska/homelab-manager-skill/issues/262))
+- **Kernel settings are checked after a Debian upgrade.** sysctl values set in `/etc` must match what they were
+  before, and `*.dpkg-bak` / `*.dpkg-old` files are listed for review.
+  ([#263](https://github.com/mhaluska/homelab-manager-skill/issues/263))
+- **The scanning Mac is no longer an unknown device.** Scans mark the Mac's own addresses (`this_host`), and
+  drift.md and OVERVIEW.md list them as "this Mac (scanner)", including earlier DHCP addresses.
+  ([#250](https://github.com/mhaluska/homelab-manager-skill/issues/250))
+- **Device types stay current for hosts a scan doesn't reach.** Each scan guesses the type of every host of the
+  site again, so a fixed heuristic also relabels hosts marked missing.
+  ([#252](https://github.com/mhaluska/homelab-manager-skill/issues/252))
+- **`init-config --with` leaves the rest of your Zabbix config alone.** Kinds added to `zabbix/config.yaml` are
+  written one entry per item, every other line and comment stays as it was, and the run lists what it added.
+  ([#257](https://github.com/mhaluska/homelab-manager-skill/issues/257))
+- **A security report you wrote by hand can be adopted.** `security_audit.py --report --adopt` writes a fresh draft
+  and keeps your whole earlier report below it; the exit-5 refusal now suggests it.
+  ([#256](https://github.com/mhaluska/homelab-manager-skill/issues/256))
+
+### Fixed
+- **needrestart no longer kills a release upgrade halfway.** Debian and Ubuntu upgrades run with needrestart
+  suspended, and the Debian upgrade runs from `/root/hm-dist-upgrade.sh`, which you can run again after a failure.
+  ([#261](https://github.com/mhaluska/homelab-manager-skill/issues/261))
+- **RouterOS 7.24 service limits are no longer reported as "any address".** `routeros_api.py` and
+  `routeros_audit.py` read `available-from` as well as `address`, and `plan` treats the two as one.
+  ([#260](https://github.com/mhaluska/homelab-manager-skill/issues/260))
+- **`routeros-api-setup.yml` settles after a correct apply.** Groups no longer plan as changed on every run, ranges
+  read back right on 7.21 and 7.24 however long, and `ca/routeros/` is created and can be committed.
+  ([#259](https://github.com/mhaluska/homelab-manager-skill/issues/259))
+- **Names with spaces work in the RouterOS playbooks.** Certificate, user, group and interface-list names are
+  quoted and escaped in RouterOS commands. ([#258](https://github.com/mhaluska/homelab-manager-skill/issues/258))
+- **A scan blocked by Local Network privacy no longer marks hosts missing.** The result is flagged unreliable, and
+  the hint names the blocked app, the Settings entry and the restart it needs.
+  ([#253](https://github.com/mhaluska/homelab-manager-skill/issues/253))
+- **The Local Network hint suggests `/usr/bin/python3` only when it would help.** Under Apple's Python it points
+  at the app instead. ([#251](https://github.com/mhaluska/homelab-manager-skill/issues/251))
+- **Rudder migration reads node compliance again.** `cm_migrate.py rudder read` asked Rudder for a node called
+  "compliance". ([#267](https://github.com/mhaluska/homelab-manager-skill/issues/267))
+
+### Upgrading
+- `init_repo.py --sync-managed` updates the changed playbooks and adds `!ca/routeros/*.pem` to `.gitignore`.
+- Upgrade notes offer the EL upgrade playbook, the Synology group, and a one-time `format-objects` run when
+  `zabbix/config.yaml` has one-line object lists.
+- A hand-written `discovery.ignore_unmanaged` entry for the scanning Mac is no longer needed; it still wins if kept.
+
 ## 0.74.1 — 2026-12-04
 
 Follow-up fixes to 0.74.0: read-only commands from pipx-installed tools run without a prompt, and every
