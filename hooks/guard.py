@@ -1638,6 +1638,12 @@ PVE_PATH_DENY_RE = re.compile(r"(file-read|file-restore|exec-status|/agent/exec|
 # entries for subcommands a script does not have (yet) are harmless.
 READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "check_env.py": Cmd(opts={"--json": F}, writes={"--keychain": F, "--store": V}),   # no argparse
+    # nothing changes on managed systems: ansible-playbook --check only; --from-json --apply-run records a finished run
+    "config_plan.py": Cmd(opts={"--target": V, "-l": V, "--limit": V, "--tags": V, "--parity": F, "--no-write": F,
+                                "--status": F, "--from-json": V, "--apply-run": F}),
+    "cm_migrate.py": Cmd(sub={"rudder": Cmd(sub={   # Rudder API GETs; map drafts into ansible/migration/rudder/
+        "read": Cmd(opts={"--no-write": F}), "map": Cmd(opts={"--out": O, "--host": V}),
+        "parity": Cmd(opts={"--host": V}), "handover": Cmd(opts={"--host": V, "--class": V})})}),   # prints steps
     "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
     "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
     "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
@@ -1703,7 +1709,9 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "routeros_audit.py": Cmd(opts={"--group": V, "--user": V, "--port": V, "--timeout": V, "--jobs": V,
                                    "--no-write": F, "--leases": F, "--leases-only": F, "--range": V, "--vlan": V,
                                    "--recompute": F}, pos=True),
-    "scheduled_check.py": Cmd(sub={"status": Cmd(), "run": Cmd(), "install": WRITE, "uninstall": WRITE}),
+    "scheduled_check.py": Cmd(sub={"status": Cmd(), "install": WRITE, "uninstall": WRITE,
+                                   # --config-check runs playbooks/config.yml; --enforce applies it
+                                   "run": Cmd(writes={"--config-check": F, "--enforce": F})}),
     "security_audit.py": Cmd(opts={"--site": V, "--host": V, "--no-mac": F, "--mac-updates": F, "--no-proxmox": F,
                                    "--no-write": F, "--report": F, "--force": F, "--refresh": F}),
     "ssh_probe.py": Cmd(opts={"--user": V, "--port": V, "--timeout": V, "--jobs": V, "--include-managed": F,

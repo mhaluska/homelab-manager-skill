@@ -1072,7 +1072,7 @@ class GhLanguageTests(unittest.TestCase):
 
 # the template playbooks auto-allowed in check mode (guard.check_safe_playbook): the others have tasks that run even
 # in check mode (`check_mode: false`, mostly reads that register output), so `--check` of them asks
-CHECK_SAFE_TEMPLATE_PLAYBOOKS = {"bmc-info.yml", "ping.yml", "unifi-info.yml"}
+CHECK_SAFE_TEMPLATE_PLAYBOOKS = {"bmc-info.yml", "config.yml", "ping.yml", "unifi-info.yml"}
 
 
 class _Parsed(BaseException):
@@ -1294,6 +1294,14 @@ class ReadonlyTests(unittest.TestCase):
             py("routeros_api.py", "backup r1 r2"),
             py("routeros_api.py", "apply r1 --plan-id abc --allow-destructive --hold --no-export"),
             py("routeros_api.py", "confirm r1"), py("routeros_api.py", "rollback r1"),
+            py("config_plan.py"), py("config_plan.py", "--target linux -l app01 --tags time,users --parity --no-write"),
+            py("config_plan.py", "--limit app01"), py("config_plan.py", "--status"),
+            py("config_plan.py", "--from-json run.json --tags time"),
+            py("config_plan.py", "--from-json run.json --apply-run"),
+            py("cm_migrate.py", "rudder read"), py("cm_migrate.py", "rudder read --no-write"),
+            py("cm_migrate.py", "rudder map --out ansible/migration/rudder --host a --host b"),
+            py("cm_migrate.py", "rudder parity --host a"),
+            py("cm_migrate.py", "rudder handover --host a --class time --class users"),
             f"python3 {guard._HOOKS_DIR}/update_check.py --force", f"python3 '{self.S}/issues.py' list",
             f"python3 {self.S}/../scripts/issues.py list"],
             refused=[
@@ -1333,6 +1341,10 @@ class ReadonlyTests(unittest.TestCase):
             py("routeros_api.py", "rollback r1 --apply"), py("routeros_api.py", "get r1 /ppp/secret"),
             py("routeros_api.py", "get r1 /system/script --show-sensitive"), py("routeros_api.py", "get r1"),
             py("routeros_api.py", "export r1 r2 --paths ip/address"), py("routeros_api.py", "info --site home"),
+            py("config_plan.py", "--apply"), py("config_plan.py", "--target"), py("cm_migrate.py", "rudder"),
+            py("cm_migrate.py", "rudder map --out /etc/x"), py("cm_migrate.py", "rudder apply"),
+            py("scheduled_check.py", "run --config-check"), py("scheduled_check.py", "run --config-check --enforce"),
+            py("scheduled_check.py", "install --time 06:00 --config-check"),
             py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance --name x stop"),
             py("zabbix_api.py", "ack a --message m"), py("zabbix_api.py", "templates --upstream"),
             py("zabbix_api.py", "template-fetch x"), py("zabbix_api.py", "template-import t.yaml"),
