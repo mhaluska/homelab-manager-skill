@@ -15,6 +15,15 @@
         - default.yml
       paths: ["{{ role_path }}/vars"]
 
+- name: Sysctl file directory
+  ansible.builtin.file:
+    path: "{{ hm_kernel_sysctl_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_kernel_sysctl | length > 0
+
 - name: Sysctl settings
   ansible.posix.sysctl:
     name: "{{ item.key }}"
@@ -85,6 +94,15 @@
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }}: no pam_limits on {{ ansible_facts.os_family }}: hm_kernel_limits is not applied"
       when: not hm_kernel_os_pam_limits | bool
+
+    - name: Limits file directory
+      ansible.builtin.file:
+        path: "{{ hm_kernel_limits_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: hm_kernel_os_pam_limits | bool
 
     - name: Limits file
       ansible.builtin.copy:
