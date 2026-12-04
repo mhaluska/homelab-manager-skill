@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased
+
+Your homelab as code, much further: Linux hosts get desired state and a compliance report, MikroTik routers and every
+Zabbix object become data with a plan before each change, and anything that only reads now runs without a prompt.
+
+### New
+- **Linux configuration as data.** 17 roles cover users, sudo and SSH keys, packages and repositories, services and
+  timers, time, DNS, kernel settings, locale, logging, automatic updates, managed files, host firewall, fail2ban,
+  hardening, certificates, SELinux/AppArmor, storage and backups. `playbooks/config.yml` applies only the setting
+  classes `ansible/ownership.yml` gives the skill, so it never fights another tool. ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+- **See what drifted before you apply.** `config_plan.py` runs the configuration in check mode, shows hosts ×
+  changed settings with risky ones marked, and writes `discovery/compliance.json`; the drift report and
+  `OVERVIEW.md` show it. `scheduled_check.py --config-check` runs it daily, with opt-in enforcement per class. ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+- **Move off Rudder.** `cm_migrate.py rudder` reads Rudder's rules and directives with a read-only token, turns them
+  into Ansible data with the current values, compares compliance on both sides and lists the hand-over steps per
+  batch; `references/config-management.md` covers Puppet, Salt, Chef and CFEngine by hand. ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+- **MikroTik routers as code.** `routeros_api.py` keeps RouterOS 7 configuration in `routeros/<host>.yaml` over the
+  REST API: `plan` marks removals, rule order and anything on your management path; `apply` arms an on-device
+  rollback that restores the old config unless the change verifies. `export` starts the data from what the router
+  has, `backup` keeps a redacted `/export` in Git, and `drift` feeds the drift report. ([#248](https://github.com/mhaluska/homelab-manager-skill/issues/248))
+- **One-time REST setup and commands for the rest.** `routeros-api-setup.yml` enables `www-ssl` with a certificate,
+  limited to your management networks, with read-only and write API users. `routeros-command.yml` runs read-only
+  commands on RouterOS 6 or paths REST lacks directly, and any other command only after your yes. ([#248](https://github.com/mhaluska/homelab-manager-skill/issues/248))
+- **Every Zabbix object in `zabbix/config.yaml`.** Dashboards (with sharing and a generated per-site overview),
+  maps, images, icon maps, value maps, scheduled reports, proxies and proxy groups, settings and housekeeping, global
+  scripts, connectors, event correlation and host-level items, triggers, graphs and discovery rules, all under
+  `objects:` with a plan first. `init-config --with …` brings the current state in so the first plan is empty. ([#247](https://github.com/mhaluska/homelab-manager-skill/issues/247))
+- **Zabbix users, roles and API tokens, if you opt in.** With `zabbix.manage_access: true` the repo also manages
+  users, user groups, roles, tokens, authentication, LDAP/SAML and MFA. The account running the apply and the last
+  Super admin are protected, and new token values go to the keychain, never to Git. ([#247](https://github.com/mhaluska/homelab-manager-skill/issues/247))
+- **Ask Zabbix anything, read-only.** `zabbix_api.py get`, `history`, `trends`, `events`, `alerts` and `auditlog`
+  answer questions like "what was the CPU on X yesterday" without a script; `groups` shows each host group with its
+  hosts, rights and everything that refers to it before you move or rename it. ([#244](https://github.com/mhaluska/homelab-manager-skill/issues/244)) ([#247](https://github.com/mhaluska/homelab-manager-skill/issues/247))
+- **One-off reads on OPNsense and Proxmox.** `opnsense_api.py get FW PATH` and `proxmox_inventory.py get PATH` make
+  one masked, capped GET with the read-only key, so no scratch script needs a secret. ([#244](https://github.com/mhaluska/homelab-manager-skill/issues/244))
+- **OPNsense rules, plugin removal and server groups.** `opnsense_api.py rules` saves the names and counts of filter
+  rules, aliases and NAT rules (never their contents); `package remove` takes a plugin away after a backup and refuses
+  HAProxy on a load balancer or the agent of a monitored firewall without `--critical-ok`; `haproxy-state --match`
+  drains or readies every matching server and refuses to take a whole backend down. ([#243](https://github.com/mhaluska/homelab-manager-skill/issues/243))
+
+### Improved
+- **Everything that only reads runs without a prompt.** With `permissions.auto_allow_readonly: true` that now covers
+  every read-only mode of the skill's scripts (also with keychain secrets, such as `plan --admin`), local reads and
+  pipelines, `--check` runs of playbooks that change nothing in check mode, and reads over SSH, Ansible and kubectl on
+  your inventory hosts. Anything that changes something, or would print or send a secret, still asks. ([#244](https://github.com/mhaluska/homelab-manager-skill/issues/244))
+- **New Zabbix groups get their rights.** Creating host and template groups uses the admin token, and a new subgroup
+  gets the user-group rights of its parent, shown per user group in the plan, so moved hosts stay visible. ([#245](https://github.com/mhaluska/homelab-manager-skill/issues/245))
+- **The security audit names its fix.** Each host finding says which configuration class and variable fixes it. ([#249](https://github.com/mhaluska/homelab-manager-skill/issues/249))
+- **OPNsense tells you which privilege is missing.** When the read-only key can't read something, `info`, `audit`
+  and `rules` print the exact privilege and where to add it in the web UI. ([#243](https://github.com/mhaluska/homelab-manager-skill/issues/243))
+
+### Fixed
+- **OPNsense 26.x firewalls get their role back.** The filter state is read from pf's live counters, since 26.x no
+  longer reports it, so a firewall shows as firewall, haproxy or router again instead of `unknown`; when it still
+  can't be decided, "not read" says why. ([#242](https://github.com/mhaluska/homelab-manager-skill/issues/242))
+- **Zabbix group creation no longer fails halfway.** A plan that creates host or template groups needs
+  `plan --admin` and says so, instead of an apply that stopped at the first group. ([#245](https://github.com/mhaluska/homelab-manager-skill/issues/245))
+- **Zabbix actions settle after apply.** Action conditions and operations are compared in any order, so Zabbix
+  storing them in its own order no longer shows a change on every plan. ([#246](https://github.com/mhaluska/homelab-manager-skill/issues/246))
+
+### Upgrading
+- Opt-in notes, each with your yes: copy the configuration roles, `playbooks/config.yml` and `ansible/ownership.yml`
+  (every class set to `none`, so nothing changes until you hand a class to the skill) and add the OS-family groups
+  to `hosts.yml`; set up the RouterOS REST API; turn on `zabbix.manage_access`; add the optional
+  `config_management` section; give the OPNsense read-only user the extra privileges `rules` uses.
+- Run `ansible-galaxy collection install -r requirements.yml` for the new `community.crypto` and `devsec.hardening`.
+- Zabbix plans that create groups now need `plan --admin` under `with_secrets.py zabbix-ro zabbix-admin`.
+
 ## 0.73.0 — 2026-12-03
 
 Encrypted Zabbix agents as code, OPNsense firewalls over their API, a safer move to Agent 2, and a clean way to

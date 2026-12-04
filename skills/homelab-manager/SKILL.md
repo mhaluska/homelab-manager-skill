@@ -69,7 +69,7 @@ report (the self-test proves secrets can be read without a GUI prompt; headless,
 - kubernetes → cluster group name(s) in Ansible and whether `kubectl` works on this Mac.
 - monitoring → references/monitoring.md "Setup" (API URL, three tokens, the managed scope).
 - git → if the repo has a remote (`git remote -v`): `git.auto_push` (push each verified commit; off-Mac backup).
-- prompts → `permissions.auto_allow_readonly` (read-only skill scripts run without a prompt; references/security.md).
+- prompts → `permissions.auto_allow_readonly` (every read-only operation runs without a prompt; references/security.md).
 - site name (propose `home`), last: `init_repo.py --name-default-site <name>` (`--dry-run` first; a 2nd site
   later is then additive, references/proxmox.md "Several sites").
 Write answers with `python3 $HM/scripts/config_set.py 'site.domain=home.arpa' 'network.authorized_ranges+=CIDR'`
@@ -208,10 +208,11 @@ Read the reference that matches the task (only that one):
 | Build or update templates (Rocky, Debian, Ubuntu; ISO/LVM builds) | `references/templates.md` |
 | OpenTofu state, backend, modules, imports, plan review details | `references/opentofu.md` |
 | Ansible inventory, onboarding existing hosts, roles, playbooks, installing software (e.g. Zabbix Agent 2) | `references/ansible.md` |
+| Linux desired state (users, packages, services, firewall, hardening, storage, backups…), compliance, migrating from Rudder/Puppet | `references/config-management.md` |
 | Patching, missing updates, reboots, rolling cluster procedures, Debian and Ubuntu release upgrades | `references/patching.md` |
 | Windows hosts and appliances (NAS, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
-| Zabbix: hosts, templates, problems, maintenance windows around patching, Agent 2, reports | `references/monitoring.md` |
+| Zabbix: hosts, templates, every API object as code (dashboards, maps, users…), history/events, maintenance, Agent 2 | `references/monitoring.md` |
 
 Scripts (all in `$HM/scripts/`):
 
@@ -220,7 +221,7 @@ Scripts (all in `$HM/scripts/`):
 | `init_repo.py --components … [--dry-run]` / `--add-components …` / `--sync-managed` / `--add-site N` | scaffold, extend, or update the repo after a plugin upgrade; scaffold a site | repo files |
 | `check_env.py [--keychain] [--json]` | tools, SSH agent, keychain self-test, secrets readable, Proxmox TLS, token expiry, EL8 Python, unpushed commits | — |
 | `with_secrets.py <names…> -- <cmd>` | run a command with keychain secrets in env, output redacted | — |
-| `proxmox_inventory.py [--details] [--site N\|--all-sites]` / `--next-vmid vms\|lxc [--ip --vlan --site]` | read-only Proxmox snapshot + summary table (`--details`: configs, guest IPs; other sites: references/proxmox.md "Several sites") / VMID for a new guest | `discovery/proxmox.json` |
+| `proxmox_inventory.py [--details] [--site N\|--all-sites]` / `--next-vmid vms\|lxc [--ip --vlan --site]` / `get <api-path>` | read-only Proxmox snapshot + summary table (`--details`: configs, guest IPs; other sites: references/proxmox.md "Several sites") / VMID for a new guest / one API GET | `discovery/proxmox.json` |
 | `pve_snapshot.py list\|check\|create\|delete\|rollback\|prune <guest…> [--name N] [--dry-run]` | guest snapshots around patching (check: can they be; delete/rollback/prune: approval) | — |
 | `pve_guest.py status\|start\|shutdown\|stop <guest…>` | guest status; start a stopped guest (after an approved reboot or rollback); shut down cleanly / stop hard (approval) | — |
 | `lxd_snapshot.py list\|check\|create\|delete\|restore\|prune <host…> [--name N] [--dry-run]` | LXD/Incus instance snapshots (NAS; host vars lxd_host, lxd_snapshots) (delete/restore/prune: approval) | — |
@@ -234,24 +235,22 @@ Scripts (all in `$HM/scripts/`):
 | `guest_map.py [--site N]` | per-NIC guest map: VLAN, IPs, subnet/ansible_host/VMID checks | `discovery/guest-map.md` |
 | `ssh_probe.py [targets] [--user U] [--draft] [--site N]` | read-only SSH probe of discovered hosts (or inventory names): hostname, OS, usable Python, OS group | `discovery/network.json` |
 | `routeros_audit.py <hosts> [--group G] [--user U]` | read-only MikroTik RouterOS inspection + audit findings (Markdown report) | `discovery/routeros.json` |
-| `opnsense_api.py info\|audit\|backup [FW…]` (ro key) | OPNsense over its REST API: version, role, findings, config.xml backup; writes (`zabbix-agent set`, `haproxy-state`, `firmware`, `package install`) only with `--apply` | `discovery/opnsense.json` |
+| `opnsense_api.py info\|audit\|rules\|backup [FW…]` / `get FW PATH` (ro key) | OPNsense over its REST API: version, role, findings, rule names, config.xml backup; writes (`zabbix-agent set`, `haproxy-state`, `firmware`, `package install\|remove`) only with `--apply` | `discovery/opnsense.json` |
+| `routeros_api.py info\|get\|plan\|export\|backup\|drift` / `apply\|confirm\|rollback --apply` | RouterOS 7 config as data over REST (`routeros/<host>.yaml`): plan, apply with on-device rollback, export, drift | `routeros/`, `discovery/routeros-api.json` |
 | `security_audit.py [--site N] [--report]` | findings from `security-audit.yml`'s data, Proxmox (ro token), port forwards, scan, updates and this Mac; report draft (references/security.md) | `discovery/security.json`, `docs/` |
 | `upgrade_notes.py [--all] [--json]` / `--decline ID…` / `--done ID…` | opt-in changes newer releases suggest for this repo (shown by `--sync-managed`); record the user's no / a manual step done | — |
 | `config_set.py 'path=value' 'list+=item' [--delete path] [--dry-run]` | edit homelab.yaml keeping comments and layout; `sites[name].…`, `network.vlans[id].…` pick a list entry | `homelab.yaml` |
 | `issues.py add\|list\|show\|report\|resolve\|fixed\|compact` | note problems with / ideas for this skill; report them (sanitised) to the plugin repo | `skill_issues.md` |
 | `tofu_init.py [--site N] [--print]` | `tofu init` with the state backend from homelab.yaml (local or S3) | `.terraform/` |
-| `zabbix_api.py discover\|problems\|plan\|apply\|maintenance\|gate\|ack\|report\|export\|templates\|audit …` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
+| `zabbix_api.py discover\|problems\|plan\|apply\|maintenance\|gate\|ack\|report\|export\|templates\|audit …`; reads `get\|groups\|history\|trends\|events\|alerts\|auditlog` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
+| `config_plan.py [-l H] [--tags C] [--parity]` / `--status`; `cm_migrate.py rudder read\|map\|parity\|handover` | Linux desired state: check-mode plan, compliance; migrate from Rudder (references/config-management.md) | `discovery/compliance.json` |
 
 ## 10. Delegating to subagents (cheaper models)
 
-- **`homelab-runner`** (latest Haiku): fully specified steps (a given script or command and its output:
-  `drift_report.py`, a ping scan of an authorized range, `check-updates.yml`, syntax checks); exact commands and cwd.
-- **`homelab-analyst`** (latest Sonnet): judgement (reviewing a plan or drift report, drafting a change, auditing
-  data, investigating a failure); pass it `site.language`. A generic agent: `model: "haiku"`/`"sonnet"` alike.
-Subagents never approve anything (§4 stays here with the user's yes; the guard applies to them too). Check their
-reports against the files before saying it's done.
+- **`homelab-runner`** (latest Haiku): fully specified steps (`drift_report.py`, a ping scan, syntax checks); exact commands and cwd.
+- **`homelab-analyst`** (latest Sonnet): judgement (review a plan, draft a change, investigate a failure); pass `site.language`.
+Subagents never approve anything (§4 stays with the user's yes; the guard applies to them). Check their reports against the files.
 
 ## 11. Growing the skill
 
-Domain knowledge lives in `references/`, one file per area, never duplicated; an area that outgrows it may become its
-own skill in this plugin (this one stays the entry point). A helper written twice belongs in `scripts/`.
+Domain knowledge lives in `references/`, one file per area, never duplicated. A helper written twice belongs in `scripts/`.
