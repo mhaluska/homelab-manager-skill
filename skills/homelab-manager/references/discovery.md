@@ -128,7 +128,8 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   for routed targets. If one MAC answered for nearly every host it merges nothing and exits 5: re-run
   with `--interface <LAN iface>` or `--only-live`. Prefer `--only-live` for ranges — it probes far fewer hosts.
 - Device type is a heuristic (`device_type_guess`) from vendor/ports/OS/default host names, recomputed from
-  everything known about the host after each scan; a product name (Proxmox, TrueNAS, iDRAC…) beats plain
+  everything stored about each host on every scan, for every host of the scanned site (also the ones this scan
+  did not reach, so a release that changes the heuristic relabels them; `missing_since` stays); a product name (Proxmox, TrueNAS, iDRAC…) beats plain
   Linux evidence. Proxmox's web UI port 8006 is not in the top 200: add `--ports 22,8006,…` to confirm nodes. Say "probably".
   An OS named in a banner (`OpenSSH … Debian`, nmap's `ostype` such as `Mac OS X`) outranks nmap's OS fingerprint;
   a bare `rtsp` port counts once, and the AirPlay pair (rtsp on 5000 and 7000: Macs, Apple TVs, HomePods) counts as

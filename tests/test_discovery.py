@@ -1397,6 +1397,26 @@ class NmapLocalProbeTests(unittest.TestCase):  # GitHub issue #128
         self.assertEqual(self.n.DISCOVERY_PORTS.split(",")[0], "22")
 
 
+class NmapReguessTests(unittest.TestCase):  # GitHub issue #252: every host of the site is guessed again
+    setUp = PerSiteScanTests.setUp
+    nmap = PerSiteScanTests.nmap
+
+    def test_missing_host_gets_the_current_guess(self):
+        net = self.h.network_file(self.d)
+        home = self.h.site(self.h.load_config(self.d), "home")
+        mac_ports = [{"port": 22, "service": "ssh", "product": "OpenSSH"},
+                     {"port": 5000, "service": "rtsp"}, {"port": 7000, "service": "rtsp"},
+                     {"port": 5900, "service": "vnc", "product": "Apple remote desktop vnc", "ostype": "Mac OS X"}]
+        self.h.write_site_part(net, home, {"hosts": {
+            "10.0.0.7": {"ip": "10.0.0.7", "ports": mac_ports, "discovered_by": ["icmp"],
+                         "device_type_guess": "camera", "missing_since": "2026-01-02T03:04:05+00:00"}}})
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        h = self.h.site_part(net, home)["hosts"]["10.0.0.7"]
+        self.assertEqual(h["device_type_guess"], "macos")                         # not reached, guessed again
+        self.assertEqual(h["missing_since"], "2026-01-02T03:04:05+00:00")         # still missing since then
+
+
 class NmapInterfaceTests(unittest.TestCase):  # issue 18
     def setUp(self):
         sys.path.insert(0, str(ROOT / "skills/homelab-manager/scripts"))
