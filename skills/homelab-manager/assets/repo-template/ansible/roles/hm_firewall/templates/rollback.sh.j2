@@ -1,0 +1,25 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# hm_firewall dead man's switch: puts back the {{ hm_firewall_backend }} configuration saved before the run.
+saved=/run/hm-firewall/saved
+{% if hm_firewall_backend == 'nftables' %}
+nft delete table inet hm_firewall 2>/dev/null
+if [ -e "$saved/{{ hm_firewall_nft_file | basename }}" ]; then
+  cp -a "$saved/{{ hm_firewall_nft_file | basename }}" '{{ hm_firewall_nft_file }}'
+  if [ -e "$saved/was-active" ]; then nft -f '{{ hm_firewall_nft_file }}'; fi
+else
+  rm -f '{{ hm_firewall_nft_file }}'
+fi
+{% elif hm_firewall_backend == 'ufw' %}
+if [ -d "$saved/ufw" ]; then cp -a "$saved/ufw/." /etc/ufw/; fi
+if [ -e "$saved/was-active" ]; then ufw reload; else ufw --force disable; fi
+{% else %}
+if [ -d "$saved/firewalld" ]; then cp -a "$saved/firewalld/." /etc/firewalld/; fi
+if [ -e "$saved/was-active" ]; then
+  firewall-cmd --reload
+else
+  systemctl stop firewalld 2>/dev/null || rc-service firewalld stop
+fi
+{% endif %}
+logger -t hm-firewall "rolled back the {{ hm_firewall_backend }} change: the run did not confirm a fresh SSH login" 2>/dev/null
+exit 0

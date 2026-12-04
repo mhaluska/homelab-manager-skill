@@ -1,0 +1,49 @@
+# The dead man's switch: save the configuration to /run and schedule its restore; disarm.yml cancels it. Transient
+# (tmpfs, cancelled in the same run), so these tasks report no change.
+- name: Rollback directory
+  ansible.builtin.file:
+    path: /run/hm-firewall
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Save the current configuration
+  ansible.builtin.shell: |
+    rm -rf /run/hm-firewall/saved
+    mkdir -p /run/hm-firewall/saved
+    {% for path in hm_firewall_save_paths[hm_firewall_backend] %}
+    if [ -e '{{ path }}' ]; then cp -a '{{ path }}' /run/hm-firewall/saved/; fi
+    {% endfor %}
+    if {{ hm_firewall_active_cmd[hm_firewall_backend] }} >/dev/null 2>&1; then touch /run/hm-firewall/saved/was-active; fi
+    exit 0
+  vars:
+    hm_firewall_active_cmd:
+      nftables: nft list table inet hm_firewall
+      ufw: ufw status | grep -q 'Status. active'
+      firewalld: firewall-cmd --state
+  changed_when: false
+
+- name: Rollback script
+  ansible.builtin.template:
+    src: rollback.sh.j2
+    dest: /run/hm-firewall/rollback.sh
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Schedule the rollback
+  ansible.builtin.shell: |
+    if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1; then
+      systemctl stop hm-firewall-rollback.timer 2>/dev/null
+      systemctl reset-failed hm-firewall-rollback.timer hm-firewall-rollback.service 2>/dev/null
+      systemd-run --quiet --unit=hm-firewall-rollback --on-active={{ hm_firewall_rollback_seconds | int }} \
+        /bin/sh /run/hm-firewall/rollback.sh
+    else
+      nohup /bin/sh -c 'sleep {{ hm_firewall_rollback_seconds | int }}; /bin/sh /run/hm-firewall/rollback.sh' \
+        >/dev/null 2>&1 &
+      echo $! > /run/hm-firewall/timer.pid
+    fi
+  changed_when: false

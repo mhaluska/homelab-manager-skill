@@ -1,0 +1,26 @@
+- name: Converge
+  hosts: all
+  become: true
+  pre_tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+  vars:
+    hm_firewall_backend: nftables
+    hm_firewall_management_sources: [192.0.2.10, 2001:db8::10]
+    hm_firewall_rules:
+      - name: http
+        port: 80
+      - name: https
+        port: 443
+      - name: dns-udp
+        port: 53
+        proto: udp
+        source: 198.51.100.0/24
+      - name: metrics-blocked
+        port: 9100-9101
+        action: drop
+  roles:
+    - role: hm_firewall

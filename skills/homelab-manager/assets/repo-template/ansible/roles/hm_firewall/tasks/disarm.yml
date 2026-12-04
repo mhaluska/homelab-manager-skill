@@ -1,0 +1,12 @@
+- name: Cancel the scheduled rollback
+  ansible.builtin.shell: |
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl stop hm-firewall-rollback.timer 2>/dev/null
+      systemctl reset-failed hm-firewall-rollback.timer hm-firewall-rollback.service 2>/dev/null
+    fi
+    if [ -s /run/hm-firewall/timer.pid ]; then
+      kill "$(cat /run/hm-firewall/timer.pid)" 2>/dev/null
+      rm -f /run/hm-firewall/timer.pid
+    fi
+    exit 0
+  changed_when: false

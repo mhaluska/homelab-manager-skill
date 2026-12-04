@@ -1,0 +1,9 @@
+# Alpine: /etc/nftables.nft already includes /etc/nftables.d/*.nft (OpenRC)
+hm_firewall_packages:
+  nftables: [nftables]
+  firewalld: [firewalld, py3-firewall]
+  ufw: [ufw]
+hm_firewall_nft_main: /etc/nftables.nft
+hm_firewall_nft_file: /etc/nftables.d/hm-firewall.nft
+hm_firewall_nft_include: false
+hm_firewall_nft_service: nftables

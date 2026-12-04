@@ -1,0 +1,50 @@
+# ufw: SSH first, then the rules, then the default policy, then enable. Additive: a rule left out of the data stays;
+# state: absent removes one. ufw's own before.rules keep established connections (the current session) open.
+- name: Would install and configure ufw
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: ufw is not installed; a run without --check installs and configures it."
+  changed_when: true
+  when: hm_firewall_package_missing
+
+- name: Configure ufw
+  when: not hm_firewall_package_missing
+  block:
+    - name: SSH stays allowed (first)
+      community.general.ufw:
+        rule: allow
+        port: "{{ hm_firewall_ssh_port | string }}"
+        proto: tcp
+        from_ip: "{{ item }}"
+        comment: hm_firewall management SSH
+      loop: "{{ hm_firewall_ssh_sources if hm_firewall_ssh_sources | length > 0 else ['any'] }}"
+      register: hm_firewall_ufw_ssh
+
+    - name: Rules
+      community.general.ufw:
+        rule: "{{ {'accept': 'allow', 'drop': 'deny', 'reject': 'reject'}[item.action | default('accept')] }}"
+        port: "{{ item.port | string | replace('-', ':') }}"
+        proto: "{{ item.proto | default('tcp') }}"
+        from_ip: "{{ item.source | default('any') }}"
+        comment: hm_firewall {{ item.name }}
+        delete: "{{ item.state | default('present') == 'absent' }}"
+      loop: "{{ hm_firewall_rules }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: hm_firewall_ufw_rules
+
+    - name: Default policy for incoming traffic
+      community.general.ufw:
+        default: "{{ {'drop': 'deny', 'reject': 'reject', 'accept': 'allow'}[hm_firewall_default_policy] }}"
+        direction: incoming
+      register: hm_firewall_ufw_policy
+
+    - name: Enabled
+      community.general.ufw:
+        state: enabled
+      register: hm_firewall_ufw_enabled
+
+    - name: Changed?
+      ansible.builtin.set_fact:
+        hm_firewall_changed: >-
+          {{ hm_firewall_ufw_ssh is changed or hm_firewall_ufw_rules is changed or hm_firewall_ufw_policy is changed
+             or hm_firewall_ufw_enabled is changed }}

@@ -1,0 +1,21 @@
+galaxy_info:
+  role_name: hm_firewall
+  namespace: homelab_manager
+  author: homelab-manager
+  description: Host firewall (nftables, firewalld or ufw) from data, without cutting the managing SSH session
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Debian
+      versions: [bookworm, trixie]
+    - name: Ubuntu
+      versions: [jammy, noble]
+    - name: EL
+      versions: ["8", "9", "10"]
+    - name: opensuse
+      versions: [all]
+    - name: Alpine
+      versions: [all]
+    - name: ArchLinux
+      versions: [all]
+dependencies: []
