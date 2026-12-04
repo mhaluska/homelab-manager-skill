@@ -15,14 +15,18 @@
 # metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space (default 3000 MB on / and
 # /var), the current release fully patched (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks. In a
 # container also: enabled module streams (reset before the run), the repositories (PowerTools becomes CRB;
-# third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8 or RHEL_8 is rewritten, one with
-# no EL9 build: el_disable_repos), the known file conflicts (the python39 stack, removed when nothing else needs
-# it; iptables-ebtables), packages needing a library EL9 dropped (compat package installed), pip tools in
-# /usr/local/bin, SHA-1 and EL8 GPG keys, then a dry run against the EL9 repositories only (temporary cache,
-# deleted afterwards): the depsolve (`dnf --assumeno distro-sync`, iptables-legacy excluded so iptables stays on
-# nft), and, as the depsolve can't see file conflicts, a download of the set and `rpm --test` (el_conflict_test).
-# It refuses depsolve problems, unknown file conflicts and removals matching autoremove_protect (accept one after
-# review: el_allow_remove). A VM: the existing leapp report, if any. Without --check the guard asks.
+# third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8, RHEL_8 or mirrorlist ?repo=…-8 is
+# rewritten, RPM Fusion's release packages are swapped, one with no EL9 build: el_disable_repos), the known file
+# conflicts (the python39 stack, removed when nothing else needs it; iptables-ebtables), packages needing a library
+# EL9 dropped (compat package installed), pip tools in /usr/local/bin, SHA-1 and EL8 GPG keys, then a dry run
+# against the EL9 repositories only (temporary cache, deleted afterwards): the depsolve (`dnf --assumeno
+# distro-sync`, iptables-legacy excluded so iptables stays on nft), and, as the depsolve can't see file conflicts,
+# a download of the set and `rpm --test` (el_conflict_test). It refuses depsolve problems, unknown file conflicts,
+# removals matching autoremove_protect, removals of packages installed from a repository other than the
+# distribution's (EPEL, third-party: no EL9 build of them there), and SHA-1 signed packages the transaction leaves
+# as they are (EL9's rpm skips their headers: rpm and dnf no longer see them). el_allow_remove accepts one after a
+# review; an accepted SHA-1 signed package is removed before the upgrade. A VM: the existing leapp report, if any.
+# Without --check the guard asks.
 #
 # The container run: data services stopped (stop_services: a consistent snapshot), listening ports recorded, the
 # snapshot (needs hm_scripts), a backup of /etc/yum.repos.d, dnf, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo
@@ -34,7 +38,8 @@
 # fix it and run again, the run resumes after the swap. The VM run (leapp_upgrade=true): snapshot, backup,
 # `leapp upgrade`, the reboot into the upgrade (leapp_reboot_timeout, default 5400 s).
 #
-# After either (or el_after_only=true): packages still built for EL8 reported; el_cleanup=true removes the known
+# After either (or el_after_only=true): packages still built for EL8 (.el8, module+el8) reported, each with what
+# else needs it (not removable alone) or hidden (a SHA-1 signed header EL9's rpm skips); el_cleanup=true removes the known
 # orphans (el_orphans, with clean_requirements_on_remove=False), swaps mailx for s-nail, deletes SHA-1 and EL8 GPG
 # keys and stale PowerTools/nsswitch copies. *.rpmnew/*.rpmsave are listed for review; an sshd_config without the
 # EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
@@ -209,6 +214,8 @@
         hm_el_piptools: "{{ hm_piptools.stdout_lines | default([]) | select | map('replace', '\t', ' ') | list }}"
         hm_el_keys: "{{ hm_keys.stdout_lines | default([]) | select | map('split', '\t') | list }}"
         hm_el_dry: "{{ hm_dryrun.stdout_lines | default([]) | select | map('split', '\t') | list }}"
+        hm_el_foreign: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^foreign\t') | map('split', '\t') | list }}"
+        hm_el_hidden: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^hidden\t') | map('split', '\t') | list }}"
 
     - name: Dry run results
       ansible.builtin.set_fact:
@@ -216,12 +223,28 @@
         hm_el_problems: "{{ hm_el_dry | selectattr(0, 'equalto', 'problem') | map(attribute=1) | list }}"
         hm_el_dry_ok: "{{ hm_el_dry | selectattr(0, 'equalto', 'result') | map(attribute=1) | first | default('') == 'ok' }}"
         hm_el_download: "{{ hm_el_dry | selectattr(0, 'equalto', 'download') | map('join', ' ') | first | default('') }}"
+        # SHA-1 signed packages accepted for removal (el_allow_remove): the run removes them before the upgrade
+        hm_el_hidden_ok: "{{ hm_el_hidden | map(attribute=1) | select('in', hm_el_allow) | list }}"
         # the known conflicts are removed before the run: python39 only when nothing else needs it
         hm_el_conflicts: >-
           {{ hm_el_dry | selectattr(0, 'equalto', 'conflict')
              | rejectattr(1, 'equalto', 'iptables-ebtables')
              | rejectattr(1, 'in', (hm_el_python39[1] | default('')).split(' ') if hm_el_python39[2] | default('') == 'removable' else [])
              | map('join', ' ') | map('regex_replace', '^conflict ', '') | list }}
+
+    # with what needs them when the upgrade removes that anyway (ffmpeg-libs needs x264-libs): rpm -e --test
+    - name: The accepted SHA-1 signed packages can be removed before the upgrade
+      ansible.builtin.script: >-
+        tasks/el-upgrade.sh dropset '{{ hm_el_removes | join(',') }}' {{ hm_el_hidden_ok | map('quote') | join(' ') }}
+      register: hm_el_dropset
+      changed_when: false
+      check_mode: false
+      when: hm_el_hidden_ok | length > 0
+
+    - name: What the run removes before the upgrade
+      ansible.builtin.set_fact:
+        hm_el_hidden_rm: "{{ hm_el_dropset.stdout_lines | default([]) | select('match', '^drop\t') | map('regex_replace', '^drop\t', '') | list }}"
+        hm_el_hidden_blocked: "{{ hm_el_dropset.stdout_lines | default([]) | select('match', '^blocked\t') | map('split', '\t') | first | default([]) }}"
 
     - name: Findings that stop the upgrade
       ansible.builtin.set_fact:
@@ -267,6 +290,26 @@
                                      ~ 'authentication, SSH, sudo, networking): find what replaces them, or after a review '
                                      ~ '-e el_allow_remove=' ~ hm_el_protected | join(',')) -%}
             {%- endif -%}
+            {%- if hm_el_foreign_left | length > 0 -%}
+              {%- set _ = out.append('the upgrade would remove ' ~ hm_el_foreign_left | join(', ') ~ ', installed from a '
+                                     ~ 'repository that is not the distribution one, which has no EL9 build of them here (or is '
+                                     ~ 'disabled): point that repository to its EL9 build first (one the playbook should '
+                                     ~ 'recognise is a skill issue), or after a review -e el_allow_remove='
+                                     ~ hm_el_foreign | map(attribute=1) | reject('in', hm_el_allow) | join(',')) -%}
+            {%- endif -%}
+            {%- set hidden = hm_el_hidden | map(attribute=1) | reject('in', hm_el_allow) | list -%}
+            {%- if hidden | length > 0 -%}
+              {%- set _ = out.append('SHA-1 signed packages the upgrade leaves as they are: ' ~ hidden | join(', ') ~ ' (key '
+                                     ~ hm_el_hidden | map(attribute=2) | unique | join(', ') ~ '). EL9 rpm skips their headers, '
+                                     ~ 'so rpm and dnf no longer see them: neither upgraded, nor reported, nor removable. '
+                                     ~ 'Enable the repository with their EL9 build (the dry run then upgrades them), or after '
+                                     ~ 'a review -e el_allow_remove=' ~ hidden | join(',') ~ ' (removed before the upgrade)') -%}
+            {%- endif -%}
+            {%- if hm_el_hidden_blocked | length > 2 -%}
+              {%- set _ = out.append('the accepted SHA-1 signed packages ' ~ hm_el_hidden_blocked[1] | replace(' ', ', ')
+                                     ~ ' cannot be removed before the upgrade: ' ~ hm_el_hidden_blocked[2] ~ ' needs them and '
+                                     ~ 'the upgrade keeps it (remove or replace it first)') -%}
+            {%- endif -%}
           {%- endif -%}
           {{ out }}
       vars:
@@ -279,6 +322,12 @@
             {%- endfor -%}
           {%- endfor -%}
           {{ out | unique }}
+        hm_el_foreign_left: >-
+          {%- set out = [] -%}
+          {%- for f in hm_el_foreign if f[1] not in hm_el_allow -%}
+            {%- set _ = out.append(f[1] ~ ' (' ~ f[2] ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: Pre-flight report
       ansible.builtin.debug:
@@ -297,6 +346,9 @@
             {{ ('ok' if hm_el_dry_ok else 'failed') ~ (', ' ~ hm_el_download if hm_el_download else '')
                if hm_el_method == 'distro-sync' and hm_el_state != 'done' else 'none' }}
           removes: "{{ hm_el_removes }}"
+          removes_from_other_repositories: "{{ hm_el_foreign | map('join', ' ') | map('regex_replace', '^foreign ', '') | list }}"
+          sha1_signed_left_as_they_are: "{{ hm_el_hidden | map('join', ' ') | map('regex_replace', '^hidden ', '') | list }}"
+          removed_before_the_upgrade: "{{ hm_el_hidden_rm }}"
           leapp: >-
             {{ ('installed' if hm_leapp_installed.rc | default(1) == 0 else 'not installed: the run without --check installs ELevate')
                ~ ('; inhibitors of the last report: ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors | default([]) else '')
@@ -403,6 +455,7 @@
         - name: Prepare the switch to {{ target_release }}
           ansible.builtin.script: >-
             tasks/el-upgrade.sh prepare {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }} '{{ hm_el_disable | join(',') }}'
+            '{{ hm_el_hidden_rm | default([]) | join(',') }}'
           register: hm_prepared
           changed_when: hm_prepared.stdout_lines | select('match', '^done\t') | list | length > 0
       rescue:
@@ -751,9 +804,14 @@
       register: hm_backup_file
       changed_when: false
 
-    - name: Packages still built for EL{{ hm_el_from }}
+    - name: Packages still built for EL{{ hm_el_from }} (with what else needs each)
       ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
       register: hm_leftovers
+      changed_when: false
+
+    - name: Packages rpm no longer lists (SHA-1 signed headers EL9's rpm skips)
+      ansible.builtin.script: tasks/el-upgrade.sh hidden
+      register: hm_hidden
       changed_when: false
 
     - name: Clean up (el_cleanup=true)
@@ -910,7 +968,17 @@
           snapshot: "{{ snapshot_name if snapshot_name is defined and snapshot | default(true) | bool else 'none' }}"
           backup: "{{ hm_backup_file.stdout | trim }}"
           prepared: "{{ hm_prepared.stdout_lines | default([]) | select('match', '^done\t') | map('regex_replace', '^done\t', '') | map('replace', '\t', ': ') | list }}"
-          left_from_el8: "{{ (hm_leftovers if hm_leftovers_after is skipped else hm_leftovers_after).stdout_lines | select | map('replace', '\t', ' ') | list }}"
+          left_from_el8: >-
+            {{ (hm_leftovers if hm_leftovers_after is skipped else hm_leftovers_after).stdout_lines | select
+               | map('regex_replace', hm_tab ~ '$', '')
+               | map('regex_replace', hm_tab ~ 'hidden$', ' — hidden: see hidden_from_rpm')
+               | map('regex_replace', hm_tab ~ 'needed by ', ' — not removable alone, needed by ')
+               | map('replace', hm_tab, ' ') | list }}
+          hidden_from_rpm: >-
+            {{ ((hm_hidden.stdout_lines | select | map('regex_replace', hm_tab ~ '.*', '') | list | join(', '))
+                ~ ": EL9's rpm skips their SHA-1 signed headers, so rpm and dnf don't see them. Remove them with "
+                ~ 'rpm -e --nosignature --nodigest <name>, then install their EL9 builds')
+               if hm_hidden.stdout_lines | select | list else 'none' }}
           removed: "{{ (hm_removable.stdout_lines | default([]) | select | list) + (hm_stale.stdout_lines | default([])) }}"
           gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
           review_config: "{{ hm_review.stdout_lines | select | list }}"
@@ -934,4 +1002,5 @@
                ~ 'send a fresh inventory to config management (OS-based groups), check-updates.yml, security-audit.yml; '
                ~ "remove the snapshot after a good run (the user's yes)." }}
       vars:
+        hm_tab: "\t"   # inside {{ }} Ansible keeps the backslash of '\t' (GitHub issue #262)
         hm_el8_groups: "{{ group_names | select('search', '(?i)(rocky|alma|almalinux|rhel|centos|el|redhat)[-_]?8$') | list }}"

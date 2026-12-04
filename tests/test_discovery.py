@@ -1090,6 +1090,18 @@ esac
         self.assertLess(vm.index("- name: Snapshot\n"), vm.index("systemd-run"))
         self.assertIn("leapp-report.yml", vm)
         self.assertIn("when: el_cleanup | default(false) | bool", after)            # removals only with a yes
+        # GitHub issue #266: removals from other repositories and SHA-1 signed packages left as they are stop the run
+        # unless accepted; an accepted SHA-1 signed package must be removable, and prepare removes it
+        for t in ("hm_el_foreign_left | length > 0", "{%- if hidden | length > 0 -%}",
+                  "{%- if hm_el_hidden_blocked | length > 2 -%}",
+                  "tasks/el-upgrade.sh dropset '{{ hm_el_removes | join(',') }}'"):
+            self.assertIn(t, pre)
+        self.assertLess(pre.index("- name: The accepted SHA-1 signed packages can be removed before the upgrade"),
+                        pre.index("- name: Findings that stop the upgrade"))
+        self.assertIn("'{{ hm_el_hidden_rm | default([]) | join(',') }}'", lxc)
+        self.assertIn("tasks/el-upgrade.sh hidden", after)
+        self.assertIn('hm_tab: "\\t"', after)
+        self.assertNotIn("left_from_el8: \"{{", after)                            # regex_replace on a real tab
         helper = (pbs / "tasks/el-upgrade.sh").read_text()
         self.assertIn("--exclude='iptables-legacy*'", helper)
         self.assertTrue(helper.startswith("#!/bin/sh"))
