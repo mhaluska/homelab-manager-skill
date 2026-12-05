@@ -209,7 +209,7 @@ can also open an issue by hand with the *Problem with the skill* or *Idea for th
 | [`skills/homelab-manager/assets/repo-template/`](skills/homelab-manager/assets/repo-template/) | The scaffold for your `homelab-infrastructure` repository |
 | [`hooks/`](hooks/) | The safety guards (`guard.py`, `guard_files.py`), the daily update check and a reminder to note failed scripts |
 | [`agents/`](agents/) | Subagents for delegated work: `homelab-runner` (Haiku, fully specified commands) and `homelab-analyst` (Sonnet, work that needs judgement) |
-| [`tests/`](tests/) | Unit tests: `python3 -m unittest discover -s tests` |
+| [`tests/`](tests/) | Unit tests: `python3 .github/run_tests.py` (parallel, about a minute) or `python3 -m unittest discover -s tests` |
 | [`skills/homelab-manager/evals/`](skills/homelab-manager/evals/) | Behaviour test cases for `claude plugin eval` |
 
 ## Contributing

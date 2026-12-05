@@ -39,7 +39,9 @@
   feature, requirement, install or update step, safety rule or repo layout, update README.md in the same work
   (plain, friendly prose; no release needed for README-only changes).
 - Keep SKILL.md under ~250 lines; domain detail goes to `references/`, one file per domain, no duplication.
-- Every guard rule change needs a test in `tests/test_guard.py`. Run `python3 -m unittest discover -s tests`.
+- Every guard rule change needs a test in `tests/test_guard.py`. Run the suite with `python3 .github/run_tests.py`
+  (parallel, one process per test class, ~1 minute; `release.py` uses it) or one file with
+  `python3 -m unittest tests.test_<name>` while working; CI runs `python3 -m unittest discover -s tests`.
 - Template changes: `.github/validate_template.sh` scaffolds every component into a temp dir and runs
   `tofu validate`, `packer validate` (dummy PROXMOX_* env), `ansible-playbook --syntax-check`, `tofu fmt -check`,
   `packer fmt -check`. CI (`.github/workflows/tests.yml`) runs it and the unit tests on every push and PR.
