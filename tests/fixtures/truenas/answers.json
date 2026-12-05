@@ -1,0 +1,858 @@
+{
+ "25.10": {
+  "auth.me": {
+   "pw_name": "hm-audit",
+   "privilege": {
+    "roles": {
+     "$set": [
+      "READONLY_ADMIN",
+      "POOL_READ",
+      "DISK_READ"
+     ]
+    }
+   },
+   "two_factor_config": {
+    "secret_configured": false
+   }
+  },
+  "system.info": {
+   "version": "25.10.8",
+   "hostname": "nas-test",
+   "physmem": 34359738368,
+   "model": "Intel(R) Xeon(R) E-2236",
+   "cores": 12,
+   "uptime_seconds": 86400.5,
+   "system_serial": "SYN-SERIAL-1",
+   "system_product": "X11SCL-F",
+   "system_manufacturer": "Supermicro",
+   "ecc_memory": true,
+   "datetime": {
+    "$date": 1799920800000
+   }
+  },
+  "update.status": {
+   "code": "NORMAL",
+   "status": {
+    "current_version": {
+     "train": "TrueNAS-SCALE-Goldeye",
+     "profile": "GENERAL"
+    },
+    "new_version": {
+     "version": "25.10.9",
+     "manifest": {}
+    }
+   },
+   "error": null
+  },
+  "pool.scrub.query": [
+   {
+    "pool": 1,
+    "pool_name": "tank",
+    "enabled": true,
+    "threshold": 35
+   },
+   {
+    "pool": 2,
+    "pool_name": "fast",
+    "enabled": false,
+    "threshold": 35
+   }
+  ],
+  "pool.query": [
+   {
+    "id": 1,
+    "name": "tank",
+    "status": "DEGRADED",
+    "healthy": false,
+    "warning": false,
+    "status_detail": "One or more devices are faulted.",
+    "size": 8000000000000,
+    "allocated": 7400000000000,
+    "scan": {
+     "function": "SCRUB",
+     "state": "FINISHED",
+     "end_time": {
+      "$date": 1793000000000
+     },
+     "errors": 0
+    },
+    "topology": {
+     "data": [
+      {
+       "name": "raidz1-0",
+       "type": "RAIDZ1",
+       "status": "DEGRADED",
+       "children": [
+        {
+         "name": "sda-part-guid",
+         "type": "DISK",
+         "path": "/dev/disk/by-partuuid/sda",
+         "disk": "sda",
+         "device": "sda1",
+         "status": "ONLINE",
+         "children": [],
+         "stats": {
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0
+         }
+        },
+        {
+         "name": "sdb-part-guid",
+         "type": "DISK",
+         "path": "/dev/disk/by-partuuid/sdb",
+         "disk": "sdb",
+         "device": "sdb1",
+         "status": "ONLINE",
+         "children": [],
+         "stats": {
+          "read_errors": 3,
+          "write_errors": 0,
+          "checksum_errors": 12
+         }
+        },
+        {
+         "name": "sdc-part-guid",
+         "type": "DISK",
+         "path": "/dev/disk/by-partuuid/sdc",
+         "disk": "sdc",
+         "device": "sdc1",
+         "status": "FAULTED",
+         "children": [],
+         "stats": {
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0
+         }
+        }
+       ]
+      }
+     ],
+     "log": [],
+     "cache": [],
+     "spare": [],
+     "special": [],
+     "dedup": []
+    }
+   },
+   {
+    "id": 2,
+    "name": "fast",
+    "status": "ONLINE",
+    "healthy": true,
+    "warning": false,
+    "status_detail": null,
+    "size": 1000000000000,
+    "allocated": 100000000000,
+    "scan": {
+     "function": null,
+     "state": null,
+     "end_time": null,
+     "errors": null
+    },
+    "topology": {
+     "data": [
+      {
+       "name": "mirror-0",
+       "type": "MIRROR",
+       "status": "ONLINE",
+       "children": [
+        {
+         "name": "nvme0n1-part-guid",
+         "type": "DISK",
+         "path": "/dev/disk/by-partuuid/nvme0n1",
+         "disk": "nvme0n1",
+         "device": "nvme0n11",
+         "status": "ONLINE",
+         "children": [],
+         "stats": {
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0
+         }
+        },
+        {
+         "name": "nvme1n1-part-guid",
+         "type": "DISK",
+         "path": "/dev/disk/by-partuuid/nvme1n1",
+         "disk": "nvme1n1",
+         "device": "nvme1n11",
+         "status": "ONLINE",
+         "children": [],
+         "stats": {
+          "read_errors": 0,
+          "write_errors": 0,
+          "checksum_errors": 0
+         }
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "disk.query": [
+   {
+    "name": "sda",
+    "serial": "DISK-A",
+    "model": "WDC WD40EFRX",
+    "size": 4000000000000,
+    "type": "HDD",
+    "bus": "ATA",
+    "pool": "tank"
+   },
+   {
+    "name": "sdb",
+    "serial": "DISK-B",
+    "model": "WDC WD40EFRX",
+    "size": 4000000000000,
+    "type": "HDD",
+    "bus": "ATA",
+    "pool": "tank"
+   },
+   {
+    "name": "sdc",
+    "serial": "DISK-C",
+    "model": "WDC WD40EFRX",
+    "size": 4000000000000,
+    "type": "HDD",
+    "bus": "ATA",
+    "pool": "tank"
+   },
+   {
+    "name": "nvme0n1",
+    "serial": "NV-0",
+    "model": "Samsung 980",
+    "size": 1000000000000,
+    "type": "SSD",
+    "bus": "NVME",
+    "pool": "fast"
+   },
+   {
+    "name": "nvme1n1",
+    "serial": "NV-1",
+    "model": "Samsung 980",
+    "size": 1000000000000,
+    "type": "SSD",
+    "bus": "NVME",
+    "pool": "fast"
+   },
+   {
+    "name": "sdd",
+    "serial": "USB-1",
+    "model": "SanDisk Ultra",
+    "size": 32000000000,
+    "type": "SSD",
+    "bus": "USB",
+    "pool": null
+   }
+  ],
+  "disk.temperatures": {
+   "sda": 38,
+   "sdb": 41,
+   "sdc": null,
+   "nvme0n1": 45,
+   "nvme1n1": 44,
+   "sdd": null
+  },
+  "boot.get_state": {
+   "name": "boot-pool",
+   "status": "ONLINE",
+   "healthy": true,
+   "scan": {
+    "function": "SCRUB",
+    "state": "FINISHED",
+    "end_time": {
+     "$date": 1799000000000
+    }
+   },
+   "topology": {
+    "data": [
+     {
+      "name": "sdd-part-guid",
+      "type": "DISK",
+      "path": "/dev/disk/by-partuuid/sdd",
+      "disk": "sdd",
+      "device": "sdd1",
+      "status": "ONLINE",
+      "children": [],
+      "stats": {
+       "read_errors": 0,
+       "write_errors": 0,
+       "checksum_errors": 0
+      }
+     }
+    ]
+   }
+  },
+  "boot.get_disks": [
+   "sdd"
+  ],
+  "pool.dataset.query": [
+   {
+    "id": "tank",
+    "name": "tank",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 7000000000000,
+     "rawvalue": "7000000000000",
+     "value": "7000000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank",
+    "encrypted": false,
+    "children": [
+     {
+      "id": "tank/media",
+      "name": "tank/media",
+      "pool": "tank",
+      "type": "FILESYSTEM",
+      "children": []
+     }
+    ],
+    "usedbydataset": {
+     "parsed": 200000,
+     "rawvalue": "200000",
+     "value": "200000",
+     "source": "NONE",
+     "source_info": null
+    }
+   },
+   {
+    "id": "tank/media",
+    "name": "tank/media",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 5000000000000,
+     "rawvalue": "5000000000000",
+     "value": "5000000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank/media",
+    "encrypted": false,
+    "children": []
+   },
+   {
+    "id": "tank/docs",
+    "name": "tank/docs",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 20000000000,
+     "rawvalue": "20000000000",
+     "value": "20000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank/docs",
+    "encrypted": true,
+    "children": [],
+    "usedbydataset": {
+     "parsed": 19000000000,
+     "rawvalue": "19000000000",
+     "value": "19000000000",
+     "source": "NONE",
+     "source_info": null
+    }
+   },
+   {
+    "id": "tank/docs/old",
+    "name": "tank/docs/old",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 3000000,
+     "rawvalue": "3000000",
+     "value": "3000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank/docs/old",
+    "children": []
+   },
+   {
+    "id": "tank/empty",
+    "name": "tank/empty",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 98304,
+     "rawvalue": "98304",
+     "value": "98304",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank/empty",
+    "children": []
+   },
+   {
+    "id": "tank/appdata",
+    "name": "tank/appdata",
+    "pool": "tank",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 9000000000,
+     "rawvalue": "9000000000",
+     "value": "9000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/tank/appdata",
+    "children": []
+   },
+   {
+    "id": "fast",
+    "name": "fast",
+    "pool": "fast",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 100000000000,
+     "rawvalue": "100000000000",
+     "value": "100000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/fast",
+    "children": [],
+    "usedbydataset": {
+     "parsed": 60000000000,
+     "rawvalue": "60000000000",
+     "value": "60000000000",
+     "source": "NONE",
+     "source_info": null
+    }
+   },
+   {
+    "id": "fast/ix-apps",
+    "name": "fast/ix-apps",
+    "pool": "fast",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 9000000000,
+     "rawvalue": "9000000000",
+     "value": "9000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/.ix-apps",
+    "children": []
+   },
+   {
+    "id": "fast/ix-apps/app_mounts/gitea",
+    "name": "fast/ix-apps/app_mounts/gitea",
+    "pool": "fast",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 2000000000,
+     "rawvalue": "2000000000",
+     "value": "2000000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "/mnt/.ix-apps/app_mounts/gitea",
+    "children": []
+   },
+   {
+    "id": "fast/.system",
+    "name": "fast/.system",
+    "pool": "fast",
+    "type": "FILESYSTEM",
+    "used": {
+     "parsed": 900000000,
+     "rawvalue": "900000000",
+     "value": "900000000",
+     "source": "NONE",
+     "source_info": null
+    },
+    "mountpoint": "legacy",
+    "children": []
+   }
+  ],
+  "app.query": [
+   {
+    "name": "gitea",
+    "id": "gitea",
+    "state": "RUNNING",
+    "version": "1.2.3",
+    "human_version": "1.22.1_1.2.3",
+    "upgrade_available": true,
+    "image_updates_available": false,
+    "custom_app": false,
+    "active_workloads": {
+     "containers": 2,
+     "used_ports": [
+      {
+       "container_port": 3000,
+       "protocol": "tcp",
+       "host_ports": [
+        {
+         "host_port": 30008,
+         "host_ip": "0.0.0.0"
+        }
+       ]
+      }
+     ],
+     "container_details": [
+      {
+       "service_name": "gitea",
+       "image": "gitea/gitea:1.22.1",
+       "state": "running",
+       "volume_mounts": [
+        {
+         "source": "/mnt/.ix-apps/app_mounts/gitea/data",
+         "destination": "/var/lib/gitea"
+        },
+        {
+         "source": "/mnt/tank/appdata/gitea-repos",
+         "destination": "/repos"
+        }
+       ]
+      },
+      {
+       "service_name": "postgres",
+       "image": "postgres:16",
+       "state": "running",
+       "volume_mounts": []
+      }
+     ],
+     "networks": [
+      {
+       "Name": "ix-gitea_default"
+      }
+     ]
+    }
+   },
+   {
+    "name": "plex",
+    "id": "plex",
+    "state": "STOPPED",
+    "version": "1.0.0",
+    "upgrade_available": false,
+    "image_updates_available": false,
+    "custom_app": true,
+    "active_workloads": {
+     "containers": 0
+    }
+   }
+  ],
+  "sharing.smb.query": [
+   {
+    "name": "media",
+    "path": "/mnt/tank/media",
+    "enabled": true,
+    "purpose": "DEFAULT_SHARE",
+    "options": {
+     "guestok": true
+    }
+   },
+   {
+    "name": "tm",
+    "path": "/mnt/tank/docs",
+    "enabled": true,
+    "purpose": "TIMEMACHINE_SHARE",
+    "options": {}
+   }
+  ],
+  "sharing.nfs.query": [
+   {
+    "path": "/mnt/tank/media",
+    "enabled": true,
+    "networks": [],
+    "hosts": [],
+    "ro": true,
+    "maproot_user": "root"
+   },
+   {
+    "path": "/mnt/fast",
+    "enabled": true,
+    "networks": [
+     "192.0.2.0/24"
+    ],
+    "hosts": []
+   }
+  ],
+  "pool.snapshottask.query": [
+   {
+    "id": 1,
+    "dataset": "tank/docs",
+    "recursive": true,
+    "exclude": [
+     "tank/docs/old"
+    ],
+    "enabled": true,
+    "lifetime_value": 2,
+    "lifetime_unit": "WEEK",
+    "state": {
+     "state": "ERROR",
+     "error": "out of space",
+     "datetime": {
+      "$date": 1799900000000
+     }
+    }
+   },
+   {
+    "id": 2,
+    "dataset": "fast",
+    "recursive": false,
+    "exclude": [],
+    "enabled": false,
+    "state": {
+     "state": "PENDING"
+    }
+   }
+  ],
+  "replication.query": [
+   {
+    "id": 1,
+    "name": "fast to backup",
+    "enabled": false,
+    "direction": "PUSH",
+    "transport": "SSH",
+    "source_datasets": [
+     "fast"
+    ],
+    "state": {
+     "state": "FINISHED"
+    }
+   }
+  ],
+  "cloudsync.query": [
+   {
+    "id": 1,
+    "description": "photos to B2",
+    "enabled": true,
+    "direction": "PULL",
+    "path": "/mnt/tank/media",
+    "credentials": {
+     "name": "b2",
+     "provider": {
+      "type": "B2",
+      "key": "SHOULD-NOT-BE-STORED"
+     }
+    },
+    "job": {
+     "state": "SUCCESS",
+     "time_finished": {
+      "$date": 1799910000000
+     }
+    }
+   }
+  ],
+  "cloud_backup.query": [],
+  "rsynctask.query": [],
+  "alert.list": [
+   {
+    "uuid": "a1",
+    "klass": "PoolStatus",
+    "level": "CRITICAL",
+    "formatted": "Pool tank state is DEGRADED: <b>One or more devices are faulted.</b>",
+    "dismissed": false,
+    "datetime": {
+     "$date": 1799910000000
+    }
+   },
+   {
+    "uuid": "a2",
+    "klass": "SMART",
+    "level": "CRITICAL",
+    "formatted": "Device: /dev/sdb, 8 Currently unreadable (pending) sectors.",
+    "dismissed": false,
+    "datetime": {
+     "$date": 1799910000000
+    }
+   },
+   {
+    "uuid": "a3",
+    "klass": "HasUpdate",
+    "level": "INFO",
+    "formatted": "There is a new update available.",
+    "dismissed": false
+   },
+   {
+    "uuid": "a4",
+    "klass": "Old",
+    "level": "WARNING",
+    "formatted": "dismissed one",
+    "dismissed": true
+   }
+  ],
+  "ssh.config": {
+   "tcpport": 22,
+   "passwordauth": true,
+   "password_login_groups": [],
+   "weak_ciphers": [
+    "AES128-CBC",
+    "NONE"
+   ],
+   "host_rsa_key": "UFJJVkFURS1LRVktREFUQQ==",
+   "host_rsa_key_pub": "c3NoLXJzYSBBQUFB",
+   "privatekey": ""
+  },
+  "ftp.config": {
+   "tls": false,
+   "onlyanonymous": false
+  },
+  "service.query": [
+   {
+    "service": "ssh",
+    "enable": true,
+    "state": "RUNNING"
+   },
+   {
+    "service": "ftp",
+    "enable": false,
+    "state": "STOPPED"
+   },
+   {
+    "service": "cifs",
+    "enable": true,
+    "state": "RUNNING"
+   },
+   {
+    "service": "nfs",
+    "enable": true,
+    "state": "RUNNING"
+   }
+  ],
+  "system.general.config": {
+   "ui_certificate": "********",
+   "ui_httpsport": 443,
+   "ui_httpsredirect": false,
+   "ui_port": 80,
+   "ui_address": [
+    "0.0.0.0"
+   ],
+   "ui_v6address": [
+    "::"
+   ]
+  },
+  "auth.twofactor.config": {
+   "enabled": true,
+   "services": {
+    "ssh": false
+   },
+   "window": 0
+  },
+  "user.query": [
+   {
+    "username": "root",
+    "builtin": true,
+    "locked": false,
+    "password_disabled": false,
+    "roles": [
+     "FULL_ADMIN"
+    ],
+    "twofactor_auth_configured": false,
+    "ssh_password_enabled": false
+   },
+   {
+    "username": "truenas_admin",
+    "builtin": false,
+    "locked": false,
+    "password_disabled": false,
+    "roles": [
+     "FULL_ADMIN"
+    ],
+    "twofactor_auth_configured": true,
+    "ssh_password_enabled": false
+   },
+   {
+    "username": "alice",
+    "builtin": false,
+    "locked": false,
+    "password_disabled": false,
+    "roles": [
+     "FULL_ADMIN"
+    ],
+    "twofactor_auth_configured": false,
+    "ssh_password_enabled": true
+   },
+   {
+    "username": "hm-audit",
+    "builtin": false,
+    "locked": false,
+    "password_disabled": true,
+    "roles": [
+     "READONLY_ADMIN"
+    ],
+    "twofactor_auth_configured": false
+   }
+  ],
+  "certificate.query": [
+   {
+    "name": "truenas_default",
+    "common": "localhost",
+    "san": [
+     "DNS:localhost"
+    ],
+    "until": "Thu Jan  6 06:56:01 2028",
+    "expired": false,
+    "cert_type": "CERTIFICATE",
+    "cert_type_CA": false
+   },
+   {
+    "name": "nas-le",
+    "common": "nas.example.test",
+    "san": [
+     "DNS:nas.example.test"
+    ],
+    "until": "Mon Jan 25 10:00:00 2027",
+    "expired": false,
+    "cert_type": "CERTIFICATE",
+    "cert_type_CA": false,
+    "acme": null
+   },
+   {
+    "name": "home-ca",
+    "common": "Home CA",
+    "until": "Mon Jan  4 10:00:00 2027",
+    "expired": false,
+    "cert_type_CA": true
+   }
+  ],
+  "pool.snapshot.query": [],
+  "system.version": "TrueNAS-25.10.8"
+ },
+ "25.04": {
+  "update.check_available": {
+   "status": "AVAILABLE",
+   "version": "TrueNAS-SCALE-25.04.2.4",
+   "changes": []
+  },
+  "smart.test.results": [
+   {
+    "disk": "sda",
+    "tests": [
+     {
+      "num": 1,
+      "description": "Short offline",
+      "status": "SUCCESS"
+     }
+    ]
+   },
+   {
+    "disk": "sdb",
+    "tests": [
+     {
+      "num": 1,
+      "description": "Extended offline",
+      "status": "FAILED"
+     },
+     {
+      "num": 2,
+      "description": "Short offline",
+      "status": "SUCCESS"
+     }
+    ]
+   }
+  ],
+  "smart.test.query": []
+ },
+ "25.04_missing": [
+  "update.status"
+ ]
+}

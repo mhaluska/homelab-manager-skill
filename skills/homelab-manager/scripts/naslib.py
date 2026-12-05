@@ -120,8 +120,8 @@ def gib(b) -> str:
 
 
 def mask(doc, key: str = "", secret_re=SECRET_KEY_RE):
-    """A copy of an answer with the values of secret-like keys as "***"."""
-    if key and secret_re.search(key):
+    """A copy of an answer with the values of secret-like keys as "***" (a boolean is never a secret: kept)."""
+    if key and secret_re.search(key) and not isinstance(doc, bool):
         return "***" if doc not in (None, "", [], {}) else doc
     if isinstance(doc, dict):
         return {k: mask(v, str(k), secret_re) for k, v in doc.items()}
