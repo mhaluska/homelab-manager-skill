@@ -5,21 +5,31 @@
 #   ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9 --check
 #   ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9 -e hm_scripts=$HM/scripts \
 #       [-e stop_services=mariadb,postfix] [-e el_disable_repos=<repo id>,…] [-e el_allow_remove=<pkg>,…]
+#       [-e el_module_streams=nodejs:22,…] [-e el_allow_stream=<module>,…]
 #       [-e el_cleanup=true] [-e el_sshd_config=rpmnew] [-e snapshot=false] [-e reboot=false]
-#       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=3000]
+#       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=<MB>]
 #   VMs: the same; the first run without --check installs ELevate and shows `leapp preupgrade`'s inhibitors,
 #       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp
 #   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks)
 #
 # --check (the guard lets it run without asking) is the pre-flight only, changing nothing on the host but the dnf
-# metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space (default 3000 MB on / and
-# /var), the current release fully patched (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks. In a
-# container also: enabled module streams (reset before the run), the repositories (PowerTools becomes CRB;
+# metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space on / and /var (in a container
+# what the conflict test's download and the packages' growth need plus a margin, 25 %, at least 500 MB; else, or
+# when dist_upgrade_min_free_mb is set, that flat figure, default 3000 MB), the current release fully patched
+# (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks. In a container also: the enabled module
+# streams, each mapped to EL9 (GitHub issue #266): the same stream when EL9 still supports it (enabled again
+# after the reset; support dates from the skill's support-dates.json, needs hm_scripts), else refused with the
+# oldest supported stream not older than it proposed (el_module_streams=<name>:<stream> picks one, the same one
+# keeps it); a stream EL9 doesn't have falls back to EL9's default stream or non-modular package, refused when
+# that is a downgrade or an upgrade while EL9 offers streams to choose from (el_allow_stream=<name> accepts it);
+# network-scripts (EL9 has none) removed only when NetworkManager runs the network and the legacy network service
+# is off; the repositories (PowerTools becomes CRB;
 # third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8, RHEL_8 or mirrorlist ?repo=…-8 is
 # rewritten, RPM Fusion's release packages are swapped, one with no EL9 build: el_disable_repos), the known file
 # conflicts (the python39 stack, removed when nothing else needs it; iptables-ebtables), packages needing a library
 # EL9 dropped (compat package installed), pip tools in /usr/local/bin, SHA-1 and EL8 GPG keys, then a dry run
-# against the EL9 repositories only (temporary cache, deleted afterwards): the depsolve (`dnf --assumeno
+# against the EL9 repositories only, in a temporary root with a copy of the rpm database and the module streams
+# the run will have (deleted afterwards): the depsolve (`dnf --assumeno
 # distro-sync`, iptables-legacy excluded so iptables stays on nft), and, as the depsolve can't see file conflicts,
 # a download of the set and `rpm --test` (el_conflict_test). It refuses depsolve problems, unknown file conflicts,
 # removals matching autoremove_protect, removals of packages installed from a repository other than the
@@ -31,14 +41,15 @@
 # The container run: data services stopped (stop_services: a consistent snapshot), listening ports recorded, the
 # snapshot (needs hm_scripts), a backup of /etc/yum.repos.d, dnf, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo
 # to /root/hm-dist-upgrade-el8-<date>.tar.gz (+ .packages), then tasks/el-upgrade.sh prepare (module reset, the
-# conflicting packages removed, the release/repos/gpg-keys packages and epel-release swapped, repositories
+# kept or chosen streams enabled again, the conflicting packages removed, the release/repos/gpg-keys packages and epel-release swapped, repositories
 # rewritten, CRB on) and `dnf --allowerasing distro-sync` from a script in the transient unit hm-dist-upgrade (log
 # /var/log/hm-dist-upgrade.log, truncated each run), watched without Python and through SSH failing while the
 # libraries change (tasks/el-upgrade-wait.yml), then rpm --rebuilddb. A failed transaction test changes nothing:
 # fix it and run again, the run resumes after the swap. The VM run (leapp_upgrade=true): snapshot, backup,
 # `leapp upgrade`, the reboot into the upgrade (leapp_reboot_timeout, default 5400 s).
 #
-# After either (or el_after_only=true): packages still built for EL8 (.el8, module+el8) reported, each with what
+# After either (or el_after_only=true; no space or pending-update check then): the module streams and the versions
+# of their packages before and after, packages still built for EL8 (.el8, module+el8) reported, each with what
 # else needs it (not removable alone) or hidden (a SHA-1 signed header EL9's rpm skips); el_cleanup=true removes the known
 # orphans (el_orphans, with clean_requirements_on_remove=False), swaps mailx for s-nail, deletes SHA-1 and EL8 GPG
 # keys and stale PowerTools/nsswitch copies. *.rpmnew/*.rpmsave are listed for review; an sshd_config without the
@@ -85,10 +96,24 @@
         hm_el_stop: "{{ (hm_s.split(',') if hm_s is string else hm_s) | map('trim') | select | list }}"
         hm_el_disable: "{{ (hm_d.split(',') if hm_d is string else hm_d) | map('trim') | select | list }}"
         hm_el_allow: "{{ (hm_a.split(',') if hm_a is string else hm_a) | map('trim') | select | list }}"
+        hm_el_choose: "{{ (hm_m.split(',') if hm_m is string else hm_m) | map('trim') | select | list }}"
+        hm_el_allow_stream: "{{ (hm_as.split(',') if hm_as is string else hm_as) | map('trim') | select | list }}"
+        # EL9 module streams past their support (Red Hat's Application Streams life cycle, as the security audit)
+        hm_el_stream_dates: >-
+          {{ ((lookup('ansible.builtin.file', hm_scripts ~ '/../assets/support-dates.json', errors='ignore') or '{}')
+              | from_json).el_streams | default({}) if hm_scripts is defined else {} }}
       vars:   # a comma-separated -e value or a list
         hm_s: "{{ stop_services | default('', true) }}"
         hm_d: "{{ el_disable_repos | default('', true) }}"
         hm_a: "{{ el_allow_remove | default('', true) }}"
+        hm_m: "{{ el_module_streams | default('', true) }}"
+        hm_as: "{{ el_allow_stream | default('', true) }}"
+
+    - name: EL9 module streams past their support
+      ansible.builtin.set_fact:
+        hm_el_retired: >-
+          {{ hm_el_stream_dates[target_release | string] | default({}) | dict2items
+             | selectattr('value', 'lt', now().strftime('%Y-%m-%d')) | map(attribute='key') | list }}
 
     - name: Rocky Linux or AlmaLinux 8, upgraded to 9
       ansible.builtin.assert:
@@ -110,11 +135,12 @@
           else (' — el_after_only is for a host already on 9') if el_after_only | default(false) | bool
           else (' — half upgraded (release packages of 9, packages of 8) but not a container') }}
 
-    - name: Free space on / and /var (MB)
+    - name: Free space on / and /var (MB; only before the upgrade)
       ansible.builtin.shell: for d in / /var; do [ -d "$d" ] && df -Pm "$d" | tail -n +2; done; true
       register: hm_df
       changed_when: false
       check_mode: false
+      when: hm_el_state != 'done'
 
     - name: Pending updates of the current release
       ansible.builtin.shell: dnf -q check-update 2>/dev/null | awk 'NF == 3 && $1 ~ /\./' | wc -l
@@ -183,10 +209,20 @@
           changed_when: false
           check_mode: false
 
-        - name: Dry run against the EL9 repositories (temporary cache; with el_conflict_test also rpm --test)
+        # EL9 has no network-scripts: fine when NetworkManager runs the network (it reads the ifcfg files on EL9)
+        - name: Which service brings the network up (the legacy network scripts or NetworkManager)
+          ansible.builtin.shell: >-
+            for u in network NetworkManager; do
+            printf '%s %s\n' "$u" "$(systemctl is-enabled "$u" 2>/dev/null | tail -n 1)"; done
+          register: hm_netsvc
+          changed_when: false
+          check_mode: false
+
+        - name: Dry run against the EL9 repositories (temporary root; with el_conflict_test also rpm --test)
           ansible.builtin.script: >-
             tasks/el-upgrade.sh dryrun {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }}
-            '{{ hm_el_disable | join(',') }}' {{ 'test' if el_conflict_test | default(true) | bool else '' }}
+            '{{ hm_el_disable | join(',') }}' '{{ 'test' if el_conflict_test | default(true) | bool else '' }}'
+            '{{ hm_el_retired | join(',') }}' '{{ hm_el_choose | join(',') }}'
           register: hm_dryrun
           changed_when: false
           check_mode: false
@@ -216,6 +252,12 @@
         hm_el_dry: "{{ hm_dryrun.stdout_lines | default([]) | select | map('split', '\t') | list }}"
         hm_el_foreign: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^foreign\t') | map('split', '\t') | list }}"
         hm_el_hidden: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^hidden\t') | map('split', '\t') | list }}"
+        # stream TAB name TAB from TAB action TAB to TAB EL9 streams TAB proposal TAB package TAB version TAB change
+        hm_el_streams: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^stream\t') | map('split', '\t') | list }}"
+        # space TAB download MB TAB installed size change MB (the conflict test)
+        hm_el_space: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^space\t') | map('split', '\t') | first | default([]) }}"
+        hm_el_legacy_net: "{{ hm_netsvc.stdout | default('') is search('(?m)^network enabled$') }}"
+        hm_el_nm: "{{ hm_netsvc.stdout | default('') is search('(?m)^NetworkManager enabled$') }}"
 
     - name: Dry run results
       ansible.builtin.set_fact:
@@ -223,6 +265,29 @@
         hm_el_problems: "{{ hm_el_dry | selectattr(0, 'equalto', 'problem') | map(attribute=1) | list }}"
         hm_el_dry_ok: "{{ hm_el_dry | selectattr(0, 'equalto', 'result') | map(attribute=1) | first | default('') == 'ok' }}"
         hm_el_download: "{{ hm_el_dry | selectattr(0, 'equalto', 'download') | map('join', ' ') | first | default('') }}"
+        # the streams enabled again after the reset: the ones kept and the ones the user chose
+        hm_el_enable: >-
+          {{ hm_el_streams | selectattr(3, 'in', ['keep', 'chosen']) | map(attribute=1)
+             | zip(hm_el_streams | selectattr(3, 'in', ['keep', 'chosen']) | map(attribute=4)) | map('join', ':') | list }}
+        # MB each of / and /var needs: from the conflict test (the download on /var, the packages' growth on /),
+        # plus 25 % (at least 500 MB); without it, or with dist_upgrade_min_free_mb set, that flat figure
+        hm_el_need: >-
+          {%- set out = {} -%}
+          {%- set ms = [] -%}
+          {%- for line in hm_df.stdout_lines | default([]) if line.split() | length >= 6 -%}
+            {%- set _ = ms.append(line.split()[5]) -%}
+          {%- endfor -%}
+          {%- for m in ms | unique -%}
+            {%- if dist_upgrade_min_free_mb is defined or hm_el_space | length < 3 -%}
+              {%- set _ = out.update({m: [dist_upgrade_min_free_mb | default(3000) | int, 'flat']}) -%}
+            {%- else -%}
+              {%- set dl = hm_el_space[1] | int if m == '/var' or '/var' not in ms else 0 -%}
+              {%- set grow = [hm_el_space[2] | int, 0] | max if m == '/' else 0 -%}
+              {%- set _ = out.update({m: [dl + grow + [500, ((dl + grow) * 0.25) | round(0, 'ceil') | int] | max,
+                                          'download ' ~ dl ~ ' + packages grow ' ~ grow ~ ' + margin']}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
         # SHA-1 signed packages accepted for removal (el_allow_remove): the run removes them before the upgrade
         hm_el_hidden_ok: "{{ hm_el_hidden | map(attribute=1) | select('in', hm_el_allow) | list }}"
         # the known conflicts are removed before the run: python39 only when nothing else needs it
@@ -245,15 +310,23 @@
       ansible.builtin.set_fact:
         hm_el_hidden_rm: "{{ hm_el_dropset.stdout_lines | default([]) | select('match', '^drop\t') | map('regex_replace', '^drop\t', '') | list }}"
         hm_el_hidden_blocked: "{{ hm_el_dropset.stdout_lines | default([]) | select('match', '^blocked\t') | map('split', '\t') | first | default([]) }}"
+        # EL9 has no network-scripts: its removal is fine when NetworkManager runs the network and the legacy
+        # network service is off (NetworkManager reads the ifcfg files on EL9)
+        hm_el_netscripts: >-
+          {{ 'none' if 'network-scripts' not in hm_el_removes | default([])
+             else 'accepted' if 'network-scripts' in hm_el_allow
+             else 'fine' if hm_el_nm and not hm_el_legacy_net else 'risky' }}
 
     - name: Findings that stop the upgrade
       ansible.builtin.set_fact:
         hm_preflight: >-
           {%- set out = [] -%}
-          {%- for line in hm_df.stdout_lines | unique if line.split() | length >= 6 -%}
+          {%- for line in hm_df.stdout_lines | default([]) | unique if line.split() | length >= 6 -%}
             {%- set f = line.split() -%}
-            {%- if f[3] | int < dist_upgrade_min_free_mb | default(3000) | int -%}
-              {%- set _ = out.append(f[5] ~ ': ' ~ f[3] ~ ' MB free, needs ' ~ dist_upgrade_min_free_mb | default(3000)) -%}
+            {%- set need = hm_el_need[f[5]] | default([0, '']) -%}
+            {%- if f[3] | int < need[0] | int -%}
+              {%- set _ = out.append(f[5] ~ ': ' ~ f[3] ~ ' MB free, needs ' ~ need[0] ~ ('' if need[1] == 'flat' else ' ('
+                                     ~ need[1] ~ ')') ~ ': free space, or after a review -e dist_upgrade_min_free_mb=<MB>') -%}
             {%- endif -%}
           {%- endfor -%}
           {%- if hm_pending.stdout | default('0') | trim | int > 0 -%}
@@ -285,6 +358,40 @@
               {%- set _ = out.append('file conflicts the transaction test would stop on (installed package, EL9 package): '
                                      ~ hm_el_conflicts | join(', ') ~ ' — remove or replace the installed one first') -%}
             {%- endif -%}
+            {%- if hm_el_netscripts == 'risky' -%}
+              {%- set _ = out.append('the upgrade removes network-scripts (EL9 has none), and ' ~ ('the legacy network '
+                                     ~ 'service brings the network up here' if hm_el_legacy_net else 'NetworkManager is not '
+                                     ~ 'enabled') ~ ': after the restart nothing would. Let NetworkManager take over first, '
+                                     ~ "from the node's console (pct enter <vmid>) as SSH may drop: dnf install NetworkManager; "
+                                     ~ 'systemctl enable --now NetworkManager; nmcli connection reload; systemctl disable '
+                                     ~ 'network; check the addresses, then run the pre-flight again') -%}
+            {%- endif -%}
+            {%- for s in hm_el_streams -%}
+              {%- set ms = s[1] ~ ':' ~ s[2] -%}
+              {%- set pick = (' Choose a stream: -e el_module_streams=' ~ s[1] ~ ':' ~ s[6] ~ ' (the oldest supported '
+                              ~ 'EL9 stream not older than ' ~ s[2] ~ ')') if s[6] != '-'
+                             else (' Choose a stream: -e el_module_streams=' ~ s[1] ~ ':<stream>') if s[5] != '-' else '' -%}
+              {%- if s[3] == 'badchoice' -%}
+                {%- set _ = out.append('el_module_streams names ' ~ s[1] ~ ':' ~ s[4] ~ ', which EL9 does not offer'
+                                       ~ (' (its streams: ' ~ s[5] | replace(',', ', ') ~ ')' if s[5] != '-' else '')) -%}
+              {%- elif s[1] in hm_el_allow_stream -%}
+              {%- elif s[3] == 'retired' -%}
+                {%- set _ = out.append('module stream ' ~ ms ~ ' is past its support on EL9 (no updates since '
+                                       ~ hm_el_stream_dates[target_release | string][ms] | default('?') ~ ').' ~ pick
+                                       ~ ', or keep it: -e el_module_streams=' ~ ms) -%}
+              {%- elif s[3] == 'default' and (s[9] == 'down' or (s[9] == 'up' and s[5] != '-')) -%}
+                {%- set _ = out.append('module stream ' ~ ms ~ ' is not on EL9: the upgrade would '
+                                       ~ ('downgrade ' if s[9] == 'down' else 'move ') ~ s[7] ~ ' ' ~ s[8] ~ ' to ' ~ s[4]
+                                       ~ ((' (EL9 streams: ' ~ s[5] | replace(',', ', ') ~ ')') if s[5] != '-' else '')
+                                       ~ '.' ~ (pick ~ ', or accept it' if pick else ' Accept it') ~ ' after a review: '
+                                       ~ '-e el_allow_stream=' ~ s[1] ~ ' (check what uses it; a database also needs its '
+                                       ~ 'data upgraded)') -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set unknown = hm_el_choose | map('regex_replace', ':.*', '') | reject('in', hm_el_streams | map(attribute=1) | list) | list -%}
+            {%- if unknown | length > 0 -%}
+              {%- set _ = out.append('el_module_streams names ' ~ unknown | join(', ') ~ ', not an enabled module stream here') -%}
+            {%- endif -%}
             {%- if hm_el_protected | length > 0 -%}
               {%- set _ = out.append('the upgrade would remove ' ~ hm_el_protected | join(', ') ~ ' (autoremove_protect: '
                                      ~ 'authentication, SSH, sudo, networking): find what replaces them, or after a review '
@@ -315,7 +422,7 @@
       vars:
         hm_el_protected: >-
           {%- set out = [] -%}
-          {%- for pkg in hm_el_removes | default([]) if pkg not in hm_el_allow -%}
+          {%- for pkg in hm_el_removes | default([]) if pkg not in hm_el_allow and pkg != 'network-scripts' -%}
             {%- for pat in autoremove_protect | default(hm_autoremove_protect, true)
                 if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
               {%- set _ = out.append(pkg) -%}
@@ -334,7 +441,37 @@
         msg:
           host: "{{ inventory_hostname }}: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }} → {{ target_release }} ({{ hm_el_state }})"
           method: "{{ hm_el_method }}{{ ' (LXC container)' if hm_el_method == 'distro-sync' else ' (VM: leapp/ELevate)' }}"
-          module_streams_reset: "{{ hm_modules.stdout_lines | default([]) | select | list }}"
+          module_streams: >-
+            {%- set out = [] -%}
+            {%- for s in hm_el_streams -%}
+              {%- set ms = s[1] ~ ':' ~ s[2] -%}
+              {%- set pv = (' (' ~ s[7] ~ ' ' ~ s[8] ~ ')') if s[7] != '-' else '' -%}
+              {%- set _ = out.append(ms ~ pv ~ ': ' ~ (
+                    'kept, enabled again after the reset' if s[3] == 'keep'
+                    else ('→ ' ~ s[1] ~ ':' ~ s[4] ~ ' (el_module_streams)') if s[3] == 'chosen'
+                    else ('el_module_streams ' ~ s[1] ~ ':' ~ s[4] ~ ' is not on EL9') if s[3] == 'badchoice'
+                    else ('past its support on EL9' ~ (', proposed ' ~ s[1] ~ ':' ~ s[6] if s[6] != '-' else '')) if s[3] == 'retired'
+                    else 'reset, nothing installed from it' if s[3] == 'reset'
+                    else ('reset: ' ~ s[7] ~ ' ' ~ s[8] ~ ' → ' ~ s[4] ~ {'same': '', 'up': ' (an upgrade)', 'down': ' (a downgrade)'}[s[9]]
+                          ~ (', EL9 streams ' ~ s[5] | replace(',', ', ') if s[5] != '-' else ''))
+                         if s[9] in ['same', 'up', 'down']
+                    else ('reset: ' ~ s[7] ~ ' removed by the upgrade') if s[9] == 'removed'
+                    else 'reset') ~ (' — accepted (el_allow_stream)' if s[1] in hm_el_allow_stream and s[3] in ['default', 'retired'] else '')) -%}
+            {%- endfor -%}
+            {{ out if hm_el_streams else (hm_modules.stdout_lines | default([]) | select | list) }}
+          stream_support: "{{ 'checked (support-dates.json)' if hm_el_stream_dates else 'not checked: pass -e hm_scripts=<skill dir>/scripts' }}"
+          disk_space: >-
+            {%- set out = [] -%}
+            {%- for line in hm_df.stdout_lines | default([]) | unique if line.split() | length >= 6 -%}
+              {%- set f = line.split() -%}
+              {%- set need = hm_el_need[f[5]] | default([0, '']) -%}
+              {%- set _ = out.append(f[5] ~ ': ' ~ f[3] ~ ' MB free, needs ' ~ need[0] ~ (' (flat)' if need[1] == 'flat' else ' (' ~ need[1] ~ ')')) -%}
+            {%- endfor -%}
+            {{ out | unique }}
+          network_scripts: >-
+            {{ {'none': 'not removed', 'accepted': 'removed (el_allow_remove)',
+                'fine': 'removed: NetworkManager runs the network and reads the ifcfg files on EL9',
+                'risky': 'removed, and NetworkManager does not run the network: see the findings'}[hm_el_netscripts] }}
           repositories: "{{ hm_el_repos | map('join', ' ') | list }}"
           disabled_for_the_upgrade: "{{ hm_el_disable }}"
           python39_stack: "{{ hm_el_python39[1:] | join(' — ') if hm_el_python39 else 'none' }}"
@@ -358,8 +495,8 @@
       ansible.builtin.assert:
         that: hm_preflight | length == 0
         fail_msg: >-
-          {{ inventory_hostname }} (EL8 → {{ target_release }}) is not ready: {{ hm_preflight | join('; ') }}. Nothing was
-          changed.
+          {{ inventory_hostname }} ({{ ('on ' ~ target_release ~ ': the steps after the upgrade') if hm_el_state == 'done'
+          else 'EL8 → ' ~ target_release }}) is not ready: {{ hm_preflight | join('; ') }}. Nothing was changed.
 
     - name: Snapshot needs the skill's scripts
       ansible.builtin.assert:
@@ -386,7 +523,8 @@
     - name: Ready
       ansible.builtin.debug:
         msg: >-
-          {{ inventory_hostname }}: EL8 → {{ target_release }} ready ({{ hm_el_method }}){{
+          {{ inventory_hostname }}: {{ ('on ' ~ target_release ~ ', the steps after the upgrade') if hm_el_state == 'done'
+          else 'EL8 → ' ~ target_release }} ready ({{ hm_el_method }}){{
           ', resumes after the swap' if hm_el_state == 'swapped' else '' }}{{
           ' (check mode: nothing changed)' if ansible_check_mode else '' }}.
 
@@ -455,7 +593,7 @@
         - name: Prepare the switch to {{ target_release }}
           ansible.builtin.script: >-
             tasks/el-upgrade.sh prepare {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }} '{{ hm_el_disable | join(',') }}'
-            '{{ hm_el_hidden_rm | default([]) | join(',') }}'
+            '{{ hm_el_hidden_rm | default([]) | join(',') }}' '{{ hm_el_enable | default([]) | join(',') }}'
           register: hm_prepared
           changed_when: hm_prepared.stdout_lines | select('match', '^done\t') | list | length > 0
       rescue:
@@ -804,6 +942,21 @@
       register: hm_backup_file
       changed_when: false
 
+    - name: Module streams now
+      ansible.builtin.script: tasks/el-upgrade.sh modules
+      register: hm_streams_now
+      changed_when: false
+
+    - name: The versions of the stream packages the pre-flight followed
+      ansible.builtin.shell: >-
+        rpm -q --nosignature --nodigest --qf '%{NAME} %{VERSION}\n' {{ hm_el_stream_pkgs | map('quote') | join(' ') }}
+        2>/dev/null | grep -v ' is not installed' || true
+      register: hm_stream_versions
+      changed_when: false
+      when: hm_el_stream_pkgs | length > 0
+      vars:
+        hm_el_stream_pkgs: "{{ hm_el_streams | default([]) | map(attribute=7) | reject('equalto', '-') | unique | list }}"
+
     - name: Packages still built for EL{{ hm_el_from }} (with what else needs each)
       ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
       register: hm_leftovers
@@ -968,6 +1121,19 @@
           snapshot: "{{ snapshot_name if snapshot_name is defined and snapshot | default(true) | bool else 'none' }}"
           backup: "{{ hm_backup_file.stdout | trim }}"
           prepared: "{{ hm_prepared.stdout_lines | default([]) | select('match', '^done\t') | map('regex_replace', '^done\t', '') | map('replace', '\t', ': ') | list }}"
+          module_streams: "{{ hm_streams_now.stdout_lines | select | list }}"
+          stream_packages: >-
+            {%- set now = {} -%}
+            {%- for l in hm_stream_versions.stdout_lines | default([]) if l.split() | length == 2 -%}
+              {%- set _ = now.update({l.split()[0]: l.split()[1]}) -%}
+            {%- endfor -%}
+            {%- set out = [] -%}
+            {%- for s in hm_el_streams | default([]) if s[7] != '-' -%}
+              {%- set _ = out.append(s[7] ~ ' ' ~ s[8] ~ ' → ' ~ now[s[7]] | default('not installed')
+                                     ~ (' — a major version change: test what uses it'
+                                        if now[s[7]] is defined and now[s[7]].split('.')[0] != s[8].split('.')[0] else '')) -%}
+            {%- endfor -%}
+            {{ out | unique }}
           left_from_el8: >-
             {{ (hm_leftovers if hm_leftovers_after is skipped else hm_leftovers_after).stdout_lines | select
                | map('regex_replace', hm_tab ~ '$', '')

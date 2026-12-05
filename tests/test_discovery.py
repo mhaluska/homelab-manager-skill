@@ -1188,6 +1188,26 @@ esac
         self.assertIn("tasks/el-upgrade.sh hidden", after)
         self.assertIn('hm_tab: "\\t"', after)
         self.assertNotIn("left_from_el8: \"{{", after)                            # regex_replace on a real tab
+        # GitHub issue #266: module streams mapped to EL9 (support dates from the skill's support-dates.json), the
+        # kept or chosen ones enabled again by prepare, the others refused on a downgrade, a retired stream, or an
+        # upgrade while EL9 offers a choice, unless accepted
+        self.assertIn("hm_scripts ~ '/../assets/support-dates.json'", pre)
+        self.assertTrue((SCRIPTS.parent / "assets/support-dates.json").is_file())
+        self.assertIn("'{{ hm_el_retired | join(',') }}' '{{ hm_el_choose | join(',') }}'", pre)
+        self.assertIn("'{{ 'test' if el_conflict_test | default(true) | bool else '' }}'", pre)   # an empty one stays
+        for t in ("{%- elif s[3] == 'retired' -%}", "(s[9] == 'down' or (s[9] == 'up' and s[5] != '-'))",
+                  "{%- elif s[1] in hm_el_allow_stream -%}", "not an enabled module stream here"):
+            self.assertIn(t, pre)
+        self.assertIn("'{{ hm_el_enable | default([]) | join(',') }}'", lxc)
+        self.assertIn("tasks/el-upgrade.sh modules", after)
+        # network-scripts: removed without a yes only when NetworkManager runs the network, never by the generic
+        # autoremove_protect finding
+        self.assertIn("else 'fine' if hm_el_nm and not hm_el_legacy_net else 'risky'", pre)
+        self.assertIn("if pkg not in hm_el_allow and pkg != 'network-scripts'", pre)
+        # free space: from the conflict test plus a margin, the flat figure without it or when set; none on EL9
+        self.assertIn("dist_upgrade_min_free_mb is defined or hm_el_space | length < 3", pre)
+        df = pre[pre.index("- name: Free space on / and /var"):]
+        self.assertIn("when: hm_el_state != 'done'", df[:df.index("\n\n")])
         helper = (pbs / "tasks/el-upgrade.sh").read_text()
         self.assertIn("--exclude='iptables-legacy*'", helper)
         self.assertTrue(helper.startswith("#!/bin/sh"))
