@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.76.0 — 2026-12-05
 
 TrueNAS joins the NAS audits: a read-only check of TrueNAS 25.04 and 25.10 over its API, in the security audit and
 `OVERVIEW.md`, plus dataset snapshots before an app update.
