@@ -1441,6 +1441,28 @@ class ReadonlyTests(unittest.TestCase):
             py("synology_api.py", "recompute nas1"), py("synology_api.py", "set nas1"),
             f"{ws} python3 {self.S}/synology_api.py audit; env"])
 
+    def test_truenas_api_reads(self):  # GitHub issue #276: every command but snapshot --apply only reads
+        ws = f"python3 {self.S}/with_secrets.py truenas --"
+        py = self.py
+        self.check(allowed=[
+            py("truenas_api.py", "info"), py("truenas_api.py", "--site home audit nas1 --warn-days 14 --no-write"),
+            py("truenas_api.py", "audit"), py("truenas_api.py", "recompute"), py("truenas_api.py", "recompute --no-write"),
+            py("truenas_api.py", "get nas1 ssh.config"),
+            py("truenas_api.py", "get nas1 pool.query --params '[[[\"name\", \"=\", \"tank\"]]]' --max-chars 5000"),
+            py("truenas_api.py", "snapshot nas1 --app gitea"),
+            py("truenas_api.py", "snapshot nas1 --dataset tank/docs --recursive --name pre-1"),
+            f"{ws} python3 {self.S}/truenas_api.py audit nas1",
+            f"{ws} python3 {self.S}/truenas_api.py snapshot nas1 --app gitea"],
+            refused=[
+            py("truenas_api.py"), py("truenas_api.py", "get nas1"),   # parser errors
+            py("truenas_api.py", "info --site home"),   # a main-parser option after the subcommand: an error
+            py("truenas_api.py", "audit --apply"), py("truenas_api.py", "recompute nas1"),
+            py("truenas_api.py", "set nas1"), py("truenas_api.py", "snapshot nas1 --app gitea --apply"),
+            py("truenas_api.py", "snapshot nas1 nas2 --app gitea"),
+            f"python3 {self.S}/with_secrets.py truenas truenas-snapshot -- python3 {self.S}/truenas_api.py snapshot "
+            "nas1 --app gitea --apply",
+            f"{ws} python3 {self.S}/truenas_api.py audit; env"])
+
     def test_proxmox_get(self):  # GitHub issue #244, phase 2
         ws = f"python3 {self.S}/with_secrets.py"
         self.check(allowed=[self.py("proxmox_inventory.py", "get /cluster/resources"),

@@ -1733,6 +1733,15 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "audit": Cmd(opts={"--warn-days": V, "--no-write": F}, pos=True),
         "recompute": Cmd(opts={"--no-write": F}),
         "get": Cmd(opts={"--param": V, "--max-chars": V}, pos=_n(3))}),
+    # GitHub issue #276: TrueNAS reads only, under with_secrets.py <truenas secret>; the client refuses any method
+    # outside its READ allowlist, `get` included. snapshot plans with the read key; --apply creates ZFS snapshots
+    "truenas_api.py": Cmd(opts={"--site": V}, sub={
+        "info": Cmd(opts={"--no-write": F}, pos=True),
+        "audit": Cmd(opts={"--warn-days": V, "--no-write": F}, pos=True),
+        "recompute": Cmd(opts={"--no-write": F}),
+        "get": Cmd(opts={"--params": V, "--max-chars": V}, pos=_n(2)),
+        "snapshot": Cmd(opts={"--dataset": V, "--app": V, "--name": V, "--recursive": F}, writes={"--apply": F},
+                        pos=_n(1))}),
     "scheduled_check.py": Cmd(sub={"status": Cmd(), "install": WRITE, "uninstall": WRITE,
                                    # --config-check runs playbooks/config.yml; --enforce applies it
                                    "run": Cmd(writes={"--config-check": F, "--enforce": F})}),
