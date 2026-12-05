@@ -30,7 +30,7 @@
         PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH
         have() { command -v "$1" >/dev/null 2>&1; }
         echo "@@os"
-        ( . /etc/os-release 2>/dev/null; echo "name|${PRETTY_NAME:-unknown}" )
+        ( . /etc/os-release 2>/dev/null; echo "name|${PRETTY_NAME:-unknown}"; echo "id|${ID:-}|${VERSION_ID:-}|${ID_LIKE:-}" )
         have systemd-detect-virt && echo "virt|$(systemd-detect-virt 2>/dev/null)"
         echo "@@sshd"
         if have sshd; then
@@ -122,6 +122,12 @@
           zc | grep -E '^[[:space:]]*(Server|ServerActive|AllowKey|DenyKey|EnableRemoteCommands|AllowRoot|TLSConnect|TLSAccept)[[:space:]]*=' | sed "s/^[[:space:]]*/key|$a|/" | head -n 100
           echo "userparams|$a|$(zc | grep -cE '^[[:space:]]*UserParameter[[:space:]]*=')"
         done
+        echo "@@modules"
+        # installed packages of a module stream (name:stream) and runtimes whose support ends by package name
+        have rpm && rpm -qa --qf '%{NAME}|%{MODULARITYLABEL}\n' 2>/dev/null \
+          | awk -F'|' '$2 != "(none)" {split($2, m, ":"); k = m[1] ":" m[2]; n[k]++; if (n[k] <= 3) p[k] = p[k] (n[k] > 1 ? " " : "") $1; next}
+                       $1 ~ /^(python3\.[0-9]+|java-[0-9.]+-openjdk-headless|dotnet-runtime-[0-9.]+)$/ {print "pkg|" $1}
+                       END {for (k in n) print "stream|" k "|" n[k] "|" p[k]}' | sort | head -n 300
         echo "@@other"
         have systemctl && echo "fail2ban|$(systemctl is-active fail2ban 2>/dev/null)"
         echo "@@end"
