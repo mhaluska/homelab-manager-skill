@@ -5,6 +5,7 @@
 # The key: secrets.truenas (kind env, env TRUENAS_API_KEY) holds the API key of a dedicated user with the read-only
 # administrator role (references/windows-appliances.md "TrueNAS"). The key is a secret even so: that role still
 # reads SSH host keys and certificate private keys.
+# Name the NAS host e.g. nas1, not `truenas`: Ansible warns about a host named like its group.
 ansible_python_interpreter: /bin/false   # no Ansible module runs on TrueNAS
 truenas_port: 443                        # the web UI's HTTPS port (System > General > GUI)
 truenas_secret_env: TRUENAS              # the key is read from <this>_API_KEY; a NAS with its own key: a secret of

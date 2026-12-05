@@ -3,12 +3,16 @@
 #   python3 $HM/scripts/with_secrets.py synology -- python3 $HM/scripts/synology_api.py audit
 # The account: secrets.synology (kind user_password, env SYNOLOGY) holds user:password of a dedicated DSM
 # administrator only the script uses. DSM has no read-only administrator role (references/windows-appliances.md).
+# Name the NAS host e.g. nas1 or synology-nas, not `synology`: Ansible warns about a host named like its group.
 ansible_python_interpreter: /bin/false   # no Ansible module runs on DSM
 synology_port: 5001                      # the DSM HTTPS port (Control Panel > Login Portal)
 synology_secret_env: SYNOLOGY            # a NAS with its own account: a secret of its own (env e.g. SYNOLOGY_NAS2)
                                          # and this var in its host vars; run with both secrets
-synology_ca_cert: ""                     # the CA of the DSM certificate (in the repo: ca/synology.pem); empty: system CAs.
-                                         # TLS is always verified: ansible_host must be a name the certificate lists
+synology_cert_sha256: ""                 # the SHA-256 fingerprint of the DSM certificate (only that one is trusted;
+                                         # DSM's default certificate names only `synology`); a host var
+synology_ca_cert: ""                     # else the CA of the certificate (in the repo, committed: ca/<nas>.pem, only
+                                         # syno-ca-cert.pem of DSM's export); empty: system CAs. TLS is always
+                                         # verified: then ansible_host must be a name the certificate lists
 # A finding the user decided to keep, by its key (on the NAS's host vars; patterns like snapshots-none-* accept low
 # and medium findings only): synology_audit_accept: [ssh-enabled]. Only on the user's request; then
 # `synology_api.py recompute`.
