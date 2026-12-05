@@ -152,6 +152,12 @@ class InventoryCacheTests(unittest.TestCase):  # GitHub issue #278
         cache.write_text("{broken")
         self.assertEqual(self.read(), 5)                                   # a broken cache is read again
 
+    def test_read_only_callers_do_not_write_it(self):
+        with unittest.mock.patch.object(hmlib, "INVENTORY_CACHE_WRITE", False):
+            self.assertEqual(self.read(), 1)
+            self.assertEqual(self.read(), 2)
+        self.assertFalse((self.d / ".git" / hmlib.INVENTORY_CACHE).exists())
+
     def test_dynamic_inventory_and_no_git_are_not_cached(self):
         (self.inv / "proxmox.yml").write_text("plugin: community.general.proxmox\n")
         self.assertEqual(self.read(), 1)

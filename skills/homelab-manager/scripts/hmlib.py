@@ -894,6 +894,7 @@ def _inventory_signature(inv: Path) -> tuple:
 
 
 INVENTORY_CACHE = "hm-ansible-inventory.json"    # in the repo's .git directory: never committed (GitHub issue #278)
+INVENTORY_CACHE_WRITE = True     # False: use the cache but never write it (scheduled_check.py writes nothing)
 
 
 def _inventory_cache_key(root: Path, inv: Path) -> str | None:
@@ -943,7 +944,7 @@ def ansible_inventory(root, timeout: int = 120) -> tuple[dict | None, str]:
             out = (None, "ansible-inventory failed: " + clean((r.stderr.strip().splitlines() or ["?"])[-1], 200))
         else:
             out = (json.loads(r.stdout or "{}"), note)
-            if digest and isinstance(out[0], dict):
+            if digest and INVENTORY_CACHE_WRITE and isinstance(out[0], dict):
                 with contextlib.suppress(OSError):
                     atomic_write(cache, json.dumps({"key": digest, "data": out[0]}))
                     os.chmod(cache, 0o600)

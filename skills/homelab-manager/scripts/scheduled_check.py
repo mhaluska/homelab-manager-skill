@@ -235,6 +235,14 @@ def state_file(root: Path) -> Path:
 
 
 def cmd_run(root: Path | None = None, config_check: bool = False, enforce: bool = False) -> int:
+    was, hmlib.INVENTORY_CACHE_WRITE = hmlib.INVENTORY_CACHE_WRITE, False   # writes nothing into the repo, .git too
+    try:
+        return _run(root, config_check, enforce)
+    finally:
+        hmlib.INVENTORY_CACHE_WRITE = was
+
+
+def _run(root: Path | None, config_check: bool, enforce: bool) -> int:
     try:
         cfg = hmlib.load_config(root)
     except hmlib.ConfigError as e:
