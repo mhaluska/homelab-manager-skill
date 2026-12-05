@@ -18,7 +18,7 @@ Default stance: **inventory and read-only checks**.
   Add the ones the user cares about to `appliances` in `hosts.yml` with `appliance_type`,
   `vendor`, and how to reach them (`ansible_network_os` / API URL).
 - OVERVIEW.md's Model column: the host var `hm_model` (e.g. `hm_model: JetKVM`), else the audit, controller,
-  BMC, QNAP or Synology data, else what `ssh_probe.py <inventory name>` read (product or OS, else hostname, kernel,
+  BMC, QNAP, Synology or TrueNAS data, else what `ssh_probe.py <inventory name>` read (product or OS, else hostname, kernel,
   arch), else the Proxmox guest it runs as (a RouterOS CHR: `CHR (VM <vmid> on <node>)`). An nmap OS guess is never
   a model: it is shown in State as "nmap guess". Set `hm_model` when nothing else names the device.
 - Read-only checks that are fine: reachability, firmware version via API/SNMP/SSH `show`
@@ -102,6 +102,73 @@ own account), and a pool without a last scrub date (tried again with `SYNO.Stora
 Fixing a finding is a change in the DSM UI (or the user's yes for anything else): turning off SSH, QuickConnect or a
 port forward can cut off whoever uses it, and a DSM update may reboot the NAS — ask first. Never configure DSM over
 SSH: its UI owns the configuration.
+
+## TrueNAS
+
+`truenas_api.py` reads TrueNAS Community Edition / SCALE 25.04 and 25.10 through its JSON-RPC 2.0 API (a WebSocket on
+`wss://<nas>/api/current`) from this Mac; nothing goes through SSH and the audit changes nothing. Older releases (24.x)
+have no `/api/current`: the script says so. Add the NAS to the `truenas` group (child of `appliances`,
+`group_vars/truenas.yml`). Host or group vars: `truenas_port` (443), `truenas_cert_sha256`, `truenas_ca_cert`,
+`truenas_secret_env` (TRUENAS), `truenas_snapshot_secret_env` (TRUENAS_SNAPSHOT), `truenas_audit_accept`.
+
+**TLS.** Always verified; there is no switch to turn that off, and TrueNAS revokes an API key that was ever sent
+over plain HTTP. TrueNAS's default web certificate names only `localhost`, so an address can't match it: set
+`truenas_cert_sha256` (host var) to its SHA-256 fingerprint and only that certificate is trusted. Read it in the web
+UI (Credentials > Certificates > the UI certificate) or with
+`echo | openssl s_client -connect <nas>:443 2>/dev/null | openssl x509 -noout -fingerprint -sha256` and have the
+user confirm it matches the UI. A certificate from the user's CA instead: `truenas_ca_cert` (a path in the repo such
+as `ca/truenas.pem`) and an `ansible_host` the certificate lists. A changed certificate stops the script until the
+user checks it and updates the pin.
+
+**The key.** Ask the user to create a dedicated user (e.g. `hm-audit`, Credentials > Users: password login off,
+no shell, the **read-only administrator** role) and an API key for it (the user menu > API Keys). Map it with
+`config_set.py 'secrets.truenas={service: homelab/truenas, kind: env, env: TRUENAS_API_KEY}'`; the user then stores
+the key in their own terminal with `check_env.py --store truenas`. With that role the
+API refuses every change even if the script had a bug. The role still reads secrets (the SSH host private keys in
+`ssh.config`, certificate private keys, cloud credentials): the key is a secret like any other, the script keeps only
+the fields it judges, and `get` masks `*_key`, `privatekey`, `attributes` and other secret-looking values. A NAS
+with a key of its own: a secret with `env: TRUENAS_NAS2_API_KEY` and `truenas_secret_env: TRUENAS_NAS2` in its host
+vars; run with both secrets. A key bound to a full administrator works but is a finding (`audit-key-full-admin`).
+
+```bash
+with_secrets.py truenas -- python3 $HM/scripts/truenas_api.py info [nas1]     # -> discovery/truenas.json
+with_secrets.py truenas -- python3 $HM/scripts/truenas_api.py audit           # findings, Markdown report
+python3 $HM/scripts/truenas_api.py recompute                                  # after a truenas_audit_accept change
+with_secrets.py truenas -- python3 $HM/scripts/truenas_api.py get nas1 pool.query --params '[[["name","=","tank"]]]'
+```
+It signs in with `auth.login_with_api_key`, signs out at the end and sends only the exact method names of its
+allowlist (`READ`: `*.query`, `*.config`, `system.info`, `update.status` or on 25.04 `update.check_available`, which
+asks the update server as the UI does, `boot.get_state`, `disk.temperatures`, `alert.list`…); every other call is
+refused before it is sent. A method this version lacks or the key's role refuses is listed as "not read", never as
+healthy; 25.10 has no SMART test API, so `disk-smart-*` and `smart-tests-none` are checked on 25.04 only and disk health
+comes from the pool error counters and TrueNAS's own alerts there.
+- `info`: model, version and train, the offered update, pools (status, layout, use, last scrub, per-disk error
+  counters), disks (model, bus, temperature; serials stay in the JSON, never in reports), the boot pool and its
+  devices, datasets, SMB/NFS shares (guest access, Time Machine) and apps; the apps' containers go into
+  `discovery/truenas-containers.json` (the layout of containers.json: the drift report and OVERVIEW.md list them).
+- `audit`: the same plus SMART (25.04), snapshot, replication, cloud sync, TrueCloud backup and rsync tasks, open
+  alerts, services, SSH, FTP, the web UI, 2FA, users and certificates, with findings. Each ends with its key:
+  `update-<version>`, `app-updates`, `pool-status-<pool>`, `pool-full-<pool>` (80 % low, 90 % medium),
+  `disk-errors-<disk>` and `disk-status-<disk>` (high), `disk-smart-<disk>`, `smart-tests-none`, `scrub-overdue-<pool>`
+  (35 days, or no scrub task and none on record), `boot-pool-status`, `boot-on-usb`, `snapshots-none-<dataset>` (a
+  dataset holding 1 MiB or more of its own that no enabled periodic snapshot task covers; a recursive task covers its
+  children unless excluded; system and app datasets are left out), `backup-none` (no enabled replication, cloud sync,
+  TrueCloud backup or rsync push task), `task-failed-<kind>-<task>`, `alerts-critical` (critical and error alerts,
+  high), `alerts-warning`, `ssh-enabled`, `ssh-password-auth`, `ftp-enabled`, `ui-http-allowed`, `root-login-enabled`,
+  `2fa-off` (2FA off globally while administrators sign in with passwords) or `admin-no-2fa-<user>`,
+  `smb-guest-<share>`, `nfs-open-<path>`, `cert-expired-<cert>`, `cert-expiring-<cert>` (`--warn-days`, 30),
+  `audit-key-full-admin`, and `not-inspected` when the NAS could not be read. `security_audit.py` lists them in their
+  own section and OVERVIEW.md counts them on the NAS's row.
+- When the user keeps a finding: record the decision in `docs/decisions.md` and the key in the host var
+  `truenas_audit_accept: [ssh-enabled]` (patterns such as `snapshots-none-*` accept low and medium findings only),
+  then `recompute`. Keys that match no finding any more are listed as stale.
+- `get <nas> <method> [--params JSON]`: one allowlisted read, raw, secret-like values masked: to see what a TrueNAS
+  version answers when a section reads as empty or "not read" (send the redacted output with a skill issue).
+- `snapshot <nas> (--app APP | --dataset DS)…`: ZFS snapshots before an app or system update (references/patching.md
+  "Appliances").
+Fixing a finding is a change in the TrueNAS UI (or the user's yes for anything else): turning off SSH or a share can
+cut off whoever uses it, and a TrueNAS update reboots the NAS and restarts its apps — ask first. Never configure
+TrueNAS over SSH or `midclt`: its middleware owns the configuration.
 
 ## BMCs (HPE iLO, Dell iDRAC, Supermicro, Lenovo XCC) over Redfish
 

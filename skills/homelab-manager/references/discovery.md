@@ -216,8 +216,10 @@ no Proxmox guest behind it, or the user asks what runs in containers:
 - Synology NAS in the `synology` group: `synology_api.py info` (DSM Web API, read-only) →
   `discovery/synology-containers.json`, Container Manager's containers in the same layout
   (references/windows-appliances.md, Synology NAS (DSM)).
+- TrueNAS in the `truenas` group: `truenas_api.py info` (JSON-RPC API, read-only) → `discovery/truenas-containers.json`,
+  the apps' containers in the same layout (references/windows-appliances.md, TrueNAS).
 - A host with no Proxmox guest: `ssh_probe.py` it; `systemd-detect-virt` = `lxc`/`docker` means a container.
-  Then look for the host that runs it, often a NAS: QNAP Container Station and Synology Container Manager (above), TrueNAS apps (`midclt call app.query`), plain LXD/Incus (`lxc list`). Read-only over SSH, with the
+  Then look for the host that runs it, often a NAS: QNAP Container Station and Synology Container Manager (above), TrueNAS apps (`truenas_api.py info`, above), plain LXD/Incus (`lxc list`). Read-only over SSH, with the
   user's yes for the appliance login. Record the result in `discovery/<nas>-containers.json` in the same layout
   (`{"collected_at": …, "hosts": {"<nas>": {"containers": [{"name", "runtime", "image", "state", "ips"}]}}}`)
   so the drift report lists those addresses as containers instead of unmanaged devices.
