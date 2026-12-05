@@ -146,14 +146,14 @@ class EmptyDataTests(unittest.TestCase):
 class SyntaxTests(unittest.TestCase):
     def test_molecule_playbooks_parse(self):
         env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1")
-        for cls in CONTRACT:
-            for pb in sorted((ROLES / f"hm_{cls}/molecule/default").glob("*.yml")):
-                if pb.name == "molecule.yml":
-                    continue
-                with self.subTest(playbook=str(pb.relative_to(ROLES))):
-                    r = subprocess.run(["ansible-playbook", "--syntax-check", "-i", "localhost,", str(pb)],
-                                       env=env, capture_output=True, text=True)
-                    self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        pbs = [str(pb) for cls in CONTRACT for pb in sorted((ROLES / f"hm_{cls}/molecule/default").glob("*.yml"))
+               if pb.name != "molecule.yml"]
+        self.assertGreaterEqual(len(pbs), len(CONTRACT) * 2)
+        # one call for all of them (16 s -> 1 s, GitHub issue #278); the error names the broken file
+        r = subprocess.run(["ansible-playbook", "--syntax-check", "-i", "localhost,", *pbs],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout.count("playbook: "), len(pbs), r.stdout[-2000:])   # every one was checked
 
 
 if __name__ == "__main__":
