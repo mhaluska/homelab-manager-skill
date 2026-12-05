@@ -479,5 +479,73 @@ class CommandTests(unittest.TestCase):
         self.assertIn("zfs.snapshot.create", self.fake.methods())
 
 
+class JoinTests(unittest.TestCase):
+    """overview.py shows the TrueNAS, its apps' containers and finding counts; security_audit.py lists the findings
+    apart, next to a Synology NAS's."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.d)
+        from helpers import run
+        run("init_repo.py", self.d, "--components", "ansible,discovery", cwd=self.d)
+        rec, _ = audited(accept={"ssh-enabled"})
+        rec.update(site="default", address="192.0.2.40", port=443, audited_at=rec["collected_at"])
+        self.rec = rec
+        self.managed = {"nas1": {"ansible_host": "192.0.2.40", "_groups_all": ["appliances", "truenas"]},
+                        "nas2": {"ansible_host": "192.0.2.41", "_groups_all": ["appliances", "truenas"]}}
+
+    def write(self):
+        cfg = hmlib.load_config(self.d)
+        with contextlib.redirect_stderr(io.StringIO()):
+            t.store(cfg, {"nas1": self.rec})
+        return cfg
+
+    def test_overview(self):
+        import overview
+        cfg = hmlib.load_config(self.d)
+        plain = overview.render(cfg, {"web": {"ansible_host": "192.0.2.5", "_groups_all": ["linux"]}}, "test")
+        self.assertNotIn("truenas", plain.lower())             # nothing for a repo without a TrueNAS
+        md = overview.render(cfg, self.managed, "test")
+        self.assertIn("| discovery/truenas.json | – | truenas\\_api.py audit |", md)
+        self.assertIn("| TrueNAS | nas2 | – | 192.0.2.41 | – | no data (truenas\\_api.py audit)", md)
+        self.assertNotIn("synology", md.lower())
+        cfg = self.write()
+        md = overview.render(cfg, self.managed, "test")
+        self.assertIn("| TrueNAS | nas1 | Supermicro X11SCL-F | 192.0.2.40 | 25.10.8 | TrueNAS 25.10.9 available, 1 app "
+                      "update(s), pool tank not online, 24 audit finding(s), 1 accepted (2027-01-15) |", md)
+        self.assertIn("| nas1 | default | gitea/gitea | gitea/gitea:1.22.1 | 30008-&gt;3000/tcp |", md)
+        self.assertIn("TrueNAS audit findings: 4 high, 10 medium, 10 low, 1 accepted (`truenas_api.py audit`).", md)
+        self.assertIn("TrueNAS audit: 4 high, 10 medium", md.split("## At a glance")[1].split("##")[0])
+        self.assertIn("| discovery/truenas-containers.json | 2027-01-15", md)
+
+    def test_security_audit(self):
+        import security_audit as sa
+        import synology_api
+        from test_synology import audited as syn_audited
+        self.write()
+        root = Path(self.d)
+        srec, _ = syn_audited()
+        srec.update(site="default", address="192.0.2.20", port=5001, audited_at=srec["collected_at"])
+        cfg = hmlib.load_config(self.d)
+        with contextlib.redirect_stderr(io.StringIO()):
+            synology_api.store(cfg, {"syn1": srec})
+        found, when, names = sa.nas_found(root, {"default"}, "truenas.json")
+        self.assertEqual((when, names), ("2027-01-15", {"nas1"}))
+        k = [f["key"] for _, f in found]
+        self.assertIn("boot-on-usb", k)
+        self.assertNotIn("ssh-enabled", k)                     # accepted by truenas_audit_accept
+        sfound, swhen, _ = sa.nas_found(root, {"default"}, "synology.json")
+        text = sa.report(cfg, {}, None, {}, set(), None, sources={"truenas.json": when, "synology.json": swhen},
+                         nas=found + sfound, nas_labels={"nas1": "TrueNAS", "syn1": "Synology NAS"})
+        self.assertIn("Synology NAS: 3 high, 8 medium, 12 low. TrueNAS: 4 high, 10 medium, 10 low.**", text)
+        self.assertIn("## TrueNAS\n\nFrom `truenas_api.py audit` (discovery/truenas.json; its own accept list "
+                      "`truenas_audit_accept`)", text)
+        self.assertIn("## Synology NAS\n\nFrom `synology_api.py audit`", text)
+        self.assertIn("- medium: the boot pool is on USB media (sdd)", text)
+        self.assertIn("the TrueNAS audit (`truenas.json`, 2027-01-15)", text)
+        tn = text.split("## TrueNAS")[1].split("\n## ")[0]
+        self.assertNotIn("Telnet", tn)                         # the Synology findings stay in their section
+
+
 if __name__ == "__main__":
     unittest.main()
