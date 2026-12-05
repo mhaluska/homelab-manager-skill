@@ -77,25 +77,28 @@ It signs in with `SYNO.API.Auth` (a POST: the password never in a URL), signs ou
 (API, method) pairs of its allowlist (`READ`: `get`, `list`, `load`, `load_info`, `getinfo`, `info`, and
 `SYNO.Core.Upgrade.Server check`, which asks Synology's update server as DSM's own update page does); every other call
 is refused before it is sent. An API the NAS lacks (a package not installed) or refuses is listed as "not read", never
-as healthy.
+as healthy, and so is an answer that lacks what a check needs: DSM 7.4's user list has no groups or 2-step
+verification (the administrators then come from `SYNO.Core.Group.Member`, trusted only when they include the script's
+own account), and a pool without a last scrub date (tried again with `SYNO.Storage.CGI.Scrubbing`).
 - `info`: model, DSM version and the offered update, storage pools, volumes and disks (status, SMART), installed
   packages, and Container Manager's containers (image, state, addresses, ports, Compose project) into
   `discovery/synology-containers.json` (the layout of containers.json: the drift report and OVERVIEW.md list them).
 - `audit`: the same plus security and backup settings, with findings. Each ends with its key: `dsm-update-<version>`,
   `disk-smart-<disk>`, `disk-status-<disk>`, `disk-wear-<disk>`, `pool-status-<pool>`, `volume-status-<vol>`,
-  `volume-full-<vol>` (90 %), `scrub-overdue-<pool>` (only when DSM reports the last scrub), `telnet-enabled` (high),
+  `volume-full-<vol>` (90 %), `scrub-overdue-<pool>` (35 days; else "not read"), `telnet-enabled` (high),
   `ssh-enabled`, `firewall-off`, `autoblock-off`, `https-redirect-off`, `hsts-off`, `quickconnect-enabled`,
   `router-port-forwarding`, `ddns-enabled`, `reverse-proxy`, `default-admin-enabled`, `guest-enabled`,
   `admin-no-2fa-<user>`, `password-policy-weak`, `cert-expired-<cert>`, `cert-expiring-<cert>` (`--warn-days`, 30),
   `backup-none` (no Hyper Backup or Active Backup task), `backup-failed-<task>`, `backup-stale-<task>` (no success for
-  7 days), `backup-never-<task>`, `snapshots-none-<share>`, `snapshots-stale-<share>` (Snapshot Replication), and
+  7 days), `backup-never-<task>`, `snapshot-replication-missing` (the package, instead of one finding per shared
+  folder), `snapshots-none-<share>`, `snapshots-stale-<share>` (7 days), and
   `not-inspected` when the NAS could not be read. `security_audit.py` lists them in their own section and OVERVIEW.md
   counts them on the NAS's row.
 - When the user keeps a finding (another backup tool, SSH needed): record the decision in `docs/decisions.md` and the
   key in the host var `synology_audit_accept: [ssh-enabled]` (patterns such as `snapshots-none-*` accept low and
   medium findings only), then `recompute`. Keys that match no finding any more are listed as stale.
-- `get <nas> <API> <method> [--param KEY=VALUE]`: one allowlisted read, raw, secret-like values masked: to see what a
-  DSM version answers when a section reads as empty or "not read" (send the redacted output with a skill issue).
+- `get <nas> <API> <method> [--param KEY=VALUE]`: one allowlisted read, raw, secret-like values masked (not in
+  `SYNO.API.Info query`: names, paths and versions only): to see what a DSM version answers when a section reads as empty or "not read" (send the redacted output with a skill issue).
 Fixing a finding is a change in the DSM UI (or the user's yes for anything else): turning off SSH, QuickConnect or a
 port forward can cut off whoever uses it, and a DSM update may reboot the NAS — ask first. Never configure DSM over
 SSH: its UI owns the configuration.
