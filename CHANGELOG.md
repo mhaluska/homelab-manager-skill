@@ -2,10 +2,15 @@
 
 ## Unreleased
 
-Easier certificates for the Synology audit on DSM 7.4, clearer advice on a few NAS findings, and a Proxmox guest
-found by name right after it is created.
+The security audit now tells you when an OS release or an EL runtime is past its end of support. Also: easier
+certificates for the Synology audit on DSM 7.4, clearer advice on a few NAS findings, and a Proxmox guest found by
+name right after it is created.
 
 ### New
+- **Unsupported releases and runtimes in the security audit.** "0 pending updates" no longer looks like "supported":
+  `security_audit.py` lists hosts whose OS release is past (or near) its end of support, and EL hosts with installed
+  packages of a retired Application Stream such as `php:7.3`, `nodejs:20` or `python27`, or a retired Java, .NET or
+  Python runtime. Use them to decide which hosts to upgrade first. ([#269](https://github.com/mhaluska/homelab-manager-skill/issues/269))
 - **Pin the DSM certificate.** Set `synology_cert_sha256` to the fingerprint of the certificate DSM already has, and
   `synology_api.py` trusts exactly that one, checked before the password is sent. The NAS can then be reached by its
   address: DSM 7.4 can't create a self-signed certificate, and its default one names only `synology`.
@@ -31,6 +36,10 @@ found by name right after it is created.
   under `ca/`. ([#270](https://github.com/mhaluska/homelab-manager-skill/issues/270))
 - **A new Proxmox guest is found by name at once.** `pve_guest.py` and `pve_snapshot.py` no longer answer "No VM or
   container" for a guest created seconds ago, before Proxmox lists its name. ([#277](https://github.com/mhaluska/homelab-manager-skill/issues/277))
+
+### Upgrading
+- Run `security-audit.yml` once after updating the playbook (`init_repo.py --sync-managed`, or by hand if you
+  changed it): the support findings need the release id and module streams it now collects.
 
 ## 0.76.0 — 2026-12-05
 
