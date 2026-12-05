@@ -19,6 +19,9 @@ services whose processes still map deleted binaries or libraries: they run the o
 A host that failed or was unreachable gets `error` (the failing step and reason) and `last_ok_at` instead of
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
+Synology and TrueNAS are not in check-updates.yml: `synology_api.py info` and `truenas_api.py info` read the offered
+DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIEW.md shows them on the NAS's row and
+`audit` turns them into findings (references/windows-appliances.md).
 
 ## "Patch all Linux servers"
 
@@ -175,8 +178,8 @@ Set up once, each change with the user's yes:
    volumes: back them up separately if the update touches them), scheduled snapshots on ZFS.
 Restore (`restore <host> --name N`, the user's yes) restarts a running instance and loses its changes since. On
 ZFS only the newest snapshot can be restored: it refuses while newer ones exist; deleting those first is a
-separate yes. TrueNAS (its middleware manages Incus) and Synology (Docker only) are not covered: use their own
-dataset snapshots. A release upgrade of an instance: the next section (it snapshots with `lxd_snapshot.py`).
+separate yes. TrueNAS (its middleware manages Incus and its apps) has `truenas_api.py snapshot` instead (Appliances,
+below); Synology (Docker only) is not covered: use its Snapshot Replication. A release upgrade of an instance: the next section (it snapshots with `lxd_snapshot.py`).
 
 ## Debian release upgrade (e.g. 11 → 12 → 13)
 
@@ -403,6 +406,24 @@ together. Only the target's hosts in the `windows` group are patched; a run with
 Firmware updates for NAS/firewall/switch/BMC are vendor-specific and risky: report available
 versions if the vendor API/CLI shows them, and give the user steps; don't automate unless
 there's a tested role and explicit approval.
+
+**TrueNAS** (references/windows-appliances.md "TrueNAS"): updates stay in the TrueNAS UI (System > Update for
+TrueNAS itself, Apps for an app), each with the user's yes; a TrueNAS update reboots the NAS and restarts every app.
+Before an app update (or a TrueNAS update), snapshot what it may change, with the user's yes:
+1. `with_secrets.py truenas -- python3 $HM/scripts/truenas_api.py snapshot <nas> --app <app>` (read-only: the plan).
+   It lists the app's ix-volumes dataset (`<pool>/ix-apps/app_mounts/<app>`, recursive) and the datasets its host-path
+   volumes lie in; `--dataset <pool/path> [--recursive]` adds others, `--name <label>` sets the label in
+   `hm-<label>-<UTC time>` (default `pre-update`). A problem (unknown app or dataset, a host path outside any dataset)
+   stops it.
+2. With the user's yes: the same command with `--apply` under `with_secrets.py truenas truenas-snapshot -- …`. It
+   creates the snapshots with a second key (`secrets.truenas-snapshot`, env `TRUENAS_SNAPSHOT_API_KEY`) of a user
+   that may only create snapshots: a local group with a privilege holding the `SNAPSHOT_WRITE` role (Credentials >
+   Groups > Privileges), the user in that group, password login off; the read-only key never writes. It sends only
+   `pool.snapshot.create` (`zfs.snapshot.create` on an older middleware) and stops at the first failure.
+3. Update in the UI; check the app. Roll back (Datasets > Snapshots > Rollback) or delete the snapshots there: the
+   script never deletes or rolls back. A rollback of `ix-apps` app data needs the app stopped first.
+Snapshots don't cover an app's Docker volumes outside its datasets or anything on another pool; a TrueNAS update
+keeps the previous boot environment (System > Boot) to boot back into.
 
 MikroTik RouterOS has tested playbooks: `routeros-upgrade.yml` (RouterOS), then `routeros-routerboot-upgrade.yml`
 (RouterBOOT), one device and one reboot at a time (references/windows-appliances.md "MikroTik RouterOS").
