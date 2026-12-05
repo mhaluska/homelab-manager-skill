@@ -1,0 +1,20 @@
+# TrueNAS (Community Edition / SCALE 25.04 or newer): a child group of `appliances`, so read-only (homelab_read_only).
+# Read and audited over the TrueNAS JSON-RPC API from this Mac by truenas_api.py, never configured by Ansible (the
+# TrueNAS middleware owns its configuration):
+#   python3 $HM/scripts/with_secrets.py truenas -- python3 $HM/scripts/truenas_api.py audit
+# The key: secrets.truenas (kind env, env TRUENAS_API_KEY) holds the API key of a dedicated user with the read-only
+# administrator role (references/windows-appliances.md "TrueNAS"). The key is a secret even so: that role still
+# reads SSH host keys and certificate private keys.
+ansible_python_interpreter: /bin/false   # no Ansible module runs on TrueNAS
+truenas_port: 443                        # the web UI's HTTPS port (System > General > GUI)
+truenas_secret_env: TRUENAS              # the key is read from <this>_API_KEY; a NAS with its own key: a secret of
+                                         # its own (env e.g. TRUENAS_NAS2_API_KEY) and TRUENAS_NAS2 in its host vars
+truenas_cert_sha256: ""                  # the SHA-256 fingerprint of the NAS's web certificate (only that one is
+                                         # trusted; the default certificate names only localhost); a host var
+truenas_ca_cert: ""                      # else the CA of the certificate (in the repo: ca/truenas.pem); empty: system
+                                         # CAs. TLS is always verified: then ansible_host must be a name it lists
+truenas_snapshot_secret_env: TRUENAS_SNAPSHOT   # `truenas_api.py snapshot --apply` only: <this>_API_KEY, the key of a
+                                         # user that may only create snapshots (secrets.truenas-snapshot)
+# A finding the user decided to keep, by its key (on the NAS's host vars; patterns like snapshots-none-* accept low
+# and medium findings only): truenas_audit_accept: [ssh-enabled]. Only on the user's request; then
+# `truenas_api.py recompute`.
