@@ -2416,7 +2416,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "93290c1aa3649338c8d3aad97879fac429f7de9e67b5164a0a7ec920c203aad9": "playbooks/routeros-restrict-management.yml",
     "f2b80b243135c8f7b317298044d3a1f4cd466fe5cfc732f576db664d6d9da320": "playbooks/routeros-routerboot-upgrade.yml",
     "cf65af69b0d3d8b59dc05ea39866166c724014440fc2bfc06281374e47260b11": "playbooks/routeros-upgrade.yml",
-    "11ed5aa8f9433852a11422b5b584e83c020efecd0804d86f69caa3288fa0f80b": "playbooks/security-audit.yml",
+    "ead782f4db2c2f729ddd1a0d615ca738fa242ba03fc607cfe6373ae3b3d5f4ca": "playbooks/security-audit.yml",
     "9935c4e4c4147b6dedffd91904ef87b43ca357d47561778cb0af52809015e711": "playbooks/ssh-keys-only.yml",
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
