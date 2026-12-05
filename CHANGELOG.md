@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.1 — 2026-12-05
 
 Faster scripts: the inventory is read once and reused between runs, and reporting a skill issue no longer waits on
 tool version checks one after another.
