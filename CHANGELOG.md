@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.0 — 2026-12-05
 
 The security audit now tells you when an OS release or an EL runtime is past its end of support. Also: easier
 certificates for the Synology audit on DSM 7.4, clearer advice on a few NAS findings, and a Proxmox guest found by
