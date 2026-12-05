@@ -207,6 +207,18 @@ def parse_host(entry: dict) -> dict:
     facts: dict = {"sections": sorted(sec)}
     os_ = dict(fields(x, 2) for x in sec.get("os", []))
     facts["os"], facts["virt"] = os_.get("name"), os_.get("virt")
+    if os_.get("id"):
+        facts["os_id"], facts["os_version"], facts["os_like"] = fields(os_["id"], 3)
+    if "modules" in sec:
+        mods: dict = {"streams": {}, "packages": []}
+        for line in sec["modules"]:
+            kind, rest = fields(line, 2)
+            if kind == "stream":
+                stream, n, pkgs = fields(rest, 3)
+                mods["streams"][stream] = {"count": int(n) if n.isdigit() else 1, "packages": pkgs.split()}
+            elif kind == "pkg" and rest:
+                mods["packages"].append(rest)
+        facts["modules"] = mods
     sshd: dict = {}
     for line in sec.get("sshd", []):
         if line.startswith("error|"):
@@ -451,6 +463,92 @@ def months_old(version: str, today: dt.date) -> int | None:
     return (today.year - int(m.group(1))) * 12 + today.month - int(m.group(2)) if m else None
 
 
+SUPPORT_DATES = Path(__file__).resolve().parent.parent / "assets" / "support-dates.json"
+EL_IDS = {"rhel", "rocky", "almalinux", "centos", "ol", "eurolinux", "cloudlinux", "navy"}
+SUPPORT_SOON_DAYS = 183     # "ends soon": within about six months
+_SUPPORT: dict = {}
+
+
+def support_dates() -> dict:
+    """assets/support-dates.json: end of support of OS releases and EL Application Streams (GitHub issue #269)."""
+    if not _SUPPORT:
+        _SUPPORT.update(json.loads(SUPPORT_DATES.read_text()))
+    return _SUPPORT
+
+
+def os_release(facts: dict) -> tuple[str, str]:
+    """(family el | centos-stream | debian | ubuntu, version as support-dates.json keys it), or ("", "")."""
+    i, v = (facts.get("os_id") or "").lower(), facts.get("os_version") or ""
+    like = (facts.get("os_like") or "").lower().split()
+    if not i or not v:
+        return "", ""
+    if i == "centos" and "stream" in (facts.get("os") or "").lower():
+        return "centos-stream", v.split(".")[0]
+    if i in EL_IDS or "rhel" in like:
+        return "el", v.split(".")[0]
+    if i == "debian" or (i == "raspbian" and "debian" in like):
+        return "debian", v.split(".")[0]
+    if i == "ubuntu":
+        return "ubuntu", v
+    return "", ""
+
+
+def support_findings(facts: dict, today: dt.date, data: dict | None = None) -> list[tuple[str, str, str]]:
+    """The OS release past (or near) its end of support, and installed packages of retired EL Application Streams
+    (module streams such as php:7.3, and runtimes by package name): they get no updates, so "0 pending updates" does
+    not mean supported (GitHub issue #269). Streams with full-life support, rolling and dependent ones are not judged."""
+    data = data or support_dates()
+    out = []
+    fam, ver = os_release(facts)
+    rel = ((data.get("os") or {}).get(fam) or {}).get(ver) if fam else None
+    name = facts.get("os") or f"{fam} {ver}"
+    if rel:
+        std, end = dt.date.fromisoformat(rel["standard"]), dt.date.fromisoformat(rel["end"])
+        key = key_part(f"{fam}-{ver}")
+        extra = {"debian": "Debian LTS", "ubuntu": "Ubuntu ESM (Ubuntu Pro)"}.get(fam, "extended support")
+        if today > end:
+            out.append((f"os-eol-{key}", "medium", f"{name} gets no security updates since {end}: upgrade it to a "
+                                                   "supported release (references/patching.md)"))
+        elif today > std:
+            out.append((f"os-standard-ended-{key}", "low",
+                        f"{name}: standard security support ended {std}; {extra} covers it until {end}, for fewer "
+                        "packages: plan the upgrade to the next release (references/patching.md)"))
+        elif (std - today).days <= SUPPORT_SOON_DAYS:
+            out.append((f"os-eol-soon-{key}", "info", f"{name}: security support ends {std}: plan the upgrade"))
+    if fam != "el":
+        return out
+    mods = facts.get("modules") or {}
+    streams = (data.get("el_streams") or {}).get(ver) or {}
+    for stream, info in sorted((mods.get("streams") or {}).items()):
+        if stream not in streams:
+            continue
+        until = dt.date.fromisoformat(streams[stream])
+        pk = ", ".join(info.get("packages") or []) + (", …" if info.get("count", 0) > len(info.get("packages") or []) else "")
+        what = f"{info.get('count', 1)} installed package(s) of the EL{ver} module stream `{stream}` ({pk})"
+        if today > until:
+            sev = "low" if stream.startswith("python27:") else "medium"
+            out.append((f"el-stream-retired-{key_part(stream)}", sev,
+                        f"{what} get no updates since {until} (Red Hat Application Streams life cycle): move to a "
+                        "supported stream (`dnf module switch-to`), or remove them if nothing uses them"
+                        + (" (often only leftovers need Python 2)" if sev == "low" else "")))
+        elif (until - today).days <= SUPPORT_SOON_DAYS:
+            out.append((f"el-stream-retiring-{key_part(stream)}", "info",
+                        f"{what}: support ends {until}: plan the move to a newer stream"))
+    pkgs = (data.get("el_packages") or {}).get(ver) or {}
+    for pkg in sorted(set(mods.get("packages") or [])):
+        if pkg not in pkgs:
+            continue
+        until = dt.date.fromisoformat(pkgs[pkg])
+        if today > until:
+            out.append((f"el-runtime-retired-{key_part(pkg)}", "medium",
+                        f"`{pkg}` (EL{ver}) gets no updates since {until} (Red Hat Application Streams life cycle): "
+                        "move what uses it to a supported version, or remove it"))
+        elif (until - today).days <= SUPPORT_SOON_DAYS:
+            out.append((f"el-runtime-retiring-{key_part(pkg)}", "info",
+                        f"`{pkg}` (EL{ver}): support ends {until}: plan the move to a newer version"))
+    return out
+
+
 def host_findings(facts: dict, today: dt.date | None = None) -> list[tuple[str, str, str]]:
     """[(key, severity high|medium|low|info, text)] of one host. Keys are stable across runs, so
     security_audit_accept can name them; a finding about a version carries the version."""
@@ -573,6 +671,7 @@ def host_findings(facts: dict, today: dt.date | None = None) -> list[tuple[str, 
     if facts.get("pbs"):
         out += pbs_findings(facts["pbs"], dt.datetime.combine(today, dt.time()).timestamp())
     out += zabbix_agent_findings(facts.get("zabbix_agent"))
+    out += support_findings(facts, today)
     return out
 
 

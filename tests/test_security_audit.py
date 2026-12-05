@@ -319,6 +319,63 @@ class ParseAndJudgeTests(unittest.TestCase):
 
 
 
+class SupportTests(unittest.TestCase):  # GitHub issue #269
+    today = dt.date(2026, 12, 5)
+
+    def facts(self, pretty, osid, ver, like="", modules=None):
+        out = ["@@os", f"name|{pretty}", f"id|{osid}|{ver}|{like}"]
+        if modules is not None:
+            out += ["@@modules"] + modules
+        return sa.parse_host({"output": out + ["@@end"]})
+
+    def test_el8_retired_streams_and_runtimes(self):
+        facts = self.facts("Rocky Linux 8.10 (Green Obsidian)", "rocky", "8.10", "rhel centos fedora", [
+            "pkg|python3.12", "pkg|java-11-openjdk-headless",
+            "stream|nodejs:20|4|npm nodejs-full-i18n nodejs-docs",
+            "stream|perl-IO-Socket-SSL:2.066|2|perl-IO-Socket-SSL perl-Net-SSLeay",
+            "stream|python27:2.7|6|python2-setuptools python2-setuptools-wheel python2",
+            "stream|python36:3.6|1|python36", "stream|postgresql:15|5|postgresql postgresql-server x",
+            "stream|nodejs:22|2|nodejs npm", "stream|httpd:2.4|1|httpd-tools"])
+        self.assertEqual(facts["modules"]["streams"]["nodejs:20"]["count"], 4)
+        found = sa.host_findings(facts, self.today)
+        f = keys(found)
+        self.assertEqual({k: v for k, v in f.items() if k.startswith(("el-", "os-"))}, {
+            "el-stream-retired-nodejs-20": "medium", "el-stream-retired-python27-2.7": "low",
+            "el-stream-retiring-nodejs-22": "info", "el-runtime-retired-java-11-openjdk-headless": "medium"})
+        text = dict((k, t) for k, _, t in found)
+        self.assertIn("4 installed package(s) of the EL8 module stream `nodejs:20` (npm, nodejs-full-i18n, "
+                      "nodejs-docs, …) get no updates since 2026-04-30", text["el-stream-retired-nodejs-20"])
+
+    def test_os_releases(self):
+        f = keys(sa.host_findings(self.facts("Debian GNU/Linux 12 (bookworm)", "debian", "12"), self.today))
+        self.assertEqual(f, {"os-standard-ended-debian-12": "low"})
+        f = keys(sa.host_findings(self.facts("Debian GNU/Linux 11 (bullseye)", "debian", "11"), self.today))
+        self.assertEqual(f, {"os-eol-debian-11": "medium"})
+        ubuntu = self.facts("Ubuntu 22.04.5 LTS", "ubuntu", "22.04", "debian")
+        self.assertEqual(keys(sa.host_findings(ubuntu, self.today)), {})               # 207 days left
+        self.assertEqual(keys(sa.support_findings(ubuntu, dt.date(2027, 1, 15))), {"os-eol-soon-ubuntu-22.04": "info"})
+        f = keys(sa.host_findings(self.facts("CentOS Stream 8", "centos", "8", "rhel fedora"), self.today))
+        self.assertEqual(f, {"os-eol-centos-stream-8": "medium"})
+        for args in (("Debian GNU/Linux 13 (trixie)", "debian", "13"), ("Arch Linux", "arch", "rolling"),
+                     ("Rocky Linux 9.9", "rocky", "9.9", "rhel centos fedora", [])):
+            self.assertEqual(sa.support_findings(self.facts(*args), self.today), [])
+        old = sa.parse_host({"output": ["@@os", "name|Debian GNU/Linux 11 (bullseye)", "@@end"]})
+        self.assertEqual(sa.support_findings(old, self.today), [])        # collected before the id line
+
+    def test_data_file(self):
+        data = sa.support_dates()
+        age = (dt.date.today() - dt.date.fromisoformat(data["checked"])).days
+        self.assertLess(age, 400, "assets/support-dates.json is over a year old: check its sources and update it")
+        for fam in data["os"].values():
+            for rel in fam.values():
+                self.assertLessEqual(rel["standard"], rel["end"])
+        for table in list(data["el_streams"].values()) + list(data["el_packages"].values()):
+            for k, v in table.items():
+                dt.date.fromisoformat(v)
+        for k in data["el_streams"]["8"]:
+            self.assertRegex(k, r"^[a-z0-9-]+:[\w.]+$")
+
+
 class FakePVE:
     """GET answers by path (documentation names and addresses only); a missing path is a 403."""
     def __init__(self, answers):
