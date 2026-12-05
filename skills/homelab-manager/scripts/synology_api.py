@@ -746,9 +746,12 @@ def keyed_findings(rec: dict, now: float | None = None, warn_days: int = WARN_DA
         if sec.get("https_redirect") is False:
             out.append(finding("https-redirect-off", "low", "DSM answers plain HTTP without redirecting to HTTPS "
                                "(Control Panel > Login Portal): passwords can go over the network unencrypted"))
-        if sec.get("hsts") is False and sec.get("https_redirect"):
+        if sec.get("hsts") is False and sec.get("https_redirect") and rec.get("tls") != "pinned":
+            # a pinned certificate is one browsers don't trust: HSTS would lock them out (GitHub issue #274)
             out.append(finding("hsts-off", "info", "HSTS is off (Control Panel > Login Portal): browsers may still "
-                               "try plain HTTP first"))
+                               "try plain HTTP first. Turn it on only when every device that opens DSM in a browser "
+                               "trusts its certificate (a public one, or your own CA installed on each): HSTS "
+                               "leaves no click-through past a certificate warning"))
         if sec.get("quickconnect"):
             out.append(finding("quickconnect-enabled", "low", "QuickConnect is on: DSM is reachable through Synology's "
                                "relay from the internet; turn it off when only the home network uses it"))
@@ -782,7 +785,9 @@ def keyed_findings(rec: dict, now: float | None = None, warn_days: int = WARN_DA
             out.append(finding("password-policy-weak", "low", "the password policy allows weak passwords ("
                                + ", ".join((["no minimum length of 10 or more"] if short else [])
                                            + [f"no {w} required" for w in weak])
-                               + "; Control Panel > User & Group > Advanced)"))
+                               + "; Control Panel > User & Group > Advanced). When DSM then offers to make every "
+                               "user change their password, decline: it would expire the script's account too. The "
+                               "\"no settings were changed\" message after that is wrong: the rules are saved"))
     for c in rec.get("certificates") or []:
         until = parse_time(c.get("valid_till"))
         if until is None:

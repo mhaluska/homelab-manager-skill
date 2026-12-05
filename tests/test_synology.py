@@ -199,6 +199,14 @@ class FindingTests(unittest.TestCase):
         self.assertNotIn("admin-no-2fa-hm-audit", got)
         self.assertNotIn("guest-enabled", got)
 
+    def test_hsts_and_password_policy_texts(self):  # issues 273, 274
+        rec = {"security": {"https_redirect": True, "hsts": False},
+               "password_policy": {"min_length_enable": True, "min_length": 8}}
+        got = {k: t for k, _, t in s.keyed_findings(rec, NOW)}
+        self.assertIn("every device that opens DSM in a browser trusts its certificate", got["hsts-off"])
+        self.assertIn("decline: it would expire the script's account", got["password-policy-weak"])
+        self.assertNotIn("hsts-off", {k for k, _, _ in s.keyed_findings(dict(rec, tls="pinned"), NOW)})
+
     def test_backup_none_and_not_inspected(self):
         data = copy.deepcopy(FIXTURE)
         data["SYNO.Backup.Task list"] = {"task_list": []}
