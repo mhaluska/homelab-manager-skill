@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Easier certificates for the Synology audit on DSM 7.4, clearer advice on a few NAS findings, and a Proxmox guest
+found by name right after it is created.
+
+### New
+- **Pin the DSM certificate.** Set `synology_cert_sha256` to the fingerprint of the certificate DSM already has, and
+  `synology_api.py` trusts exactly that one, checked before the password is sent. The NAS can then be reached by its
+  address: DSM 7.4 can't create a self-signed certificate, and its default one names only `synology`.
+  ([#271](https://github.com/mhaluska/homelab-manager-skill/issues/271))
+- **A recipe for your own CA.** `references/security.md` shows how to make a CA and appliance certificates with
+  `openssl`, limited to your home names, if you also want the browser warning gone on your devices.
+  ([#272](https://github.com/mhaluska/homelab-manager-skill/issues/272))
+
+### Improved
+- **DSM 7.4 certificate steps.** The Synology reference explains *Replace certificate*, and that only
+  `syno-ca-cert.pem` of DSM's export ZIP belongs in the repo, as `ca/<nas>.pem`; the rest holds private keys.
+  ([#271](https://github.com/mhaluska/homelab-manager-skill/issues/271))
+- **Advice on two Synology findings.** `password-policy-weak` says to decline DSM's offer to make every user change
+  their password, which would stop the audit account. `hsts-off` says to turn HSTS on only when every browser trusts
+  the certificate, and is not listed for a pinned one. ([#273](https://github.com/mhaluska/homelab-manager-skill/issues/273), [#274](https://github.com/mhaluska/homelab-manager-skill/issues/274))
+- **Host names unlike the group.** The Synology and TrueNAS notes suggest a host name such as `nas1`, and
+  `check_env.py` flags any host named like an inventory group, which makes Ansible warn on every run.
+  ([#275](https://github.com/mhaluska/homelab-manager-skill/issues/275))
+
+### Fixed
+- **A CA file Git ignores is no longer silent.** The NAS, RouterOS and OPNsense scripts warn when their `ca_cert`
+  points at a file Git ignores (such as `certs/x.pem`), which a fresh clone won't have; public CA certificates go
+  under `ca/`. ([#270](https://github.com/mhaluska/homelab-manager-skill/issues/270))
+- **A new Proxmox guest is found by name at once.** `pve_guest.py` and `pve_snapshot.py` no longer answer "No VM or
+  container" for a guest created seconds ago, before Proxmox lists its name. ([#277](https://github.com/mhaluska/homelab-manager-skill/issues/277))
+
 ## 0.76.0 — 2026-12-05
 
 TrueNAS joins the NAS audits: a read-only check of TrueNAS 25.04 and 25.10 over its API, in the security audit and
