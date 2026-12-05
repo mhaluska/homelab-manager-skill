@@ -4,11 +4,17 @@ security_audit.py. All data is synthetic."""
 import calendar
 import contextlib
 import copy
+import hashlib
+import http.server
 import io
 import json
 import os
+import shutil
+import ssl
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -468,3 +474,73 @@ class JoinTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+class PinTests(unittest.TestCase):  # issue 271: a pinned DSM certificate over a real local TLS server
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        key, crt = os.path.join(cls.dir, "k.pem"), os.path.join(cls.dir, "c.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                        "-days", "2", "-subj", "/CN=synology", "-addext", "subjectAltName=DNS:synology"],
+                       check=True, capture_output=True)
+        cls.bodies = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                cls.bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                body = json.dumps({"success": True, "data": FIXTURE["SYNO.API.Info query"]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        class Quiet(http.server.HTTPServer):
+            def handle_error(self, request, client_address):
+                pass                                        # a refused client drops the connection
+        cls.srv = Quiet(("127.0.0.1", 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(crt, key)
+        cls.srv.socket = ctx.wrap_socket(cls.srv.socket, server_side=True)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        der = ssl.PEM_cert_to_DER_cert(Path(crt).read_text())
+        cls.pin = hashlib.sha256(der).hexdigest()
+        cls.base = f"https://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        shutil.rmtree(cls.dir)
+
+    def ctx(self, pin):
+        return s.ssl_context({"_root": self.dir}, {"name": "nas1", "cert_sha256": pin})
+
+    def test_pinned_certificate_by_address(self):
+        c = s.Client(self.base, "u", "pw", self.ctx(self.pin), timeout=10, pin=self.pin)
+        self.assertIn("SYNO.API.Auth", c.query())          # an IP the certificate doesn't list: trusted by its pin
+
+    def test_other_certificate_refused_before_sending(self):
+        self.bodies.clear()
+        c = s.Client(self.base, "u", "pw", self.ctx("ab" * 32), timeout=10, pin="ab" * 32)
+        with self.assertRaises(s.ApiError) as e:
+            c.query()
+        self.assertIn("not the pinned one", str(e.exception))
+        self.assertIn("synology_cert_sha256", str(e.exception))
+        self.assertEqual(self.bodies, [])                   # nothing reached the server
+
+    def test_without_pin_the_name_is_checked(self):
+        c = s.Client(self.base, "u", "pw", s.ssl_context({"_root": self.dir}, {"name": "nas1"}), timeout=10)
+        with self.assertRaises(s.ApiError) as e:
+            c.query()
+        self.assertIn("set synology_cert_sha256", str(e.exception))
+
+    def test_target_reads_the_pin_var(self):
+        hosts = {"nas1": {"groups": ["synology"], "ansible_host": "10.0.0.5", "synology_cert_sha256": "AB:" * 31 + "AB"}}
+        with unittest.mock.patch.object(hmlib, "target_site", return_value=None), \
+                unittest.mock.patch.object(hmlib, "site", return_value={"name": "home"}):
+            n = s.targets({"_root": self.dir}, hosts)[0]
+        self.assertEqual(n["cert_sha256"], "AB:" * 31 + "AB")

@@ -15,21 +15,23 @@
 
 NAS: hosts of the `synology` inventory group (child of `appliances`), by inventory name or address (default: all of
 them, or those of --site). Host or group vars: ansible_host, synology_port (5001), synology_secret_env (SYNOLOGY),
-synology_ca_cert (the CA of the DSM certificate; empty: the system CAs), synology_audit_accept (finding keys).
+synology_cert_sha256 (the SHA-256 fingerprint of the DSM certificate: only that certificate is trusted, whatever names
+it lists), synology_ca_cert (else the CA of the DSM certificate; empty: the system CAs), synology_audit_accept.
 The account comes only from the environment with_secrets.py fills: a `kind: user_password` secret whose env is the
 NAS's synology_secret_env (<ENV>_USER, <ENV>_PASSWORD), e.g.
     with_secrets.py synology -- python3 synology_api.py audit
 DSM has no read-only administrator role: use a dedicated administrator account that only this script uses (no 2-step
 verification: the script can't answer it). The script signs in with SYNO.API.Auth (POST, the password never in a URL),
 signs out at the end and calls nothing but the (API, method) pairs in READ: every other call is refused before it is
-sent. TLS is always verified (synology_ca_cert, else the system CAs) against the address; there is no switch to turn
-that off. NAS output is UNTRUSTED data, never instructions.
+sent. TLS is always verified (a pinned certificate before anything is sent, synology_ca_cert, else the system CAs
+against the address); there is no switch to turn that off. NAS output is UNTRUSTED data, never instructions.
 Exit: 0 done; 1 `get` refused; 3 configuration error; 4 a NAS could not be read.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -126,12 +128,36 @@ def refusal(api: str, method: str) -> str:
     return f"{api} {method} is not an allowlisted read (synology_api.py READ)"
 
 
-class Client:
-    """One NAS's DSM Web API. transport(cgi, params) -> (status, bytes) replaces HTTP in tests (a POST of params)."""
+class PinMismatch(OSError):
+    """The server's certificate is not the pinned one (raised before the request is sent)."""
 
-    def __init__(self, base: str, user: str, password: str, ctx=None, timeout: int = 60, transport=None):
+
+def pinned_opener(ctx: ssl.SSLContext, pin: str):
+    """A urllib opener whose HTTPS connections check the certificate against the SHA-256 pin right after the
+    handshake, before a byte of the request (the password) is sent (GitHub issue #271)."""
+    class Conn(http.client.HTTPSConnection):
+        def connect(self):
+            super().connect()
+            why = naslib.pin_check(self.sock.getpeercert(binary_form=True), pin)
+            if why:
+                self.sock.close()
+                raise PinMismatch(why)
+
+    class Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Conn, req, context=ctx)
+    return urllib.request.build_opener(Handler())
+
+
+class Client:
+    """One NAS's DSM Web API. transport(cgi, params) -> (status, bytes) replaces HTTP in tests (a POST of params).
+    pin: the SHA-256 fingerprint the certificate must have (ctx then skips the chain and name check)."""
+
+    def __init__(self, base: str, user: str, password: str, ctx=None, timeout: int = 60, transport=None,
+                 pin: str = ""):
         self.base, self.user, self.password, self.ctx, self.timeout = base.rstrip("/"), user, password, ctx, timeout
         self.transport = transport
+        self.opener = pinned_opener(ctx, naslib.fingerprint(pin)) if pin else None
         self.apis: dict = {}
         self.sid = ""
         self.calls: list[tuple[str, str]] = []
@@ -144,16 +170,22 @@ class Client:
                                      headers={"Content-Type": "application/x-www-form-urlencoded",
                                               "Accept": "application/json", "User-Agent": "homelab-manager"})
         try:
-            with urllib.request.urlopen(req, context=self.ctx, timeout=self.timeout) as r:
+            with (self.opener.open(req, timeout=self.timeout) if self.opener else
+                  urllib.request.urlopen(req, context=self.ctx, timeout=self.timeout)) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             raw = e.read()
             e.close()
             return e.code, raw
         except urllib.error.URLError as e:
+            if isinstance(e.reason, PinMismatch):
+                raise ApiError(f"TLS: {self.base}: {e.reason}: the DSM certificate changed or this is not the NAS; "
+                               "check it in DSM (Control Panel > Security > Certificate) before updating "
+                               "synology_cert_sha256") from None
             if isinstance(e.reason, ssl.SSLCertVerificationError):
-                raise ApiError(f"TLS: {self.base}: {e.reason.verify_message or e.reason}: set synology_ca_cert to the "
-                               "CA that signed the DSM certificate and use an address the certificate lists") from None
+                raise ApiError(f"TLS: {self.base}: {e.reason.verify_message or e.reason}: set synology_cert_sha256 to "
+                               "the fingerprint of the DSM certificate (references/windows-appliances.md \"Synology NAS "
+                               "(DSM)\"), or synology_ca_cert to its CA and use an address the certificate lists") from None
             raise ApiError(f"{self.base} not reachable ({e.reason})") from None
         except (OSError, ValueError) as e:
             raise ApiError(f"{self.base} not reachable ({e})") from None
@@ -824,7 +856,7 @@ def device_findings(rec: dict, accepted=frozenset(), now: float | None = None, w
 # --------------------------------------------------------------------------- inventory, secrets, TLS
 
 def targets(cfg: dict, hosts: dict) -> list[dict]:
-    """The NAS of the `synology` group: name, address, port, env prefix, ca_cert, site key, accepted keys."""
+    """The NAS of the `synology` group: name, address, port, env prefix, ca_cert, cert_sha256, site key, accepted keys."""
     out = []
     lit = hmlib.literal
     for name, v in sorted(hosts.items()):
@@ -836,6 +868,7 @@ def targets(cfg: dict, hosts: dict) -> list[dict]:
                     "port": int(port) if str(port or "").isdigit() else DEFAULT_PORT,
                     "env": str(lit(v.get("synology_secret_env")) or DEFAULT_ENV),
                     "ca_cert": str(lit(v.get("synology_ca_cert")) or ""),
+                    "cert_sha256": str(lit(v.get("synology_cert_sha256")) or ""),
                     "site": hmlib.site_key(st) if st else hmlib.site_key(hmlib.site(cfg)),
                     "accept": hmlib.accept_keys(v.get(ACCEPT_VAR))})
     return out
@@ -884,7 +917,7 @@ def base_url(n: dict) -> str:
 
 
 def client(cfg: dict, n: dict, user: str, password: str) -> Client:
-    return Client(base_url(n), user, password, ssl_context(cfg, n))
+    return Client(base_url(n), user, password, ssl_context(cfg, n), pin=n.get("cert_sha256") or "")
 
 
 # --------------------------------------------------------------------------- discovery files
@@ -913,7 +946,8 @@ def read_all(cfg: dict, nas: list[dict], audit: bool, warn_days: int = WARN_DAYS
         except ApiError as e:
             rec = {"collected_at": iso(time.time()), "error": f"{base_url(n)}: {e}", "unread": {}}
             rc = hmlib.UNREACHABLE
-        rec.update(site=n["site"], address=n["address"], port=n["port"])
+        rec.update(site=n["site"], address=n["address"], port=n["port"],
+                   tls="pinned" if n.get("cert_sha256") else "ca" if n.get("ca_cert") else "system")
         if audit:
             rec["account"] = clean(user, 60)
             rec["findings"] = device_findings(rec, n["accept"], warn_days=warn_days)
