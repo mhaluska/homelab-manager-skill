@@ -774,8 +774,16 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
         (root / "etc/dnf/modules.d/nodejs.module").write_text(
             "[nodejs]\nname=nodejs\nstream=18\nprofiles=\nstate=enabled\n")
         (root / "etc/dnf/modules.d/php.module").write_text("[php]\nname=php\nstream=\nprofiles=\nstate=\n")
+        for name, stream in (("postgresql", "16"), ("redis", "5"), ("nginx", "1.24"), ("perl", "5.26"),
+                             ("container-tools", "rhel8"), ("mariadb", "10.5")):   # GitHub issue #266
+            (root / f"etc/dnf/modules.d/{name}.module").write_text(
+                f"[{name}]\nname={name}\nstream={stream}\nprofiles=\nstate=enabled\n")
+        (root / "var/lib/rpm").mkdir(parents=True)
+        (root / "var/lib/rpm/Packages").write_text("rpmdb")
+        (root / "var/lib/rpm/__db.001").write_text("lock")
         (root / "usr/local/bin/certbot").write_text("#!/usr/bin/python3.9\nimport certbot\n")
         (root / "usr/local/bin/tool.sh").write_text("#!/bin/sh\necho\n")
+        (root / "usr/local/bin/tool.bin").write_bytes(b"\x7fELF\x00\x00\x02\n")   # a binary: no warning
         (root / "etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9").write_text("KEYID 350d275d\n")
         log = d / "calls"
         stubs = {
@@ -785,7 +793,20 @@ echo "rpm $*" >> "$LOG"
 case "$1" in
   -qf) case "${4##*/}" in Rocky-*|rocky*) echo rocky-repos ;; epel*) echo epel-release ;;
          *) echo "file $4 is not owned by any package"; exit 1 ;; esac ;;
+  -qp) printf 'python3-six\t3145728\n' ;;
   -qa) case "$*" in
+         *MODULARITYLABEL*) printf 'nodejs\t18.20.4\tnodejs:18:8100020240807161023:9b6ee0ec\n'
+                            printf 'npm\t10.7.0\tnodejs:18:8100020240807161023:9b6ee0ec\n'
+                            printf 'postgresql-server\t16.4\tpostgresql:16:8100020240801:1\n'
+                            printf 'postgresql\t16.4\tpostgresql:16:8100020240801:1\n'
+                            printf 'redis\t5.0.3\tredis:5:8100020240101:1\n'
+                            printf 'nginx\t1.24.0\tnginx:1.24:8100020240101:1\n'
+                            printf 'perl-libs\t5.26.3\tperl:5.26:8100020240101:1\n'
+                            printf 'perl-interpreter\t5.26.3\tperl:5.26:8100020240101:1\n'
+                            printf 'perl-Errno\t1.28\tperl:5.26:8100020240101:1\n'
+                            printf 'podman\t4.9.4\tcontainer-tools:rhel8:8100020240101:1\n'
+                            printf 'bash\t4.4.20\t(none)\n' ;;
+         *SIZE*) printf 'iptables\t1048576\ngone-pkg\t1048576\nbash\t9999999\n' ;;
          *python39*) [ -f "$D/python39-gone" ] || printf 'python39\npython39-six\n' ;;
          *rpmfusion*) echo rpmfusion-free-release ;;
          *VENDOR*) printf 'kerio\tKerio Technologies\nbash\tRocky Enterprise Software Foundation\n' ;;
@@ -832,9 +853,29 @@ exit 0
             # dnf: a transaction for --assumeno, files for --downloadonly, URLs for repoquery
             "dnf": r"""
 echo "dnf $*" >> "$LOG"
-for a in "$@"; do case $a in --downloaddir=*) dir=${a#*=} ;; esac; done
+for a in "$@"; do case $a in --downloaddir=*) dir=${a#*=} ;; --installroot=*) r=${a#*=} ;; esac; done
 case "$*" in
-  *--assumeno*) cat <<'EOF'
+  *"module list"*) cat <<'EOF'
+Rocky Linux 9 - AppStream
+Name        Stream   Profiles                                    Summary
+nodejs      18       common [d], development, minimal, s2i       Javascript runtime
+nodejs      20       common [d], development, minimal, s2i       Javascript runtime
+nodejs      22       common [d], development, minimal, s2i       Javascript runtime
+nodejs      24       common [d], development, minimal, s2i       Javascript runtime
+postgresql  15       client, server [d]                          PostgreSQL server and client module
+postgresql  16       client, server [d]                          PostgreSQL server and client module
+redis       7        common [d]                                  Redis persistent key-value database
+
+Rocky Linux 9 - CRB
+Name        Stream   Profiles                                    Summary
+nodejs      22       common [d], development, minimal, s2i       Javascript runtime
+
+Hint: [d]efault, [e]nabled, [x]disabled, [i]nstalled
+EOF
+    ;;
+  *--assumeno*) [ -n "${r:-}" ] && ls "$r/etc/dnf/modules.d" "$r/var/lib/rpm" | grep -v : | grep . | tr '\n' ' ' >> "$LOG.root"
+    echo >> "$LOG.root"
+    cat <<'EOF'
 Dependencies resolved.
 Installing:
  python3                       x86_64   3.9.25-17.el9_9               hm-baseos      24 k
@@ -844,6 +885,15 @@ Upgrading:
  ffmpeg-libs                   x86_64   6.1.2-1.el9                   rpmfusion-free-updates  7 M
  a-very-long-package-name-that-wraps-the-table
                                noarch   1.0-1.el9                     hm-appstream   10 k
+ perl-interpreter              x86_64   4:5.32.1-481.el9              hm-appstream  72 k
+ redis                         x86_64   6.2.7-1.el9                   hm-appstream 1.3 M
+ postgresql-server             x86_64   16.4-1.module+el9.4.0+1+a.x   hm-appstream 6 M
+Downgrading:
+ nginx                         x86_64   1:1.20.1-14.el9_2.1           hm-appstream  36 k
+Installing module profiles:
+ postgresql/server
+Enabling module streams:
+ postgresql                             16
 Removing dependent packages:
  iptables                      x86_64   1.8.5-11.el8                  @System       8.5 M
  gone-pkg                      x86_64   2-1.el8                       @System        1 M
@@ -852,7 +902,7 @@ Install     1 Package
 Operation aborted.
 EOF
     exit 1 ;;
-  *--downloadonly*) mkdir -p "$dir"; touch "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
+  *--downloadonly*) mkdir -p "$dir"; head -c 2097152 /dev/zero > "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
   *--installed*) printf 'gone-pkg rpmfusion-free-updates\niptables baseos\n' ;;
   *repoquery*) echo https://dl.example/rpmfusion-free-release-9-1.noarch.rpm
                echo https://dl.example/rocky-release-9.9-1.0.el9.noarch.rpm
@@ -882,7 +932,8 @@ esac
 
     def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
-        self.assertEqual(sh("modules"), "nodejs:18\n")
+        self.assertEqual(sh("modules").split(), ["container-tools:rhel8", "mariadb:10.5", "nginx:1.24", "nodejs:18",
+                                                 "perl:5.26", "postgresql:16", "redis:5"])
         repos = {l.split("\t")[0]: l.split("\t")[1] for l in sh("repos", "8").splitlines()}
         self.assertEqual(repos, {"baseos": "os", "powertools": "powertools", "epel": "epel", "zabbix": "hardcoded",
                                  "zabbix-non-supported": "hardcoded", "docker-ce-stable": "releasever",
@@ -912,16 +963,45 @@ esac
         self.assertNotIn("rpm -qa --qf %{NAME}\t%{VERSION}", log.read_text())   # every rpm -qa reads --nosignature
         # the dry run: only the EL9 repositories (third-party ones rewritten, DISABLE switched off), the removals,
         # and the file conflicts of rpm --test minus those with packages the transaction removes anyway
-        out = sh("dryrun", "8", "9", "rocky", "old", "test")
+        out = sh("dryrun", "8", "9", "rocky", "old", "test", "nodejs:18,nodejs:20", "")
         # removals of packages from another repository (gone-pkg from RPM Fusion; iptables is the distribution's), and
         # the SHA-1 signed packages the transaction keeps (x264-libs; ffmpeg-libs is upgraded, oldsha replaced)
-        self.assertEqual(out.splitlines(), ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
-                                            "foreign\tgone-pkg\trpmfusion-free-updates\tthird",
-                                            "hidden\tx264-libs\t158b3811",
-                                            "download\tok", "conflict\tpython39-six\tpython3-six"])
+        lines = out.splitlines()
+        self.assertEqual([l for l in lines if not l.startswith(("stream\t", "space\t"))],
+                         ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
+                          "foreign\tgone-pkg\trpmfusion-free-updates\tthird", "hidden\tx264-libs\t158b3811",
+                          "download\tok", "conflict\tpython39-six\tpython3-six"])
+        # the space the run needs (GitHub issue #266): the 2 MB download, and 3 MB new minus the 2 MB the removed
+        # packages free
+        space = [l.split("\t") for l in lines if l.startswith("space\t")]
+        self.assertEqual(len(space), 1)
+        self.assertIn(space[0][1], ("2", "3"))                       # the directory's own block may round it up
+        self.assertEqual(space[0][2], "1")
+        # each enabled module stream mapped to EL9 (GitHub issue #266): kept when EL9 has it and supports it, retired
+        # with the oldest supported stream not older than it proposed, a fall back to EL9's package with its version
+        # (an upgrade, a downgrade), only reset when nothing of it is installed or no package carries its version
+        streams = {l.split("\t")[1]: l.split("\t")[2:] for l in lines if l.startswith("stream\t")}
+        self.assertEqual(streams, {
+            "nodejs": ["18", "retired", "-", "18,20,22,24", "22", "nodejs", "18.20.4", "-"],
+            "postgresql": ["16", "keep", "16", "15,16", "16", "postgresql", "16.4", "-"],
+            "redis": ["5", "default", "6.2.7", "7", "7", "redis", "5.0.3", "up"],
+            "nginx": ["1.24", "default", "1.20.1", "-", "-", "nginx", "1.24.0", "down"],
+            "perl": ["5.26", "default", "5.32.1", "-", "-", "perl-interpreter", "5.26.3", "up"],
+            "container-tools": ["rhel8", "default", "-", "-", "-", "-", "-", "-"],
+            "mariadb": ["10.5", "reset", "-", "-", "-", "-", "-", "-"]})
+        # the dry run's own root: the kept stream enabled, the rpm database copied without its lock files
+        self.assertEqual(Path(str(log) + ".root").read_text().split(), ["postgresql.module", "Packages"])
+        dnf = [l for l in log.read_text().splitlines() if l.startswith("dnf ") and "--assumeno" in l][0]
+        self.assertIn("--installroot=", dnf)
+        # streams the user chose: one EL9 has (enabled in the dry run's root), one it doesn't
+        chosen = {l.split("\t")[1]: l.split("\t")[3:5]
+                  for l in sh("dryrun", "8", "9", "rocky", "", "", "nodejs:18,nodejs:20", "nodejs:22,redis:6").splitlines()
+                  if l.startswith("stream\t")}
+        self.assertEqual((chosen["nodejs"], chosen["redis"]), (["chosen", "22"], ["badchoice", "6"]))
+        self.assertEqual(Path(str(log) + ".root").read_text().splitlines()[-1].split(),
+                         ["nodejs.module", "postgresql.module", "Packages"])
         self.assertIn("dnf -q --disablerepo=* repoquery --installed --qf %{name} %{from_repo} gone-pkg iptables",
                       log.read_text())
-        dnf = [l for l in log.read_text().splitlines() if l.startswith("dnf ") and "--assumeno" in l][0]
         for opt in ("--releasever=9", "--setopt=module_platform_id=platform:el9", "--exclude=iptables-legacy*",
                     "--allowerasing", "--nogpgcheck"):
             self.assertIn(opt, dnf)
@@ -950,9 +1030,14 @@ esac
 
     def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
-        out = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs")
+        out = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs", "postgresql:16,nodejs:22")
         done = [l.split("\t")[1:] for l in out.splitlines() if l.startswith("done\t")]
-        self.assertEqual([d[0] for d in done][:6], ["module reset", "removed", "removed", "removed", "swapped", "rewritten"])
+        self.assertEqual([d[0] for d in done][:7], ["module reset", "module enable", "removed", "removed", "removed",
+                                                    "swapped", "rewritten"])
+        # the kept and chosen streams enabled again after the reset, as `dnf module enable` leaves them (GitHub #266)
+        self.assertEqual((root / "etc/dnf/modules.d/nodejs.module").read_text(),
+                         "[nodejs]\nname=nodejs\nstream=22\nprofiles=\nstate=enabled\n")
+        self.assertIn("stream=16\n", (root / "etc/dnf/modules.d/postgresql.module").read_text())
         self.assertEqual(sorted(tuple(d) for d in done if d[0] in ("rewritten", "disabled")), [
             ("disabled", "/etc/yum.repos.d/rpmfusion-free-updates.repo"),   # disabled only: not reported as rewritten
             ("disabled", "/etc/yum.repos.d/vendor.repo"),
@@ -960,10 +1045,11 @@ esac
             ("rewritten", "/etc/yum.repos.d/vendor.repo"), ("rewritten", "/etc/yum.repos.d/zabbix.repo")])
         self.assertEqual(done[-1][0], "enabled")
         self.assertIn(["removed", "x264-libs"], done)                     # an accepted SHA-1 signed package
-        self.assertIn("rpmfusion-free-release-9-1.noarch.rpm", done[4][1])  # RPM Fusion swapped with the release
+        self.assertIn("rpmfusion-free-release-9-1.noarch.rpm", done[5][1])  # RPM Fusion swapped with the release
         calls = log.read_text().splitlines()
         order = [next(i for i, c in enumerate(calls) if c.startswith(p)) for p in
-                 ("dnf -y -q module reset nodejs", "rpm -e python39 python39-six", "rpm -e --nodeps iptables-ebtables",
+                 ("dnf -y -q module reset container-tools mariadb nginx nodejs perl postgresql redis",
+                  "rpm -e python39 python39-six", "rpm -e --nodeps iptables-ebtables",
                   "rpm -e x264-libs", "dnf -q --releasever=9", "rpm -Uvh --replacepkgs")]
         self.assertEqual(order, sorted(order))
         query = next(c for c in calls if c.startswith("dnf -q --releasever=9"))

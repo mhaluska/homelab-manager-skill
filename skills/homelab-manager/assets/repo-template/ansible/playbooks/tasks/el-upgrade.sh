@@ -9,14 +9,19 @@
 #   el-upgrade.sh vendor                           packages needing a library EL9 dropped: <pkg> TAB <lib> TAB <compat>
 #   el-upgrade.sh piptools                         /usr/local/bin scripts run by python: <path> TAB <interpreter>
 #   el-upgrade.sh keys FROM                        imported GPG keys: <nvr> TAB <flags> TAB <summary>
-#   el-upgrade.sh dryrun FROM TO VENDOR DISABLE [test]
-#                                                  dnf --assumeno distro-sync against the TO repositories only (temporary
-#                                                  cache, deleted afterwards): result/modular/remove/problem lines,
-#                                                  foreign TAB <pkg> TAB <repo> TAB <kind> for a removal of a package
-#                                                  installed from a repository that is not the distribution's, hidden
-#                                                  TAB <pkg> TAB <key> for a SHA-1 signed package the transaction leaves
-#                                                  as it is (TO's rpm skips its header); with test also downloads them
-#                                                  and runs rpm --test for file conflicts
+#   el-upgrade.sh dryrun FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
+#                                                  dnf --assumeno distro-sync against the TO repositories only, in a
+#                                                  temporary root (a copy of the rpm database and the module state the
+#                                                  upgrade will have; deleted afterwards): result/modular/remove/problem
+#                                                  lines, foreign TAB <pkg> TAB <repo> TAB <kind> for a removal of a
+#                                                  package installed from a repository that is not the distribution's,
+#                                                  hidden TAB <pkg> TAB <key> for a SHA-1 signed package the transaction
+#                                                  leaves as it is (TO's rpm skips its header), and a stream line per
+#                                                  enabled module stream (see streams below). TEST=test also downloads
+#                                                  the set and runs rpm --test for file conflicts, and reports space TAB
+#                                                  <download MB> TAB <installed size change MB>. RETIRED: comma-separated
+#                                                  TO streams past their end of support (nodejs:20); CHOOSE: streams the
+#                                                  user picked (el_module_streams, nodejs:22)
 #   el-upgrade.sh leftovers FROM                   packages still built for FROM (.el8, module+el8): <name> TAB
 #                                                  <version-release.arch> TAB <note>: hidden (SHA-1 signed header TO's rpm
 #                                                  skips), needed by <pkg>… (other installed packages need it), or empty
@@ -31,8 +36,10 @@
 #
 # Changing (the upgrade itself, after the snapshot):
 #
-#   el-upgrade.sh prepare FROM TO VENDOR DISABLE [REMOVE]
-#                                                  module streams reset, the known conflicting packages and REMOVE
+#   el-upgrade.sh prepare FROM TO VENDOR DISABLE [REMOVE [ENABLE]]
+#                                                  module streams reset and ENABLE (comma-separated name:stream, the
+#                                                  ones the dry run kept or the user chose) enabled again, the known
+#                                                  conflicting packages and REMOVE
 #                                                  (comma-separated, accepted SHA-1 signed packages) removed, the
 #                                                  release, repos and gpg-keys packages (and epel-release, RPM Fusion's
 #                                                  release packages) swapped for TO, hard-coded third-party URLs
@@ -40,6 +47,14 @@
 #   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then the
 #                                                  compat packages PKG… and rpm --rebuilddb; output to LOG (truncated)
 #   el-upgrade.sh leapp preupgrade|upgrade LOG     leapp in the transient unit (VMs: ELevate), output to LOG
+#
+# stream lines (GitHub issue #266): stream TAB <name> TAB <FROM stream> TAB <action> TAB <to> TAB <TO streams, comma,
+# or -> TAB <proposal or -> TAB <package> TAB <its version> TAB <change>. action: keep (the same stream on TO, still
+# supported: enabled again), chosen (CHOOSE names one TO has), badchoice (one TO doesn't have), retired (the same
+# stream on TO is past its support), default (TO has no such stream: the reset leaves TO's default stream or the
+# non-modular package; to is the version the dry run installs, change same|up|down|removed|-), reset (no package of
+# it installed). package: the stream's package whose version is the stream (nodejs 20.19.2 for nodejs:20), or -.
+# proposal: the oldest TO stream not older than FROM that is not retired.
 #
 # kind of a repository: os (the distribution's own), powertools (CRB on 9), epel, releasever (third-party, uses
 # $releasever: works as is), hardcoded (third-party with el/8, rhel/8, RHEL_8, el8 … in its URL path, or a
@@ -212,6 +227,13 @@ parse_dnf() {   # the output of dnf --assumeno distro-sync → result/modular/re
     /^[ \t]+replacing[ \t]/ { n = $2; sub(/\.[^.]*$/, "", n); print "change\t" n; next }
     sec ~ /^Removing/ && /^ [^ ]/ { print "remove\t" $1 }
     sec ~ /^(Upgrading|Downgrading|Reinstalling)/ && /^ [^ ]/ { print "change\t" $1 }
+    # the version a package gets: name arch [epoch:]version-release repo size, a long name on a line of its own
+    sec ~ /^(Upgrading|Downgrading|Reinstalling|Installing)/ && sec !~ /module/ && /^ [^ ]/ {
+      if (NF >= 3) { v = $3; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" $1 "\t" v; pend = "" }
+      else pend = $1
+      next }
+    pend != "" && /^   +[^ ]/ && NF >= 2 { v = $2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" pend "\t" v; pend = ""; next }
+    { pend = "" }
     END { print "modular\t" modular + 0; print "result\t" ((ok && !err) ? "ok" : "failed") }'
 }
 
@@ -223,19 +245,109 @@ sha1_pkgs() {   # installed packages whose header is signed with SHA-1: <name> T
     sort -u
 }
 
-dryrun() {   # FROM TO VENDOR DISABLE [test]
+module_file() {   # DIR NAME STREAM: the state `dnf module enable NAME:STREAM` leaves
+  printf '[%s]\nname=%s\nstream=%s\nprofiles=\nstate=enabled\n' "$2" "$2" "$3" > "$1/$2.module"
+}
+
+# the module streams of the upgrade (GitHub issue #266): RETIRED CHOOSE ENABLED MODULE_LIST PACKAGES → stream lines,
+# change still - (stream_change fills it in after the dry run)
+stream_plan() {
+  awk -F'\t' -v retired=",$1," -v choose=",$2," '
+    function vcmp(a, b,   x, y, n, m, i) {
+      n = split(a, x, "."); m = split(b, y, ".")
+      for (i = 1; i <= (n > m ? n : m); i++) { if (x[i] + 0 < y[i] + 0) return -1; if (x[i] + 0 > y[i] + 0) return 1 }
+      return 0 }
+    function numeric(s) { return s ~ /^[0-9]+(\.[0-9]+)*$/ }
+    FILENAME == ARGV[1] { split($0, e, ":"); en[++ne] = e[1]; from[ne] = e[2]; want[e[1]] = 1; next }
+    FILENAME == ARGV[2] {   # dnf module list: name stream [flags] profiles summary
+      split($0, w, /[ \t]+/)
+      if (!(w[1] in want) || w[2] == "") next
+      if (!((w[1] SUBSEP w[2]) in seen)) { seen[w[1], w[2]] = 1; st[w[1]] = st[w[1]] " " w[2] }
+      next }
+    {   # name version modularitylabel (name:stream:version:context)
+      if ($3 == "" || $3 == "(none)") next
+      split($3, l, ":"); k = l[1] ":" l[2]; cnt[k]++
+      if ($2 == l[2] || index($2, l[2] ".") == 1) {   # the package whose version is the stream
+        if ($1 == l[1] || !(k in pkg) || (pkg[k] != l[1] && $1 < pkg[k])) { pkg[k] = $1; pv[k] = $2 }
+      } }
+    END {
+      for (i = 1; i <= ne; i++) {
+        n = en[i]; f = from[i]; k = n ":" f
+        m = split(st[n], s, " ")
+        for (a = 1; a <= m; a++) for (b = a + 1; b <= m; b++)   # in version order
+          if ((numeric(s[a]) && numeric(s[b]) && vcmp(s[a], s[b]) > 0) || (!(numeric(s[a]) && numeric(s[b])) && s[a] > s[b])) { t = s[a]; s[a] = s[b]; s[b] = t }
+        avail = ""; has = 0; prop = "-"
+        for (a = 1; a <= m; a++) {
+          avail = avail (a > 1 ? "," : "") s[a]
+          if (s[a] == f) has = 1
+          if (prop == "-" && numeric(f) && numeric(s[a]) && vcmp(s[a], f) >= 0 && index(retired, "," n ":" s[a] ",") == 0) prop = s[a]
+        }
+        if (avail == "") avail = "-"
+        c = ""
+        if (match(choose, "," n ":[^,]+")) { c = substr(choose, RSTART + length(n) + 2, RLENGTH - length(n) - 2) }
+        if (c != "") { act = index("," avail ",", "," c ",") ? "chosen" : "badchoice"; to = c }
+        else if (!(k in cnt)) { act = "reset"; to = "-" }
+        else if (has && index(retired, "," k ",")) { act = "retired"; to = "-" }
+        else if (has) { act = "keep"; to = f }
+        else { act = "default"; to = "-" }
+        printf "stream\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\n", n, f, act, to, avail, prop, (k in pkg) ? pkg[k] : "-", (k in pkg) ? pv[k] : "-"
+      } }' "$3" "$4" "$5"
+}
+
+# PLAN PARSED REMOVED: the plan's stream lines, a default one with what the dry run installs instead
+stream_change() {
+  awk -F'\t' -v OFS='\t' '
+    function vcmp(a, b,   x, y, n, m, i) {
+      n = split(a, x, "."); m = split(b, y, ".")
+      for (i = 1; i <= (n > m ? n : m); i++) { if (x[i] + 0 < y[i] + 0) return -1; if (x[i] + 0 > y[i] + 0) return 1 }
+      return 0 }
+    FILENAME == ARGV[1] { line[++nl] = $0; next }
+    FILENAME == ARGV[2] { if ($1 == "ver") ver[$2] = $3; next }
+    { gone[$1] = 1 }
+    END {
+      for (i = 1; i <= nl; i++) {
+        split(line[i], p, "\t")
+        if (p[4] == "default" && p[8] != "-") {
+          if (p[8] in gone) { p[5] = "-"; p[10] = "removed" }
+          else if (p[8] in ver) {
+            p[5] = ver[p[8]]; k = split(p[3], f, "."); split(p[5], v, "."); t = v[1]
+            for (j = 2; j <= k; j++) t = t "." v[j]
+            p[10] = (t == p[3]) ? "same" : (vcmp(t, p[3]) < 0 ? "down" : "up")
+          }
+        }
+        print p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10]
+      } }' "$1" "$2" "${3:-/dev/null}"
+}
+
+dryrun() {   # FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
   tmp=$(mktemp -d "${HM_EL_TMP:-/var/tmp}/hm-el-dryrun.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
   targetrepos "$1" "$2" "$3" "$4" "$tmp/repos.d"
-  set -- "$@" ""
-  test=$5
-  set -- --releasever="$2" --setopt=reposdir="$tmp/repos.d" --setopt=cachedir="$tmp/cache" \
+  test=${5:-} retired=${6:-} choose=${7:-}
+  # a root of its own: EL8's dnf has no modulesdir option, so the module state the upgrade will have (the streams
+  # reset, the kept or chosen ones enabled) lives in a copy; the host's rpm database and module state stay as they are
+  r=$tmp/root
+  mkdir -p "$r/etc/dnf/modules.d" "$r/var/lib/rpm"
+  for f in "$root"/var/lib/rpm/*; do
+    case ${f##*/} in __db.*) ;; *) [ -f "$f" ] && cp -p "$f" "$r/var/lib/rpm/" ;; esac
+  done
+  set -- --installroot="$r" --releasever="$2" --setopt=reposdir="$tmp/repos.d" --setopt=cachedir="$tmp/cache" \
          --setopt=persistdir="$tmp/persist" --setopt=logdir="$tmp" --setopt=module_platform_id="platform:el$2" \
          --exclude='iptables-legacy*' --nogpgcheck --noplugins --allowerasing
+  modules > "$tmp/enabled"
+  if [ -s "$tmp/enabled" ]; then
+    # shellcheck disable=SC2046
+    LC_ALL=C dnf "$@" module list $(cut -d: -f1 "$tmp/enabled" | sort -u) > "$tmp/mlist" 2>/dev/null || true
+    rpm -qa --nosignature --nodigest --qf '%{NAME}\t%{VERSION}\t%{MODULARITYLABEL}\n' 2>/dev/null > "$tmp/mpkgs"
+    stream_plan "$retired" "$choose" "$tmp/enabled" "$tmp/mlist" "$tmp/mpkgs" > "$tmp/plan"
+    awk -F'\t' '$4 == "keep" || $4 == "chosen" { print $2 "\t" $5 }' "$tmp/plan" |
+      while IFS="$(printf '\t')" read -r n s; do module_file "$r/etc/dnf/modules.d" "$n" "$s"; done
+  fi
   LC_ALL=C dnf "$@" --assumeno distro-sync > "$tmp/out" 2>&1 || true
   parse_dnf < "$tmp/out" > "$tmp/parsed"
-  grep -v '^change	' "$tmp/parsed" || true
+  grep -Ev '^(change|ver)	' "$tmp/parsed" || true
   awk -F'\t' '$1 == "remove" { print $2 }' "$tmp/parsed" | sort -u > "$tmp/removed"
+  [ ! -s "$tmp/enabled" ] || stream_change "$tmp/plan" "$tmp/parsed" "$tmp/removed"
   { awk -F'\t' '$1 == "remove" || $1 == "change" { print $2 }' "$tmp/parsed"; third_release; } | sort -u > "$tmp/changed"
   # a removal of a package from another repository: one with no TO build here (or disabled)
   if [ -s "$tmp/removed" ]; then
@@ -260,6 +372,16 @@ dryrun() {   # FROM TO VENDOR DISABLE [test]
   LC_ALL=C rpm -U --test --nodeps --nosignature --nodigest --noplugins --oldpackage --replacepkgs "$tmp"/rpms/*.rpm \
     > "$tmp/test" 2>&1 || true
   printf 'download\tok\n'
+  # the space the run needs: the downloaded set (dnf's cache in /var) and what the installed packages grow by
+  # (the new set minus the packages it replaces or removes; obsoleted ones under another name are not subtracted)
+  rpm -qp --nosignature --nodigest --qf '%{NAME}\t%{SIZE}\n' "$tmp"/rpms/*.rpm 2>/dev/null > "$tmp/newsize" || true
+  rpm -qa --nosignature --nodigest --qf '%{NAME}\t%{SIZE}\n' 2>/dev/null > "$tmp/oldsize" || true
+  printf 'space\t%s\t%s\n' "$(du -sk "$tmp/rpms" | awk '{ printf "%d", ($1 + 1023) / 1024 }')" \
+    "$(awk -F'\t' 'FILENAME == ARGV[1] { gone[$1] = 1; next }
+                    FILENAME == ARGV[2] { new[$1] += $2; add += $2; next }
+                    ($1 in new) || ($1 in gone) { old += $2 }
+                    END { d = (add - old) / 1048576; printf "%d", (d < 0 ? d - 0.5 : d + 0.5) }' \
+         "$tmp/removed" "$tmp/newsize" "$tmp/oldsize")"
   grep 'conflicts with file from package' "$tmp/test" | awk '{
       for (i = 2; i < NF; i++) if ($i == "of" && $(i - 1) == "install") new = $(i + 1)
       print $NF "\t" new }' | while IFS="$(printf '\t')" read -r old new; do
@@ -302,7 +424,7 @@ vendor() {
 piptools() {
   for f in "$root"/usr/local/bin/*; do
     [ -f "$f" ] || continue
-    line=$(head -n 1 "$f" 2>/dev/null | tr -d '\r') || continue
+    line=$(head -n 1 "$f" 2>/dev/null | tr -d '\r\000') || continue   # a binary: bash warns about NUL bytes
     case $line in '#!'*python*) printf '%s\t%s\n' "${f#"$root"}" "${line#\#!}" ;; esac
   done
 }
@@ -434,8 +556,8 @@ dropset() {   # REMOVES PKG…
 review() { find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) -newer "$1" 2>/dev/null | sed "s#^$root##" | sort; }
 
 # --- the upgrade --------------------------------------------------------------------------------------------------
-prepare() {   # FROM TO VENDOR DISABLE [REMOVE]
-  from=$1 to=$2 ven=$3 dis=$4 drop=$(echo "${5:-}" | tr ',' ' ')
+prepare() {   # FROM TO VENDOR DISABLE [REMOVE [ENABLE]]
+  from=$1 to=$2 ven=$3 dis=$4 drop=$(echo "${5:-}" | tr ',' ' ') enable=$(echo "${6:-}" | tr ',' ' ')
   epel=no; has_epel && epel=yes
   crb=$epel
   repos "$from" | awk -F'\t' '$2 == "powertools"' | grep -q . && crb=yes
@@ -443,6 +565,12 @@ prepare() {   # FROM TO VENDOR DISABLE [REMOVE]
   if [ -n "${mods% }" ]; then
     # shellcheck disable=SC2086
     dnf -y -q module reset $mods && printf 'done\tmodule reset\t%s\n' "${mods% }"
+  fi
+  # the streams the dry run kept or the user chose: enabled as the dry run had them (no dnf call: its repositories
+  # are still FROM's, which may not have a TO stream)
+  if [ -n "$enable" ]; then
+    for s in $enable; do module_file "$root/etc/dnf/modules.d" "${s%%:*}" "${s#*:}"; done
+    printf 'done\tmodule enable\t%s\n' "$enable"
   fi
   p=$(python39)
   if [ -n "$p" ]; then
