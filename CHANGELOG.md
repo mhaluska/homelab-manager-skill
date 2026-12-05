@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.75.3 — 2026-12-05
 
 Fixes to the Synology audit from its first run on a real NAS (DSM 7.4): checks DSM 7.4 answers differently no longer
 pass silently, and a few findings read more clearly.
