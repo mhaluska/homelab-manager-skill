@@ -210,7 +210,7 @@ Read the reference that matches the task (only that one):
 | Ansible inventory, onboarding existing hosts, roles, playbooks, installing software (e.g. Zabbix Agent 2) | `references/ansible.md` |
 | Linux desired state (users, packages, services, firewall, hardening, storage, backups…), compliance, migrating from Rudder/Puppet | `references/config-management.md` |
 | Patching, missing updates, reboots, rolling cluster procedures, Debian, Ubuntu and EL (Rocky, Alma) release upgrades | `references/patching.md` |
-| Windows hosts and appliances (NAS incl. Synology DSM, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
+| Windows hosts and appliances (NAS incl. Synology DSM and TrueNAS, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
 | Zabbix: hosts, templates, every API object as code (dashboards, maps, users…), history/events, maintenance, Agent 2 | `references/monitoring.md` |
 
@@ -236,7 +236,7 @@ Scripts (all in `$HM/scripts/`):
 | `ssh_probe.py [targets] [--user U] [--draft] [--site N]` | read-only SSH probe of discovered hosts (or inventory names): hostname, OS, usable Python, OS group | `discovery/network.json` |
 | `routeros_audit.py <hosts> [--group G] [--user U]` | read-only MikroTik RouterOS inspection + audit findings (Markdown report) | `discovery/routeros.json` |
 | `opnsense_api.py info\|audit\|rules\|backup [FW…]` / `get FW PATH` (ro key) | OPNsense over its REST API: version, role, findings, rule names, config.xml backup; writes (`zabbix-agent set`, `haproxy-state`, `firmware`, `package install\|remove`) only with `--apply` | `discovery/opnsense.json` |
-| `synology_api.py info\|audit\|recompute [NAS…]` / `get NAS API METHOD` | Synology DSM over its Web API, read-only (allowlisted reads): model, DSM, pools, disks, containers, backups, findings | `discovery/synology*.json` |
+| `synology_api.py` / `truenas_api.py info\|audit\|recompute [NAS…]` / `get NAS …`; `truenas_api.py snapshot NAS --app A [--apply]` | Synology DSM / TrueNAS over their APIs, read-only (allowlisted reads): model, version, pools, disks, containers/apps, backups, findings; TrueNAS snapshots before an app update (`--apply`: approval) | `discovery/synology*.json`, `discovery/truenas*.json` |
 | `routeros_api.py info\|get\|plan\|export\|backup\|drift` / `apply\|confirm\|rollback --apply` | RouterOS 7 config as data over REST (`routeros/<host>.yaml`): plan, apply with on-device rollback, export, drift | `routeros/`, `discovery/routeros-api.json` |
 | `security_audit.py [--site N] [--report]` | findings from `security-audit.yml`'s data, Proxmox (ro token), port forwards, scan, updates and this Mac; report draft (references/security.md) | `discovery/security.json`, `docs/` |
 | `upgrade_notes.py [--all] [--json]` / `--decline ID…` / `--done ID…` | opt-in changes newer releases suggest for this repo (shown by `--sync-managed`); record the user's no / a manual step done | — |

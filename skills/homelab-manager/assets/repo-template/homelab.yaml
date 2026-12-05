@@ -220,6 +220,8 @@ secrets:
   # zabbix-admin: {service: homelab/zabbix-admin, kind: env, env: ZABBIX_ADMIN_TOKEN} # optional, Super admin
   # pbs-ro:     {service: homelab/pbs-ro,       kind: pbs_token}       # user@pbs!token:secret (pbs: above)
   # bmc:        {service: homelab/bmc,          kind: user_password, env: BMC}   # user:password → BMC_USER/BMC_PASSWORD
+  # truenas:    {service: homelab/truenas,      kind: env, env: TRUENAS_API_KEY}  # API key of a read-only administrator
+  # truenas-snapshot: {service: homelab/truenas-snapshot, kind: env, env: TRUENAS_SNAPSHOT_API_KEY}  # key with SNAPSHOT_WRITE only, for snapshot --apply
   # unifi-api:  {service: homelab/unifi-api,    kind: env, env: UNIFI_API_KEY}   # UniFi Network Integration API key
   # unifi:      {service: homelab/unifi,        kind: user_password, env: UNIFI} # UniFi read-only admin (unifi_auth: login)
   # opnsense-fw1-ro: {service: homelab/opnsense-fw1-ro, kind: env, env: OPNSENSE_FW1_RO}  # API KEY:SECRET, read-only user
