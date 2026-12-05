@@ -46,6 +46,7 @@ Each body gets an Environment section (plugin, macOS, Python and tool versions, 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import getpass
 import glob
@@ -286,11 +287,13 @@ def first_line(cmd: list[str]) -> str | None:
 
 def environment(cfg) -> str:
     lines = [f"- homelab-manager {plugin_info().get('version', '?')}"]
-    mac = first_line(["sw_vers", "-productVersion"])
+    # the version probes run side by side: packer and ansible take ~0.4 s each to start (GitHub issue #278)
+    with concurrent.futures.ThreadPoolExecutor(len(TOOLS) + 1) as ex:
+        found = list(ex.map(first_line, [["sw_vers", "-productVersion"]] + [cmd for _, cmd in TOOLS]))
+    mac = found[0]
     lines.append(f"- macOS {mac}" if mac else f"- {platform.system()} {platform.release()}")
     lines.append(f"- Python {platform.python_version()}")
-    for name, cmd in TOOLS:
-        v = first_line(cmd)
+    for (name, _), v in zip(TOOLS, found[1:]):
         if v:
             lines.append(f"- {name}: {v}")
     comps = [k for k, v in (cfg.get("components") or {}).items() if v is True]
