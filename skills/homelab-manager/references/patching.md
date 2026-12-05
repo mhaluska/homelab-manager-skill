@@ -183,8 +183,8 @@ below); Synology (Docker only) is not covered: use its Snapshot Replication. A r
 
 ## Debian release upgrade (e.g. 11 → 12 → 13)
 
-`playbooks/dist-upgrade-debian.yml`, one release per run, one host at a time. An end-of-life release first gets
-a plan the user agrees to: which hosts, in which order (a jump host or one with central authentication last),
+`playbooks/dist-upgrade-debian.yml`, one release per run, one host at a time. An end-of-life release (the security
+audit's `os-eol-*` and `os-standard-ended-*` findings name them) first gets a plan the user agrees to: which hosts, in which order (a jump host or one with central authentication last),
 when (the services on it are down during the upgrade and the reboot).
 1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host>
    -e target_release=<next codename> -e hm_scripts=$HM/scripts --check`. It refuses a release that isn't the

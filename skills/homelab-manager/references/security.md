@@ -83,6 +83,16 @@ Read-only by default; report findings with severity and a proposed fix, change n
    rights. A `pbs` storage in discovery/proxmox.json with no encryption key on the site's nodes is low, medium when
    its PBS is on another site or outside the site's ranges (`pbs-no-encryption-<storage>`; accepted per site). A new
    key encrypts the next backups only; the user keeps a copy of it outside the cluster, or nothing can be restored.
+   **Support status**: "0 pending updates" does not mean supported. From the release (`/etc/os-release`) and, on EL
+   hosts, the installed packages of module streams (`rpm %{MODULARITYLABEL}`) and of runtimes named by version
+   (`python3.11`, `java-11-openjdk-headless`, `dotnet-runtime-8.0`), judged against `assets/support-dates.json`
+   (Red Hat's Application Streams life cycle, Debian LTS, Ubuntu's release cycle): `os-eol-<release>` (medium: no
+   more security updates), `os-standard-ended-<release>` (low: Debian LTS or Ubuntu ESM only),
+   `os-eol-soon-<release>` (info, within 6 months), `el-stream-retired-<stream>` (medium; low for `python27`, which
+   leftovers often pull in), `el-runtime-retired-<package>` (medium) and `-retiring-` (info, within 6 months).
+   Enabled streams without installed packages and full-life, rolling and dependent streams are not judged. The
+   findings feed the upgrade plan (`references/patching.md`): hosts on a retired runtime or release go first. A
+   stream switch (`dnf module switch-to`) or removal is a change with the user's yes, after checking what uses it.
 4. **By hand** (the report's "Still to check by hand"), adding evidence to the draft: a PBS outside the inventory
    (`proxmox-backup-manager acl list`); the repo: no secrets in Git history
    (`scripts/git-hooks/pre-commit --history`: the hook's checks over every commit), `.gitignore` covers
