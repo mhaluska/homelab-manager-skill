@@ -734,6 +734,16 @@ def site_group_problems(inventory: dict, cfg: dict) -> list[str]:
 
 
 
+def hosts_named_like_groups(inventory: dict) -> list[str]:
+    """Hosts with a group's name (e.g. host `synology` in group `synology`): Ansible warns on every run and `-l NAME`
+    means both (GitHub issue #275)."""
+    hosts = set(((inventory.get("_meta") or {}).get("hostvars") or {}))
+    for g, v in inventory.items():
+        if g != "_meta" and isinstance(v, dict):
+            hosts.update(v.get("hosts") or [])
+    return sorted(h for h in hosts if h in inventory and h != "_meta")
+
+
 def managed_inventory(cfg) -> dict | None:
     """`ansible-inventory --list` of the managed inventory (once per run); None without Ansible or inventory."""
     root = Path(cfg["_root"]) if cfg else None
@@ -780,6 +790,12 @@ def check_ansible_targets(cfg):
         out.append({"check": "ansible:sites", "ok": False,
                     "detail": "; ".join(sites[:5]) + ("; …" if len(sites) > 5 else "")
                               + " — every host belongs to at most one site (references/proxmox.md, Several sites)"})
+    clash = hosts_named_like_groups(inventory)
+    if clash:
+        out.append({"check": "ansible:host-names", "ok": None,
+                    "detail": f"host(s) named like a group: {', '.join(clash[:5])}{', …' if len(clash) > 5 else ''}"
+                              " — Ansible warns on every run and `--limit` means both; rename the host (e.g. nas1 "
+                              "or synology-nas) in hosts.yml and its host_vars file"})
     _, so, _ = run(["ansible", "--version"])
     hosts = el8_without_interpreter(inventory) if ansible_core_version(so) >= (2, 17) else []
     if hosts:

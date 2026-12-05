@@ -1062,6 +1062,17 @@ class OnboardingTests(unittest.TestCase):  # issue 20
         inv["linux"] = {"children": ["el9"]}
         self.assertEqual(check_env.el8_without_interpreter(inv), [])
 
+    def test_hosts_named_like_groups(self):  # issue 275
+        sys.path.insert(0, str(SCRIPTS))
+        import check_env
+        inv = {"_meta": {"hostvars": {"synology": {}, "nas2": {}}}, "all": {"children": ["appliances"]},
+               "appliances": {"children": ["synology", "truenas"]}, "synology": {"hosts": ["synology"]},
+               "truenas": {"hosts": ["nas2"]}}
+        self.assertEqual(check_env.hosts_named_like_groups(inv), ["synology"])
+        inv["synology"] = {"hosts": ["nas1"]}
+        inv["_meta"]["hostvars"] = {"nas1": {}, "nas2": {}}
+        self.assertEqual(check_env.hosts_named_like_groups(inv), [])
+
 
 class PreCommitHookTests(unittest.TestCase):
     HOOK = SCRIPTS.parent / "assets" / "repo-template" / "scripts" / "git-hooks" / "pre-commit"
