@@ -52,10 +52,26 @@ Never configure QTS from Ansible or over SSH: its UI owns the configuration.
 ## Synology NAS (DSM)
 
 `synology_api.py` reads DSM 7 through its Web API (HTTPS) from this Mac; nothing goes through SSH and nothing is
-changed. Add the NAS to the `synology` group (child of `appliances`, `group_vars/synology.yml`) with `ansible_host`
-set to a name the DSM certificate lists. Host or group vars: `synology_port` (5001), `synology_ca_cert` (the CA of the
-DSM certificate, a path in the repo such as `ca/synology.pem`; empty: the system CAs; TLS is always verified, there is no switch to turn that
-off: a self-signed DSM certificate needs its CA exported), `synology_secret_env` (SYNOLOGY), `synology_audit_accept`.
+changed. Add the NAS to the `synology` group (child of `appliances`, `group_vars/synology.yml`) under a host name
+such as `nas1` or `synology-nas`, not `synology`: a host named like its group makes Ansible warn on every run
+(`check_env.py` flags it). Host or group vars: `synology_port` (5001), `synology_cert_sha256`, `synology_ca_cert`,
+`synology_secret_env` (SYNOLOGY), `synology_audit_accept`.
+
+**TLS.** Always verified; there is no switch to turn that off. Three ways, in this order:
+- The certificate DSM already has (usual): DSM 7.4 can't create a self-signed certificate any more (Certificate >
+  Add offers only import and Let's Encrypt), and its default certificate names only `synology`. Pin it instead: set
+  `synology_cert_sha256` (host var) to its SHA-256 fingerprint; then only that certificate is trusted, checked before
+  the password is sent, and `ansible_host` can be the NAS's address. Read it with
+  `echo | openssl s_client -connect <nas>:5001 2>/dev/null | openssl x509 -noout -fingerprint -sha256 -subject -enddate`
+  and have the user confirm the subject and expiry match the certificate in DSM (Control Panel > Security >
+  Certificate). A renewed or replaced certificate stops the script until the user checks it and updates the pin.
+- A certificate from the user's own CA (`references/security.md`, "Your own CA"): `synology_ca_cert: ca/<nas>.pem`
+  and an `ansible_host` the certificate lists. In DSM, import it and put it in use with *Action > Replace
+  certificate* on the old one (it keeps the old one's services; the Settings dialog may not take the change). An
+  *Export certificate* ZIP holds `cert.pem`, `privkey.pem`, `syno-ca-cert.pem` and `syno-ca-privkey.pem`: only
+  `syno-ca-cert.pem` belongs in the repo, as `ca/<nas>.pem` (committed: `*.pem` elsewhere is ignored by Git, and the
+  script warns); delete the rest from the Mac.
+- A publicly trusted certificate (Let's Encrypt for a public name): neither var.
 
 **The account.** DSM has no read-only administrator role, and most settings are readable only by an administrator.
 Ask the user to create a dedicated administrator account used only by the script (e.g. `hm-audit`, a long random
@@ -100,15 +116,19 @@ own account), and a pool without a last scrub date (tried again with `SYNO.Stora
 - `get <nas> <API> <method> [--param KEY=VALUE]`: one allowlisted read, raw, secret-like values masked (not in
   `SYNO.API.Info query`: names, paths and versions only): to see what a DSM version answers when a section reads as empty or "not read" (send the redacted output with a skill issue).
 Fixing a finding is a change in the DSM UI (or the user's yes for anything else): turning off SSH, QuickConnect or a
-port forward can cut off whoever uses it, and a DSM update may reboot the NAS — ask first. Never configure DSM over
-SSH: its UI owns the configuration.
+port forward can cut off whoever uses it, and a DSM update may reboot the NAS — ask first. `password-policy-weak`:
+when DSM then offers to make every user change their password, decline (it would expire the script's account too);
+the "no settings were changed" message after that is wrong, the rules are saved. `hsts-off`: only when every device
+that opens DSM in a browser trusts its certificate (HSTS leaves no click-through); not listed for a pinned
+certificate. Never configure DSM over SSH: its UI owns the configuration.
 
 ## TrueNAS
 
 `truenas_api.py` reads TrueNAS Community Edition / SCALE 25.04 and 25.10 through its JSON-RPC 2.0 API (a WebSocket on
 `wss://<nas>/api/current`) from this Mac; nothing goes through SSH and the audit changes nothing. Older releases (24.x)
 have no `/api/current`: the script says so. Add the NAS to the `truenas` group (child of `appliances`,
-`group_vars/truenas.yml`). Host or group vars: `truenas_port` (443), `truenas_cert_sha256`, `truenas_ca_cert`,
+`group_vars/truenas.yml`) under a host name such as `nas1`, not `truenas` (Ansible warns about a host named like its
+group). Host or group vars: `truenas_port` (443), `truenas_cert_sha256`, `truenas_ca_cert`,
 `truenas_secret_env` (TRUENAS), `truenas_snapshot_secret_env` (TRUENAS_SNAPSHOT), `truenas_audit_accept`.
 
 **TLS.** Always verified; there is no switch to turn that off, and TrueNAS revokes an API key that was ever sent
