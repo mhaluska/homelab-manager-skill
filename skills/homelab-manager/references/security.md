@@ -24,7 +24,19 @@ never values). Run it after setup, after macOS updates, and whenever a secret re
 - CA certificates in the repo go under `ca/` (e.g. `ca/home-root.pem`, `ca/routeros/<host>.pem`; `ca_cert` paths
   are relative to the repo root) and are committed: `.gitignore` keeps `*.pem` out everywhere else (`!ca/**/*.pem`),
   and the pre-commit hook lets a file under `ca/` through only when its staged copy holds nothing but PEM
-  `CERTIFICATE` blocks. Never put a CA's private key there: the hook refuses it, whatever its name.
+  `CERTIFICATE` blocks. Never put a CA's private key there: the hook refuses it, whatever its name. A script
+  whose `ca_cert` points at a file Git ignores (e.g. `certs/x.pem`) warns: a fresh clone would not have it.
+- Your own CA for appliance web UIs (optional; a pinned certificate, e.g. `synology_cert_sha256`, is enough for the
+  scripts): for when the user also wants the browser warning gone on their devices. The user runs these steps and
+  keeps the keys; the skill never adds trust settings on the Mac. With `openssl` on the Mac: a CA certificate
+  limited by `nameConstraints` to the home domain and the private ranges in use (a leaked key then can't sign for
+  other sites), then per device a key and a certificate with SAN = its DNS name and address, `extendedKeyUsage =
+  serverAuth` and at most 825 days (Apple's limit). Import key, certificate and CA in the device's UI; the CA
+  certificate goes to `ca/home-root.pem` (committed) as the device's `ca_cert`, with an `ansible_host` the certificate
+  lists. Before trusting the CA on Macs and phones (`security add-trusted-cert -r trustRoot -p ssl`; iOS: a profile,
+  then Settings > General > About > Certificate Trust Settings): move the CA private key out of the working tree, to
+  offline storage, or delete it when no further certificate is planned. A trusted CA's key signs for any name it
+  may.
 - Plain `http://` Proxmox endpoints are refused (the token would cross the network in clear text) unless the
   site sets `allow_http: true`; `check_env.py` warns while it is set, and while `bmc_validate_certs` or
   `unifi_validate_certs` is false (a device posing as the BMC or controller would receive its credentials).
