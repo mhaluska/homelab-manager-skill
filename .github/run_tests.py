@@ -4,9 +4,10 @@
     python3 .github/run_tests.py [-j N] [MODULE_OR_CLASS ...]     e.g. test_issues  test_proxmox.PveSnapshotTests
 
 The same tests as `python3 -m unittest discover -s tests` (CI keeps running that), each class in a fresh
-interpreter, so a class that changes the environment or the working directory affects nothing else. Class
-durations from the last run (tests/__pycache__/run_tests-times.json, not in Git) put the slowest classes first,
-so the run is not left waiting on one at the end. A failing class's output is printed in full.
+interpreter, so a class that changes the environment or the working directory affects nothing else. Durations
+from the last run (tests/__pycache__/run_tests-times.json, not in Git) put the slowest classes first, so the run is
+not left waiting on one at the end. A failing class's output is printed in full. (One process per test method was
+tried: more processes made the CPU-bound run slower, 75-81 s against 68 s.)
 Exit: 0 all passed; 1 a test failed or errored; 2 usage.
 Python 3 stdlib only.
 """
@@ -28,21 +29,20 @@ TESTS = ROOT / "tests"
 TIMES = TESTS / "__pycache__" / "run_tests-times.json"
 
 
-def classes(selected: list[str]) -> dict[str, int]:
-    """{module.Class: number of tests} of the discovered tests, limited to `selected` (modules or classes)."""
+def classes(selected: list[str]) -> dict[str, list[str]]:
+    """{module.Class: [test ids]} of the discovered tests, limited to `selected` (modules or classes)."""
     sys.path.insert(0, str(TESTS))
     suite = unittest.defaultTestLoader.discover(str(TESTS), top_level_dir=str(TESTS))
-    out: dict[str, int] = {}
+    out: dict[str, list[str]] = {}
 
     def walk(s):
         for t in s:
             if isinstance(t, unittest.TestSuite):
                 walk(t)
             elif isinstance(t, unittest.loader._FailedTest):           # an import error: run the module to show it
-                out.setdefault(t.id().split(".")[-1], 1)
+                out.setdefault(t.id().split(".")[-1], [t.id().split(".")[-1]])
             else:
-                cls = t.id().rsplit(".", 1)[0]
-                out[cls] = out.get(cls, 0) + 1
+                out.setdefault(t.id().rsplit(".", 1)[0], []).append(t.id())
     walk(suite)
     if selected:
         out = {c: n for c, n in out.items() if any(c == s or c.startswith(s + ".") for s in selected)}
@@ -71,7 +71,7 @@ def main(argv=None) -> int:
         last = json.loads(TIMES.read_text())
     except (OSError, ValueError):
         last = {}
-    order = sorted(todo, key=lambda c: (-float(last.get(c, todo[c] * 0.5)), c))
+    order = sorted(todo, key=lambda c: (-float(last.get(c, len(todo[c]) * 0.5)), c))
     start = time.monotonic()
     results = []
     with concurrent.futures.ThreadPoolExecutor(max(1, a.jobs)) as ex:

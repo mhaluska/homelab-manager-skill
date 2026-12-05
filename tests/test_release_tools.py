@@ -50,7 +50,9 @@ class RunTestsTests(unittest.TestCase):  # GitHub issue #278
         import run_tests
         found = run_tests.classes([])
         total = unittest.defaultTestLoader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT / "tests"))
-        self.assertEqual(sum(found.values()), total.countTestCases())
+        ids = [i for v in found.values() for i in v]
+        self.assertEqual(len(ids), total.countTestCases())
+        self.assertEqual(len(ids), len(set(ids)))
         self.assertIn("test_release_tools.RunTestsTests", found)
         only = run_tests.classes(["test_release_tools"])
         self.assertTrue(only and all(c.startswith("test_release_tools.") for c in only))
