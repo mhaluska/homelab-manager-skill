@@ -214,6 +214,90 @@ class FindingTests(unittest.TestCase):
         self.assertIn("| nas1 | DS920+ | DSM 7.2.1-69057 Update 5 |", text)
 
 
+def dsm74():
+    """The fixture changed where DSM 7.4.1 answers differently (GitHub issue #254, a DS1821+): the user list has names
+    and `expired` only, the SHR-2 pool says `multiple` and has no scrub date, Snapshot Replication is not installed,
+    and Active Backup reports its last run in `last_result`."""
+    data = copy.deepcopy(FIXTURE)
+    info = data["SYNO.API.Info query"]
+    for api, hi in (("SYNO.Core.Group.Member", 1), ("SYNO.Storage.CGI.Scrubbing", 1), ("SYNO.ActiveBackup.Task", 2)):
+        info[api] = {"path": "entry.cgi", "minVersion": 1, "maxVersion": hi}
+    data["SYNO.Core.User list"] = {"offset": 0, "total": 5, "users": [
+        {"name": "admin", "expired": "now"}, {"name": "guest", "expired": "now"}, {"name": "alice", "expired": "normal"},
+        {"name": "bob", "expired": "normal"}, {"name": "hm-audit", "expired": "normal"}]}
+    data["SYNO.Core.Group.Member list"] = {"offset": 0, "total": 3,
+                                           "users": [{"name": "admin"}, {"name": "alice"}, {"name": "hm-audit"}]}
+    st = data["SYNO.Storage.CGI.Storage load_info"]
+    st["storagePools"][0].update(raidType="multiple", status="normal")
+    del st["storagePools"][0]["data_scrubbing"]
+    st["volumes"][0].update(device_type="shr_with_2_disk_protect", pool_path="reuse_1")
+    data["SYNO.Storage.CGI.Scrubbing list"] = {"pools": [{"id": "reuse_1", "last_scrub_time": int(NOW) - 10 * 86400,
+                                                          "next_scrub_time": int(NOW) + 20 * 86400}]}
+    data["SYNO.Core.Package list"]["packages"] = [x for x in data["SYNO.Core.Package list"]["packages"]
+                                                  if x["id"] != "SnapshotReplication"]
+    data["SYNO.ActiveBackup.Task list"] = {"total": 1, "tasks": [{
+        "task_name": "pc", "backup_type": 2, "device_count": 1, "next_trigger_time": int(NOW) + 86400,
+        "sched_content": {"repeat_type": "Weekly", "run_hour": 3, "run_min": 0, "run_weekday": [1, 2, 3, 4, 5]},
+        "last_result": {"status": 2, "success_count": 0, "error_count": 0, "time_start": int(NOW) - 20 * 86400 - 180,
+                        "time_end": int(NOW) - 20 * 86400, "transfered_bytes": 4725185584}}]}
+    return data
+
+
+class Dsm74Tests(unittest.TestCase):   # GitHub issue #254: what a real DSM 7.4 answered
+    def test_administrators_from_the_group(self):
+        rec, fake = audited(FakeDSM(dsm74(), errors={"SYNO.Storage.CGI.Scrubbing get": 103}))
+        self.assertEqual({u["name"]: u["admin"] for u in rec["users"]},
+                         {"admin": True, "guest": False, "alice": True, "bob": False, "hm-audit": True})
+        member = next(p for c, p in fake.calls if p.get("api") == "SYNO.Core.Group.Member")
+        self.assertEqual((member["method"], member["group"], member["ingroup"]), ("list", "administrators", "true"))
+        # no 2fa_status: said so, and no admin-no-2fa from a missing field
+        self.assertIn("admin-no-2fa can't be checked", rec["unread"]["2-step verification"])
+        self.assertNotIn("administrators", rec["unread"])
+        self.assertFalse([f for f in rec["findings"] if f["key"].startswith("admin-no-2fa")])
+        self.assertIn("- not read: 2-step verification: ", s.report({"nas1": rec}, {}))
+
+    def test_member_list_without_this_account_is_not_trusted(self):
+        data = dsm74()
+        data["SYNO.Core.Group.Member list"]["users"] = [{"name": "alice"}, {"name": "bob"}]   # not the members, then
+        rec, _ = audited(FakeDSM(data))
+        self.assertFalse(any(u["admin"] for u in rec["users"]))
+        self.assertIn("not trusted", rec["unread"]["administrators"])
+        data["SYNO.Core.Group.Member list"]["users"] = [{"name": "hm-audit"}, {"name": "bob", "is_member": False}]
+        rec, _ = audited(FakeDSM(data))
+        self.assertEqual([u["name"] for u in rec["users"] if u["admin"]], ["hm-audit"])
+
+    def test_pool_scrub_backup_snapshots(self):
+        rec, fake = audited(FakeDSM(dsm74(), errors={"SYNO.Storage.CGI.Scrubbing get": 103}))
+        pool = rec["storage"]["pools"][0]
+        self.assertEqual(pool["raid"], "SHR-2")                                  # from its volume, not `multiple`
+        self.assertIn("allocated_bytes", pool)
+        self.assertNotIn("used_bytes", pool)                                     # allocated to volumes, not data
+        self.assertEqual(rec["storage"]["volumes"][0]["raid"], "SHR-2")
+        self.assertEqual(pool["last_scrub"][:10], "2027-01-05")                  # the method that answers
+        self.assertLess(fake.methods().index("SYNO.Storage.CGI.Scrubbing get"),
+                        fake.methods().index("SYNO.Storage.CGI.Scrubbing list"))
+        self.assertNotIn("data scrubbing", rec["unread"])
+        keys = {f["key"]: f for f in rec["findings"]}
+        self.assertIn("snapshot-replication-missing", keys)                     # once, not per shared folder
+        self.assertFalse([k for k in keys if k.startswith("snapshots-none-")])
+        # Active Backup: last_result status 2 is a success, time_end the last run; success_count is not used
+        task = next(t for t in rec["backups"]["tasks"] if t["kind"] == "Active Backup")
+        self.assertEqual((task["last_result"], task["last_success"][:10], task["scheduled"]),
+                         ("success", "2026-12-26", True))
+        self.assertIn("scheduled, but it hasn't run since", keys["backup-stale-pc"]["text"])
+        self.assertIn("| nas1 | DS920+ | DSM 7.2.1-69057 Update 5 | reuse_1 SHR-2 normal |",
+                      s.report({"nas1": rec}, {}))
+
+    def test_scrub_date_not_read(self):
+        rec, _ = audited(FakeDSM(dsm74(), errors={"SYNO.Storage.CGI.Scrubbing get": 103,
+                                                  "SYNO.Storage.CGI.Scrubbing list": 103}))
+        self.assertIn("no last scrub date for reuse_1", rec["unread"]["data scrubbing"])
+        self.assertIn("scrub-overdue can't be checked", rec["unread"]["data scrubbing"])
+        data = FIXTURE
+        rec, fake = audited(FakeDSM(data))                                       # DSM 7.2: load_info has the date
+        self.assertNotIn("SYNO.Storage.CGI.Scrubbing get", fake.methods())
+
+
 class CommandTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -312,6 +396,11 @@ class CommandTests(unittest.TestCase):
         rc, out, _ = self.run_cmd("get", "nas1", "SYNO.Core.Terminal", "get")
         self.assertEqual(rc, 0)
         self.assertIn('"enable_telnet": true', out)
+        # SYNO.API.Info holds names, paths and versions only: not masked (GitHub issue #254)
+        rc, out, _ = self.run_cmd("get", "nas1", "SYNO.API.Info", "query")
+        self.assertEqual(rc, 0)
+        self.assertIn('"SYNO.Core.User.PasswordPolicy": {', out)
+        self.assertNotIn("***", out)
         rc, out, _ = self.run_cmd("get", "nas1", "SYNO.DSM.Info", "getinfo", "--param", "_sid=x")
         self.assertEqual(rc, 3)
         self.assertEqual(s.mask({"passwd": "x", "a": {"token": "t", "n": 1}}), {"passwd": "***", "a": {"token": "***",

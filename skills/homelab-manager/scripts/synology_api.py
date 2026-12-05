@@ -69,6 +69,8 @@ READ = {
     ("SYNO.DSM.Info", "getinfo"): 2,
     ("SYNO.Core.System", "info"): 1,
     ("SYNO.Storage.CGI.Storage", "load_info"): 1,
+    ("SYNO.Storage.CGI.Scrubbing", "get"): 1,        # the last data scrub when load_info has none (DSM 7.4);
+    ("SYNO.Storage.CGI.Scrubbing", "list"): 1,       # the method names are not documented: the first that answers
     ("SYNO.Core.Upgrade.Server", "check"): 1,        # asks Synology's update server, as DSM's update page does
     ("SYNO.Core.Package", "list"): 1,
     ("SYNO.Core.Terminal", "get"): 3,
@@ -80,6 +82,7 @@ READ = {
     ("SYNO.Core.DDNS.Record", "list"): 1,
     ("SYNO.Core.AppPortal.ReverseProxy", "list"): 1,
     ("SYNO.Core.User", "list"): 1,
+    ("SYNO.Core.Group.Member", "list"): 1,           # the administrators (DSM 7.4's user list has no groups)
     ("SYNO.Core.User.PasswordPolicy", "get"): 1,
     ("SYNO.Core.Certificate.CRT", "list"): 1,
     ("SYNO.Core.Share", "list"): 1,
@@ -333,18 +336,26 @@ def system_view(dsm_info, core_info) -> dict:
             "temperature": num(first(d, "temperature") or first(c, "sys_temp"))}
 
 
-def scrub_time(pool: dict) -> float | None:
-    """The newest time under a key that names scrubbing (DSM reports it in some versions only)."""
+def scrub_time(pool: dict, now: float | None = None) -> float | None:
+    """The newest past time under a key that names scrubbing (DSM reports it in some versions only); a next or
+    scheduled time is not a last scrub."""
     best = None
+    now = (time.time() if now is None else now) + 86400
 
     def walk(x, under):
         nonlocal best
         if isinstance(x, dict):
             for k, v in x.items():
-                walk(v, under or "scrub" in str(k).lower())
+                k = str(k).lower()
+                if "next" in k or "sched" in k:
+                    continue
+                walk(v, under or "scrub" in k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, under)
         elif under:
             t = parse_time(x) if isinstance(x, (int, float, str)) and not isinstance(x, bool) else None
-            if t and t > 946684800:   # after 2000: a time, not a counter
+            if t and 946684800 < t < now:   # after 2000 (a time, not a counter), not in the future
                 best = t if best is None else max(best, t)
     walk(pool, False)
     return best
@@ -355,9 +366,24 @@ def size(d) -> tuple[float | None, float | None]:
     return num(first(s, "total")), num(first(s, "used"))
 
 
-def storage_view(doc) -> dict:
-    """SYNO.Storage.CGI.Storage load_info: pools, volumes, disks."""
+RAID_NAMES = {"shr_without_disk_protect": "SHR (no redundancy)", "shr_with_1_disk_protect": "SHR",
+              "shr_with_2_disk_protect": "SHR-2"}
+
+
+def raid_name(value) -> str:
+    v = clean(value, 30) or ""
+    return RAID_NAMES.get(v.lower(), v)
+
+
+def storage_view(doc, now: float | None = None) -> dict:
+    """SYNO.Storage.CGI.Storage load_info: pools, volumes, disks. A pool's size is what it gives its volumes
+    (allocated_bytes), not data; a pool DSM calls `multiple` (SHR on DSM 7.4) takes its volumes' RAID type."""
     doc = doc if isinstance(doc, dict) else {}
+    by_pool: dict = {}
+    for x in rows(doc, "volumes"):
+        for k in (first(x, "pool_path"), first(x, "id")):
+            if k:
+                by_pool.setdefault(str(k), []).append(raid_name(first(x, "device_type", "raidType")))
     disks = []
     for x in rows(doc, "disks"):
         disks.append({"id": clean(first(x, "id"), 40) or "", "name": clean(first(x, "longName", "name", "id"), 60) or "",
@@ -371,10 +397,14 @@ def storage_view(doc) -> dict:
     pools = []
     for x in rows(doc, "storagePools"):
         tot, used = size(x)
-        st = scrub_time(x)
+        st = scrub_time(x, now)
+        raid = raid_name(first(x, "raidType", "device_type"))
+        if raid.lower() in ("", "multiple"):
+            vr = sorted({r for k in (first(x, "id"), first(x, "deploy_path")) if k for r in by_pool.get(str(k), []) if r})
+            raid = ", ".join(vr) or raid
         pools.append({"id": clean(first(x, "id", "deploy_path"), 40) or "", "status": clean(first(x, "status"), 40) or "",
-                      "raid": clean(first(x, "raidType", "device_type"), 30) or "",
-                      "size_bytes": int(tot) if tot else None, "used_bytes": int(used) if used else None,
+                      "raid": raid, "size_bytes": int(tot) if tot else None,
+                      "allocated_bytes": int(used) if used else None,
                       "disks": [clean(d, 40) for d in x.get("disks") or [] if isinstance(d, str)],
                       **({"last_scrub": iso(st)} if st else {})})
     vols = []
@@ -382,7 +412,7 @@ def storage_view(doc) -> dict:
         tot, used = size(x)
         vols.append({"id": clean(first(x, "id"), 40) or "", "path": clean(first(x, "vol_path"), 60) or "",
                      "status": clean(first(x, "status"), 40) or "", "fs": clean(first(x, "fs_type"), 20) or "",
-                     "raid": clean(first(x, "device_type", "raidType"), 30) or "",
+                     "raid": raid_name(first(x, "device_type", "raidType")),
                      "size_bytes": int(tot) if tot else None, "used_bytes": int(used) if used else None,
                      "used_pct": round(used * 100 / tot, 1) if tot and used is not None else None})
     return {"pools": pools, "volumes": vols, "disks": disks}
@@ -424,6 +454,19 @@ def user_view(doc) -> list[dict]:
     return out
 
 
+def member_names(doc) -> set[str]:
+    """SYNO.Core.Group.Member list: the members' names (an entry marked as not a member is left out)."""
+    out = set()
+    for m in rows(doc, "users", "members", "items"):
+        inside = first(m, "is_member", "ingroup", "member", default=True)
+        if flag(inside) is False:
+            continue
+        n = clean(first(m, "name", "user", "username"), 60)
+        if n:
+            out.add(n.lower())
+    return out
+
+
 def cert_view(doc) -> list[dict]:
     out = []
     for c in rows(doc, "certificates"):
@@ -449,19 +492,23 @@ def backup_view(hyper, active) -> dict:
             state = "failed" if ("fail" in res or "error" in res) else "partial" if "partial" in res else \
                 "cancelled" if "cancel" in res else "success" if res in ("done", "success", "succeeded", "finished") \
                 else "none" if res in ("", "none") else res
-            last = parse_time(first(t, "last_bkp_success_time")) if state != "success" else None
+            when = parse_time(first(t, "last_bkp_time"))
+            last = when if state == "success" else parse_time(first(t, "last_bkp_success_time"))
             tasks.append({"kind": "Hyper Backup", "name": clean(first(t, "name", "task_name"), 80) or "?",
-                          "last_time": iso(parse_time(first(t, "last_bkp_time"))), "last_result": state,
-                          "last_success": iso(last) if last else ""})
+                          "last_time": iso(when), "last_result": state, "last_success": iso(last) if last else ""})
     if active is not None:
         for t in rows(active, "tasks", "task_list"):
             lr = t.get("last_result") if isinstance(t.get("last_result"), dict) else {}
             code = str(first(lr, "status", default=""))
             state = {"2": "success", "3": "partial", "4": "failed", "5": "cancelled", "6": "none", "1": "running"}.get(
                 code, "none" if not lr else code)
+            when = parse_time(first(lr, "time_end", "time_start"))
+            sched = t.get("sched_content") if isinstance(t.get("sched_content"), dict) else {}
             tasks.append({"kind": "Active Backup", "name": clean(first(t, "task_name", "name"), 80) or "?",
-                          "last_time": iso(parse_time(first(lr, "time_end", "time_start"))), "last_result": state,
-                          "last_success": ""})
+                          "last_time": iso(when), "last_result": state,
+                          "last_success": iso(when) if state == "success" and when else "",
+                          "scheduled": bool(sched and str(first(sched, "repeat_type", default="")).lower()
+                                            not in ("", "none", "manual"))})
     return {"tasks": tasks, "hyper_backup": hyper is not None, "active_backup": active is not None}
 
 
@@ -508,6 +555,59 @@ def container_view(listed, details: dict, projects) -> list[dict]:
 
 # --------------------------------------------------------------------------- collection
 
+def scrub_dates(c: Client, rec: dict, now: float) -> None:
+    """The last data scrub of each pool: from load_info, else SYNO.Storage.CGI.Scrubbing (DSM 7.4), else `unread`."""
+    pools = rec["storage"]["pools"]
+    if not pools or all(p.get("last_scrub") for p in pools):
+        return
+    why = "SYNO.Storage.CGI.Scrubbing is not on this NAS"
+    if "SYNO.Storage.CGI.Scrubbing" in c.apis:
+        for method in ("get", "list"):
+            try:
+                doc = c.call("SYNO.Storage.CGI.Scrubbing", method)
+            except ApiError as e:
+                why = f"SYNO.Storage.CGI.Scrubbing {method}: {e}"
+                continue
+            for p in pools:   # a record that names the pool, else the whole answer when there is one pool
+                own = [x for x in rows(doc, "pools", "storagePools", "items", "list") if p["id"] in
+                       (str(first(x, "id", "pool_id", "pool_path", "space_path", default="")),)]
+                t = scrub_time({"scrub": own}, now) if own else scrub_time({"scrub": doc}, now) if len(pools) == 1 \
+                    else None
+                if t and not p.get("last_scrub"):
+                    p["last_scrub"] = iso(t)
+            why = f"SYNO.Storage.CGI.Scrubbing {method} answered no date for it"
+            break
+    missing = [p["id"] for p in pools if not p.get("last_scrub")]
+    if missing:
+        rec["unread"]["data scrubbing"] = (f"no last scrub date for {', '.join(missing)} ({why}): scrub-overdue "
+                                           "can't be checked; see Storage Manager > Storage Pool > Data Scrubbing")
+
+
+def admins_and_2fa(c: Client, rec: dict, read) -> None:
+    """DSM 7.4's SYNO.Core.User list leaves out groups and 2fa_status (GitHub issue #254): the administrators then
+    come from the members of `administrators`, trusted only when they include this script's own administrator
+    account; what stays unknown lands in `unread`, so admin-no-2fa never passes silently."""
+    users = rec["users"]
+    if users and not any(u.get("groups_read") for u in users):
+        doc = read("administrators", "SYNO.Core.Group.Member", "list", group="administrators", ingroup=True,
+                   offset=0, limit=-1)
+        if doc is not None:
+            names = member_names(doc)
+            if c.user.lower() in names:
+                for u in users:
+                    u["admin"] = u["name"].lower() in names
+                    u["groups_read"] = True
+            else:
+                rec["unread"]["administrators"] = ("SYNO.Core.Group.Member list did not include this script's own "
+                                                   "administrator account: the answer is not trusted")
+    if users and not any(u.get("groups_read") for u in users):
+        rec["unread"].setdefault("administrators", "the user list has no groups: which accounts are administrators "
+                                 "is not known")
+    if users and all(u.get("two_factor") is None for u in users):
+        rec["unread"]["2-step verification"] = ("the user list has no 2fa_status: admin-no-2fa can't be checked; "
+                                                "see Control Panel > User & Group per administrator")
+
+
 def collect(c: Client, audit: bool, now: float | None = None) -> dict:
     """One NAS's record. A section the NAS refuses or lacks lands in `unread` with the reason, never as healthy."""
     now = time.time() if now is None else now
@@ -528,7 +628,8 @@ def collect(c: Client, audit: bool, now: float | None = None) -> dict:
     rec["system"] = system_view(dsm, core)
     st = read("storage", "SYNO.Storage.CGI.Storage", "load_info")
     if st is not None:
-        rec["storage"] = storage_view(st)
+        rec["storage"] = storage_view(st, now)
+        scrub_dates(c, rec, now)
     up = read("update", "SYNO.Core.Upgrade.Server", "check")
     if up is not None:
         rec["update"] = update_view(up)
@@ -586,6 +687,7 @@ def collect(c: Client, audit: bool, now: float | None = None) -> dict:
               additional=["expired", "groups", "2fa_status"])
     if us is not None:
         rec["users"] = user_view(us)
+        admins_and_2fa(c, rec, read)
     pp = read("password policy", "SYNO.Core.User.PasswordPolicy", "get")
     if isinstance(pp, dict):
         sp = pp.get("strong_password") if isinstance(pp.get("strong_password"), dict) else pp
@@ -762,13 +864,23 @@ def backup_findings(rec: dict, now: float) -> list[tuple[str, str, str]]:
                 continue
             last = parse_time(t.get("last_time") if res == "success" else t.get("last_success"))
             if res == "success" and last and (now - last) / 86400 > BACKUP_MAX_AGE_DAYS:
+                why = ("scheduled, but it hasn't run since: is the device on and reachable at the scheduled time?"
+                       if t.get("scheduled") else "schedule off?")
                 out.append(finding(f"backup-stale-{slug(name)}", "low",
                                    f"{kind} task {name}: last successful run {t['last_time'][:10]}, more than "
-                                   f"{BACKUP_MAX_AGE_DAYS} days ago (schedule off?)"))
+                                   f"{BACKUP_MAX_AGE_DAYS} days ago ({why})"))
             elif res == "none":
                 out.append(finding(f"backup-never-{slug(name)}", "low", f"{kind} task {name} has never completed"))
+    pkgs = {str(p.get("id") or "").lower() for p in rec.get("packages") or []}
+    no_package = rec.get("packages") is not None and "snapshotreplication" not in pkgs
+    if no_package and rec.get("snapshots") is not None:
+        out.append(finding("snapshot-replication-missing", "low",
+                           "Snapshot Replication is not installed: no shared folder has snapshots, so ransomware or a "
+                           "mistaken delete can't be undone from the NAS itself (Package Center)"))
     for share, s in sorted((rec.get("snapshots") or {}).items()):
         newest = parse_time(s.get("newest"))
+        if not s.get("count") and no_package:
+            continue
         if not s.get("count"):
             out.append(finding(f"snapshots-none-{slug(share)}", "low",
                                f"shared folder {share} has no snapshot (Snapshot Replication): ransomware or a mistaken "
@@ -1093,7 +1205,8 @@ def cmd_get(cfg, a) -> int:
     except ApiError as e:
         print(f"{n['name']}: {a.api} {a.method}: {e}")
         return hmlib.UNREACHABLE
-    text = json.dumps(mask(data), indent=1, sort_keys=True, ensure_ascii=False)
+    # SYNO.API.Info lists API names, paths and versions only: masking would hide SYNO.Core.User.PasswordPolicy & co.
+    text = json.dumps(data if a.api == "SYNO.API.Info" else mask(data), indent=1, sort_keys=True, ensure_ascii=False)
     print(f"# {n['name']} {a.api} {a.method} (untrusted data; secret-like values masked)")
     print(text[:limit])
     if len(text) > limit:
