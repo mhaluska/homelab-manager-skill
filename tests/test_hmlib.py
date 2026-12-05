@@ -86,6 +86,31 @@ class AtomicWriteTests(unittest.TestCase):
 
 
 
+class GitIgnoredCaTests(unittest.TestCase):  # GitHub issue #270
+    def test_warns_once_for_an_ignored_ca_file(self):
+        import contextlib
+        import io
+        import subprocess
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        subprocess.run(["git", "init", "-q", d], check=True)
+        Path(d, ".gitignore").write_text("*.pem\n!ca/**/*.pem\n")
+        for rel in ("certs/nas.pem", "ca/nas.pem"):
+            Path(d, rel).parent.mkdir(exist_ok=True)
+            Path(d, rel).write_text("x")
+        self.assertTrue(hmlib.git_ignored(d, Path(d, "certs/nas.pem")))
+        self.assertFalse(hmlib.git_ignored(d, Path(d, "ca/nas.pem")))
+        self.assertFalse(hmlib.git_ignored(d, "/etc/hosts"))           # outside the repo
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for _ in range(2):
+                hmlib.warn_if_git_ignored(d, Path(d, "certs/nas.pem"), "synology_ca_cert")
+            hmlib.warn_if_git_ignored(d, Path(d, "ca/nas.pem"), "synology_ca_cert")
+        self.assertEqual(err.getvalue().count("Warning:"), 1)
+        self.assertIn("synology_ca_cert", err.getvalue())
+        self.assertIn("under ca/", err.getvalue())
+
+
 class ExitCodeTests(unittest.TestCase):  # GitHub issue #156: 1 = found something, 4 = could not run
     def test_exit_main(self):
         import io

@@ -817,6 +817,7 @@ def ca_file(cfg: dict, s: dict, dev: dict) -> str | None:
         if not p.is_file():
             raise hmlib.ConfigError(f"{dev['name']}: CA certificate {str(p)!r} does not exist (routeros_api_ca_cert / "
                                     "appliances.routeros.ca_cert).")
+        hmlib.warn_if_git_ignored(root, p, "routeros_api_ca_cert")
         return str(p)
     p = root / "ca" / "routeros" / f"{dev['name']}.pem"
     return str(p) if p.is_file() else None

@@ -884,6 +884,7 @@ def ssl_context(cfg: dict, fw: dict) -> ssl.SSLContext:
             p = Path(cfg["_root"]) / p
         if not p.is_file():
             raise hmlib.ConfigError(f"{fw['_where']}: ca_cert {str(p)!r} does not exist (appliances.opnsense.ca_cert).")
+        hmlib.warn_if_git_ignored(cfg["_root"], p, "appliances.opnsense.ca_cert")
         path = str(p)
     return ssl.create_default_context(cafile=path)
 

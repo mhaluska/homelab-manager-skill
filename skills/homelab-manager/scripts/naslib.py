@@ -231,6 +231,7 @@ def ssl_context(cfg: dict, n: dict, var_prefix: str) -> ssl.SSLContext:
         p = repo_path(cfg, n["ca_cert"])
         if not p.is_file():
             raise hmlib.ConfigError(f"{n['name']}: {var_prefix}_ca_cert {str(p)!r} does not exist.")
+        hmlib.warn_if_git_ignored(cfg["_root"], p, f"{var_prefix}_ca_cert")
         path = str(p)
     return ssl.create_default_context(cafile=path)
 

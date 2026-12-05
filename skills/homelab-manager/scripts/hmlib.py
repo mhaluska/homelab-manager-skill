@@ -813,6 +813,32 @@ def site_of_address(cfg: dict, ip: str) -> dict | None:
     return next((s for s in sites(cfg) if any(addr in n for n in s["ranges"])), None)
 
 
+_IGNORED_WARNED: set[str] = set()
+
+
+def git_ignored(root, path) -> bool:
+    """True when `path`, inside the repo at `root`, is ignored by Git (False outside the repo or without Git)."""
+    try:
+        rel = Path(path).resolve().relative_to(Path(root).resolve())
+        r = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", str(rel)],
+                           capture_output=True, timeout=10)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def warn_if_git_ignored(root, path, var: str) -> None:
+    """A CA certificate the config points to but Git ignores is missing from every fresh clone (GitHub issue #270):
+    say so on stderr, once per file. Public CA certificates belong under ca/ (committed; references/security.md)."""
+    key = str(path)
+    if key in _IGNORED_WARNED or not git_ignored(root, path):
+        return
+    _IGNORED_WARNED.add(key)
+    print(f"Warning: {var} {key!r} is ignored by Git, so a fresh clone won't have it: move the public CA "
+          "certificate (never a private key) under ca/, e.g. ca/<name>.pem, update the path and commit it.",
+          file=sys.stderr)
+
+
 def literal(value):
     """An inventory value as given, or None when it is a Jinja template: ansible-inventory does not render them, so
     `{{ x | default(omit) }}` would otherwise be used verbatim (GitHub issue #101)."""
