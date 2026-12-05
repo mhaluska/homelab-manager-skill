@@ -111,6 +111,57 @@ class GitIgnoredCaTests(unittest.TestCase):  # GitHub issue #270
         self.assertIn("under ca/", err.getvalue())
 
 
+class InventoryCacheTests(unittest.TestCase):  # GitHub issue #278
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / ".git").mkdir()
+        self.inv = self.d / "ansible/inventory/managed"
+        (self.inv / "group_vars").mkdir(parents=True)
+        (self.inv / "hosts.yml").write_text("all:\n  hosts:\n    web01: {}\n")
+        (self.inv / "group_vars/all.yml").write_text("a: 1\n")
+        bin_ = self.d / "bin"
+        bin_.mkdir()
+        self.calls = self.d / "calls"
+        fake = bin_ / "ansible-inventory"
+        fake.write_text(f"#!/bin/sh\necho x >> {self.calls}\necho '{{\"_meta\": {{\"hostvars\": {{\"web01\": {{}}}}}}}}'\n")
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
+        patcher = unittest.mock.patch.dict(os.environ, {**env, "PATH": f"{bin_}:{os.environ['PATH']}"}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def read(self):
+        hmlib._ANSIBLE.clear()                       # a new run: only the disk cache is left
+        data, _ = hmlib.ansible_inventory(self.d)
+        self.assertIn("web01", data["_meta"]["hostvars"])
+        return len(self.calls.read_text().splitlines())
+
+    def test_reused_until_something_changes(self):
+        self.assertEqual(self.read(), 1)
+        self.assertEqual(self.read(), 1)                                   # from .git/hm-ansible-inventory.json
+        cache = self.d / ".git" / hmlib.INVENTORY_CACHE
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+        (self.inv / "group_vars/all.yml").write_text("a: 22\n")           # a changed var file
+        self.assertEqual(self.read(), 2)
+        self.assertEqual(self.read(), 2)
+        os.environ["ANSIBLE_INVENTORY_ENABLED"] = "yaml"                   # a setting that changes the answer
+        self.assertEqual(self.read(), 3)
+        (self.d / "ansible/ansible.cfg").write_text("[defaults]\n")
+        self.assertEqual(self.read(), 4)
+        cache.write_text("{broken")
+        self.assertEqual(self.read(), 5)                                   # a broken cache is read again
+
+    def test_dynamic_inventory_and_no_git_are_not_cached(self):
+        (self.inv / "proxmox.yml").write_text("plugin: community.general.proxmox\n")
+        self.assertEqual(self.read(), 1)
+        self.assertEqual(self.read(), 2)
+        (self.inv / "proxmox.yml").unlink()
+        shutil.rmtree(self.d / ".git")
+        self.assertEqual(self.read(), 3)
+        self.assertEqual(self.read(), 4)
+
+
 class ExitCodeTests(unittest.TestCase):  # GitHub issue #156: 1 = found something, 4 = could not run
     def test_exit_main(self):
         import io

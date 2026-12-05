@@ -893,11 +893,34 @@ def _inventory_signature(inv: Path) -> tuple:
     return tuple(sorted((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in inv.rglob("*") if f.is_file()))
 
 
+INVENTORY_CACHE = "hm-ansible-inventory.json"    # in the repo's .git directory: never committed (GitHub issue #278)
+
+
+def _inventory_cache_key(root: Path, inv: Path) -> str | None:
+    """A digest of everything `ansible-inventory --list` depends on, or None when its answer can change without a
+    file changing (an inventory plugin's config or an executable script: a dynamic inventory is never cached)."""
+    files = [f for f in inv.rglob("*") if f.is_file()]
+    for f in files:
+        if os.access(f, os.X_OK) or (f.suffix in (".yml", ".yaml") and f.parent == inv
+                                      and re.search(r"(?m)^plugin\s*:", f.read_text(errors="replace"))):
+            return None
+    exe = shutil.which("ansible-inventory")
+    if not exe:
+        return None
+    parts = [_inventory_signature(inv)]
+    for f in (root / "ansible" / "ansible.cfg", Path(os.path.realpath(exe))):
+        parts.append((str(f), f.stat().st_mtime_ns, f.stat().st_size) if f.is_file() else (str(f), None))
+    parts.append(sorted((k, v) for k, v in os.environ.items() if k.startswith("ANSIBLE_")))
+    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+
 def ansible_inventory(root, timeout: int = 120) -> tuple[dict | None, str]:
     """(`ansible-inventory --list` JSON of ansible/inventory/managed, source note); (None, why) when it can't be read
     (no inventory, Ansible not installed, an error, a timeout, broken JSON). Read once per run while the inventory
-    files stay the same."""
-    root = Path(root)
+    files stay the same, and kept between runs in .git/hm-ansible-inventory.json (mode 0600) while nothing it
+    depends on changes: the inventory files, ansible.cfg, the ansible-inventory binary, ANSIBLE_* variables (a
+    static inventory only; it takes ~1.5 s for a homelab's inventory)."""
+    root = Path(root).resolve()          # -i is passed with cwd ansible/: a relative path would point nowhere
     inv = root / "ansible" / "inventory" / "managed"
     if not inv.exists():
         return None, "no ansible/inventory/managed"
@@ -905,6 +928,14 @@ def ansible_inventory(root, timeout: int = 120) -> tuple[dict | None, str]:
     if key in _ANSIBLE:
         return _ANSIBLE[key]
     note = f"ansible-inventory ({inv.relative_to(root)})"
+    cache = root / ".git" / INVENTORY_CACHE if (root / ".git").is_dir() else None
+    digest = _inventory_cache_key(root, inv) if cache else None
+    if digest:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            doc = json.loads(cache.read_text())
+            if doc["key"] == digest and isinstance(doc["data"], dict):
+                _ANSIBLE[key] = (doc["data"], note)
+                return _ANSIBLE[key]
     try:
         r = subprocess.run(["ansible-inventory", "-i", str(inv), "--list"], cwd=root / "ansible",
                            capture_output=True, text=True, timeout=timeout)
@@ -912,6 +943,10 @@ def ansible_inventory(root, timeout: int = 120) -> tuple[dict | None, str]:
             out = (None, "ansible-inventory failed: " + clean((r.stderr.strip().splitlines() or ["?"])[-1], 200))
         else:
             out = (json.loads(r.stdout or "{}"), note)
+            if digest and isinstance(out[0], dict):
+                with contextlib.suppress(OSError):
+                    atomic_write(cache, json.dumps({"key": digest, "data": out[0]}))
+                    os.chmod(cache, 0o600)
     except FileNotFoundError:
         out = (None, "ansible-inventory is not installed")
     except subprocess.TimeoutExpired:
