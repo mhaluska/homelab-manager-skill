@@ -560,7 +560,8 @@ class PveSnapshotTests(unittest.TestCase):  # issue 37
         self.assertEqual(hmlib.site_hint({"_root": "/x", "proxmox": {"endpoint": "x"}}, None), "")
         with self.assertRaises(SystemExit) as e:
             self.s.find_guests(self.pve, ["nope"], hint)
-        self.assertEqual(str(e.exception), "No VM or container 'nope' in the cluster. " + hint)
+        self.assertEqual(str(e.exception), "No VM or container 'nope' in the cluster (a guest created seconds ago may "
+                                           "not be listed by name yet: retry, or use its VMID). " + hint)
         with self.assertRaises(SystemExit) as e:
             self.s.find_guests(self.pve, ["tpl"], hint)
         self.assertNotIn("--site", str(e.exception))                     # a template: not a site question
@@ -572,6 +573,32 @@ class PveSnapshotTests(unittest.TestCase):  # issue 37
             self.s.find_guests(self.pve, ["tpl"])
         with self.assertRaises(SystemExit):
             self.s.find_guests(self.pve, ["nope"])
+
+    def test_new_guest_without_a_name_in_the_cluster_list(self):  # issue 277
+        orig = self.pve.get
+
+        def get(path, _method="GET", **params):
+            if path == "/cluster/resources":
+                return orig(path, _method, **params) + [{"type": "qemu", "vmid": 120, "node": "pve2"},
+                                                        {"type": "lxc", "vmid": 121, "node": "pve1"}]
+            if path == "/nodes/pve2/qemu/120/config":
+                self.calls.append((_method, path, params))
+                return {"name": "fresh01"}
+            if path == "/nodes/pve1/lxc/121/config":
+                raise self.s.PveError("Proxmox API refused GET (500)")
+            return orig(path, _method, **params)
+        self.pve.get = get
+        g = self.s.find_guests(self.pve, ["Fresh01"])[0]
+        self.assertEqual((g["vmid"], g["node"], g["name"]), (120, "pve2", "fresh01"))
+        self.calls.clear()
+        self.s.find_guests(self.pve, ["web01"])                         # named: no config read
+        self.assertFalse([c for c in self.calls if c[1].endswith("/config")])
+        with self.assertRaises(SystemExit) as e:
+            self.s.find_guests(self.pve, ["nope"])
+        self.assertIn("created seconds ago", str(e.exception))
+        with self.assertRaises(SystemExit) as e:
+            self.s.find_guests(self.pve, ["999"])
+        self.assertEqual(str(e.exception), "No VM or container '999' in the cluster.")
 
     def test_create_waits_for_task_and_skips_existing(self):
         g = self.s.find_guests(self.pve, ["web01"])[0]

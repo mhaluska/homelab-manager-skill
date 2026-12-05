@@ -60,8 +60,12 @@ def resolve(pve: PVE, wanted: list[str]) -> tuple[dict[str, dict], dict[str, str
     found, problems = {}, {}
     for w in wanted:
         hits = [r for r in res if str(r.get("vmid")) == w or (r.get("name") or "").lower() == w.lower()]
+        if not hits and not w.isdigit():
+            hits = [r for r in res if not r.get("name") and config_name(pve, r).lower() == w.lower()]
         if not hits:
-            problems[w] = f"No VM or container {w!r} in the cluster."
+            problems[w] = (f"No VM or container {w!r} in the cluster." if w.isdigit() else
+                           f"No VM or container {w!r} in the cluster (a guest created seconds ago may not be listed by "
+                           "name yet: retry, or use its VMID).")
         elif len(hits) > 1:
             problems[w] = f"{w!r} is ambiguous: VMIDs {', '.join(str(h['vmid']) for h in hits)}. Use the VMID."
         elif hits[0].get("template"):
@@ -69,6 +73,21 @@ def resolve(pve: PVE, wanted: list[str]) -> tuple[dict[str, dict], dict[str, str
         else:
             found[w] = hits[0]
     return found, problems
+
+
+def config_name(pve: PVE, r: dict) -> str:
+    """The name in a guest's config ("" when unreadable). The cluster list names a new guest only after pvestatd's next
+    cycle (~10 s), so a guest without a name there is looked up in its config (GitHub issue #277)."""
+    if r.get("vmid") is None or not r.get("node"):
+        return ""
+    try:
+        conf = pve.get(f"/nodes/{r['node']}/{r['type']}/{r['vmid']}/config") or {}
+    except PveError:
+        return ""
+    name = str(conf.get("name") or conf.get("hostname") or "")
+    if name:
+        r["name"] = name          # for the messages that name the guest
+    return name
 
 
 def find_guests(pve: PVE, wanted: list[str], hint: str = "") -> list[dict]:
