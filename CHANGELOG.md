@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Fixes to the Synology audit from its first run on a real NAS (DSM 7.4): checks DSM 7.4 answers differently no longer
+pass silently, and a few findings read more clearly.
+
+### Improved
+- **Clearer storage and backup details.** An SHR pool shows SHR or SHR-2 (DSM 7.4 calls it `multiple`), and its size
+  is recorded as allocated to volumes, not used. A successful backup fills `last_success`, and a stale Active Backup
+  task that is scheduled asks whether the device is on at the scheduled time.
+  ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+- **One finding when Snapshot Replication is missing.** Without the package, `snapshot-replication-missing` replaces
+  a `snapshots-none-<share>` finding for every shared folder.
+  ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+- **`synology_api.py get` shows the API list unmasked.** `SYNO.API.Info query` holds only API names, paths and
+  versions, so names with "Password" or "OTP" in them are no longer hidden.
+  ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+
+### Fixed
+- **Administrators are found on DSM 7.4.** Its user list has no groups or 2-step verification, so no account counted
+  as an administrator. The audit now reads the members of `administrators` (`SYNO.Core.Group.Member`, read-only),
+  and says "not read" for 2-step verification instead of passing the check.
+  ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+- **A missing scrub date says so.** When a pool reports no last data scrub, the audit asks
+  `SYNO.Storage.CGI.Scrubbing`, and lists "data scrubbing: not read" when that has none either.
+  ([#254](https://github.com/mhaluska/homelab-manager-skill/issues/254))
+
+### Upgrading
+- A NAS without Snapshot Replication: accept `snapshot-replication-missing` instead of `snapshots-none-*` if you keep
+  it that way; the report lists the old key as not found any more.
+
 ## 0.75.2 — 2026-12-04
 
 Fixes to the Rocky Linux and AlmaLinux 8 → 9 upgrade from the first real container runs: RPM Fusion moves to EL9,
