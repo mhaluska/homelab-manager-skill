@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.2 — 2026-12-06
 
 Rocky Linux and AlmaLinux 8 → 9 upgrades keep your module streams' versions, work out the disk space they need, and
 decide the `network-scripts` removal for you.
