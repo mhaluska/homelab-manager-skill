@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Faster scripts: the inventory is read once and reused between runs, and reporting a skill issue no longer waits on
+tool version checks one after another.
+
+### Improved
+- **Scripts that read the inventory start faster.** The answer of `ansible-inventory` (1 to 3 s for a homelab's
+  inventory) is kept in the repo's `.git` directory and reused until an inventory file, `ansible.cfg`, Ansible or an
+  `ANSIBLE_*` setting changes; a dynamic inventory is always read fresh. ([#278](https://github.com/mhaluska/homelab-manager-skill/issues/278))
+- **`issues.py add` and `report` are quicker.** The tool versions for the Environment block are read side by side.
+  ([#278](https://github.com/mhaluska/homelab-manager-skill/issues/278))
+
 ## 0.77.0 — 2026-12-05
 
 The security audit now tells you when an OS release or an EL runtime is past its end of support. Also: easier
