@@ -1,7 +1,7 @@
 """Shared helpers of the read-only NAS audits (synology_api.py, truenas_api.py; GitHub issues #254, #276).
 
 Parsing that tolerates missing keys, finding records with accept lists, the inventory targets, TLS contexts (a CA
-file or a pinned certificate) and the discovery files (discovery/<nas>.json, discovery/<nas>-containers.json).
+file or a pinned certificate) and the discovery files (synology.json, truenas.json and their -containers.json under discovery/).
 Python 3 stdlib only.
 """
 from __future__ import annotations
