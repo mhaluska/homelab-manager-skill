@@ -7,10 +7,10 @@ Renders what the repository already holds and contacts nothing (GitHub issue #87
 network.vlans, clusters), discovery/proxmox.json (nodes, storage, guests, backup jobs, last backups, subscriptions,
 certificates, storage health: ZFS, disks, replication, Ceph and PBS datastores; GitHub issues #151, #152), network.json (scanned addresses, services, TLS certificates), unifi.json, routeros.json (devices,
 NAT rules, CHR licences), bmc.json, containers.json, qnap-containers.json, synology.json and synology-containers.json
-(GitHub issue #254), updates.json, security.json, the managed
+(GitHub issue #254), truenas.json and truenas-containers.json (GitHub issue #276), updates.json, security.json, the managed
 Ansible inventory (`ansible-inventory --list`; --no-ansible skips it), discovery/drift.md and each site's
 docs/security-audit-<site>.md. Network devices and appliances start from the inventory (routeros, unifi, qnap,
-synology, appliances groups) and are enriched from the discovery files; BMCs (bmc group) are server hardware, each next to
+synology, truenas, appliances groups) and are enriched from the discovery files; BMCs (bmc group) are server hardware, each next to
 the server it belongs to (host var bmc_of, else the name bmc-<host>, <host>-bmc or <host>-ipmi; GitHub issue #117); "Other scanned addresses" holds only addresses nothing in the repo names.
 Per site also: start order after an outage, what stops when a node, gateway, storage server or NAS goes down, port
 forwards and how to reach each host; then expirations (GitHub issue #89).
@@ -60,12 +60,16 @@ SOURCES = [  # (discovery file, what writes it)
     ("updates.json", "check-updates.yml"), ("security.json", "security-audit.yml, then security_audit.py"),
     ("zabbix.json", "zabbix_api.py discover"), ("opnsense.json", "opnsense_api.py audit"),
     ("compliance.json", "config_plan.py"), ("synology.json", "synology_api.py audit"),
-    ("synology-containers.json", "synology_api.py info"),
+    ("synology-containers.json", "synology_api.py info"), ("truenas.json", "truenas_api.py audit"),
+    ("truenas-containers.json", "truenas_api.py info"),
 ]
-NAS_CONTAINER_FILES = ("qnap-containers.json", "synology-containers.json")
+NAS_CONTAINER_FILES = ("qnap-containers.json", "synology-containers.json", "truenas-containers.json")
+# NAS audited over their API (GitHub issues #254, #276): (discovery file, inventory group, name, command)
+NAS_AUDITS = [("synology.json", "synology", "Synology", "synology_api.py audit"),
+              ("truenas.json", "truenas", "TrueNAS", "truenas_api.py audit")]
 # inventory groups whose hosts are network devices / appliances, first match names the kind
 DEVICE_KINDS = [("routeros", "RouterOS"), ("unifi", "UniFi"), ("bmc", "BMC"), ("qnap", "QNAP NAS"),
-                ("synology", "Synology NAS"), ("appliances", "Appliance")]
+                ("synology", "Synology NAS"), ("truenas", "TrueNAS"), ("appliances", "Appliance")]
 HOST_KINDS = [("proxmox_nodes", "Proxmox node")] + DEVICE_KINDS + [("windows", "Windows")]
 CHECK_UPDATES_GROUPS = ("linux", "windows", "qnap", "proxmox_nodes")
 
@@ -514,6 +518,7 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
     bmc = docs["bmc.json"].get("hosts") or {}
     upd = docs["updates.json"].get("hosts") or {}
     syn = (docs.get("synology.json") or {}).get("devices") or {}
+    tns = (docs.get("truenas.json") or {}).get("devices") or {}
     scanned = net.get("hosts") or {}
     rows, used_ros, used_unifi = [], set(), set()
     for h, v in sorted(managed.items()):
@@ -568,6 +573,13 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
                 r.update(model=s_.get("model") or "", firmware=s_.get("dsm") or "", state=synology_state(d))
             else:
                 r["state"] = "no data (synology_api.py audit)"
+        elif kind == "TrueNAS":   # GitHub issue #276
+            d = tns.get(h)
+            if isinstance(d, dict):
+                s_ = d.get("system") or {}
+                r.update(model=s_.get("model") or "", firmware=s_.get("version") or "", state=truenas_state(d))
+            else:
+                r["state"] = "no data (truenas_api.py audit)"
         else:
             sh = scanned.get(addr) or {}
             facts, g = ssh_model(sh.get("ssh_probe")), guests.find(names=[h], addrs=[addr])
@@ -621,6 +633,24 @@ def synology_state(d: dict) -> str:
     acc = sum(1 for x in f if x.get("accepted"))
     parts = [f"DSM {up.get('version')} available" if up.get("available") else "DSM up to date" if up else "",
              f"pool {', '.join(map(str, bad))} not normal" if bad else "",
+             (f"{n} audit finding(s)" + (f", {acc} accepted" if acc else "") if "findings" in d else "not audited")]
+    return ", ".join(x for x in parts if x) + f" ({stamp(d.get('audited_at') or d.get('collected_at'))})"
+
+
+def truenas_state(d: dict) -> str:
+    """State of a TrueNAS from truenas.json: not read, TrueNAS and app updates, pools not online, open findings
+    (GitHub issue #276)."""
+    if d.get("error"):
+        return f"not read: {d['error']} ({stamp(d.get('collected_at'))})"
+    up = d.get("update") or {}
+    bad = [p.get("name") for p in d.get("pools") or [] if str(p.get("status") or "").upper() not in ("ONLINE", "")]
+    apps = sum(1 for a in d.get("apps") or [] if a.get("upgrade_available") or a.get("image_updates"))
+    f = d.get("findings") or []
+    n = sum(1 for x in f if x.get("severity") in ("high", "medium", "low") and not x.get("accepted"))
+    acc = sum(1 for x in f if x.get("accepted"))
+    parts = [f"TrueNAS {up.get('version')} available" if up.get("available") else "TrueNAS up to date" if up else "",
+             f"{apps} app update(s)" if apps else "",
+             f"pool {', '.join(map(str, bad))} not online" if bad else "",
              (f"{n} audit finding(s)" + (f", {acc} accepted" if acc else "") if "findings" in d else "not audited")]
     return ", ".join(x for x in parts if x) + f" ({stamp(d.get('audited_at') or d.get('collected_at'))})"
 
@@ -989,12 +1019,13 @@ SOURCE_COMPONENT = {"proxmox.json": "proxmox", "network.json": "discovery",   # 
 
 def sources(root: Path, docs: dict, cfg: dict | None = None, managed: dict | None = None) -> list[str]:
     rows = []
-    synology = any("synology" in groups_of(v) for v in (managed or {}).values())
+    groups = {g for v in (managed or {}).values() for g in groups_of(v)}
     for name, cmd in SOURCES:
         f = root / "discovery" / name
         comp = SOURCE_COMPONENT.get(name)
-        if name.startswith("synology") and not f.is_file() and not (synology and name == "synology.json"):
-            continue   # only for repos with a Synology NAS (GitHub issue #254)
+        nas = next((x for x in NAS_AUDITS if name.startswith(x[1])), None)
+        if nas and not f.is_file() and not (nas[1] in groups and name == nas[0]):
+            continue   # only for repos with such a NAS (GitHub issues #254, #276)
         if name == "opnsense.json" and not f.is_file() and not hmlib.get(cfg or {}, "appliances.opnsense.firewalls"):
             continue   # only for repos with OPNsense firewalls (GitHub issue #235)
         if name == "compliance.json" and not f.is_file():
@@ -1849,17 +1880,19 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
         out += ["RouterOS audit findings: " + ", ".join([f"{n} {cell(s)}" for s, n in sorted(sev.items())]
                                                         + ([f"{accepted} accepted"] if accepted else []))
                 + " (`routeros_audit.py`).", ""]
-    syn = [f for d in ((docs.get("synology.json") or {}).get("devices") or {}).values() if isinstance(d, dict)
-           for f in d.get("findings") or [] if isinstance(f, dict)]
-    if syn:   # GitHub issue #254
+    for file, _, label, cmd in NAS_AUDITS:   # GitHub issues #254, #276
+        nf = [f for d in ((docs.get(file) or {}).get("devices") or {}).values() if isinstance(d, dict)
+              for f in d.get("findings") or [] if isinstance(f, dict)]
+        if not nf:
+            continue
         sev = {}
-        for f in syn:
+        for f in nf:
             if not f.get("accepted"):
                 sev[str(f.get("severity"))] = sev.get(str(f.get("severity")), 0) + 1
-        accepted = sum(1 for f in syn if f.get("accepted"))
-        out += ["Synology audit findings: " + ", ".join([f"{sev[s]} {cell(s)}" for s in sorted(sev, key=sev_rank)]
-                                                         + ([f"{accepted} accepted"] if accepted else []))
-                + " (`synology_api.py audit`).", ""]
+        accepted = sum(1 for f in nf if f.get("accepted"))
+        out += [f"{label} audit findings: " + ", ".join([f"{sev[s]} {cell(s)}" for s in sorted(sev, key=sev_rank)]
+                                                        + ([f"{accepted} accepted"] if accepted else []))
+                + f" (`{cmd}`).", ""]
     sec = security_counts(docs)
     if sec["total"]:
         out += ["Security audit findings: " + ", ".join([f"{sec[s]} {s}" for s in SEC_SEVERITIES if sec[s]]
@@ -2025,14 +2058,15 @@ def glance_warnings(docs: dict, managed: dict, counts: dict) -> list[str]:
                 sev[k] = sev.get(k, 0) + 1
     if sev:
         out.append("RouterOS audit: " + ", ".join(f"{sev[k]} {k}" for k in ROS_WARN if k in sev))
-    sev = {}
-    for d in ((docs.get("synology.json") or {}).get("devices") or {}).values():   # GitHub issue #254
-        for f in (d.get("findings") or []) if isinstance(d, dict) else []:
-            k = str(f.get("severity") or "").lower()
-            if k in ROS_WARN and not f.get("accepted"):   # synology_audit_accept
-                sev[k] = sev.get(k, 0) + 1
-    if sev:
-        out.append("Synology audit: " + ", ".join(f"{sev[k]} {k}" for k in ROS_WARN if k in sev))
+    for file, _, label, _ in NAS_AUDITS:   # GitHub issues #254, #276
+        sev = {}
+        for d in ((docs.get(file) or {}).get("devices") or {}).values():
+            for f in (d.get("findings") or []) if isinstance(d, dict) else []:
+                k = str(f.get("severity") or "").lower()
+                if k in ROS_WARN and not f.get("accepted"):   # synology_audit_accept, truenas_audit_accept
+                    sev[k] = sev.get(k, 0) + 1
+        if sev:
+            out.append(f"{label} audit: " + ", ".join(f"{sev[k]} {k}" for k in ROS_WARN if k in sev))
     zc = zabbix_counts(docs)
     zw = [f"{zc['severity'][k]} {k}" for k in ZBX_WARN if zc["severity"].get(k)]
     if zw or zc["down"]:
