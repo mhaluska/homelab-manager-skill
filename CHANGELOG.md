@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Rocky Linux and AlmaLinux 8 → 9 upgrades keep your module streams' versions, work out the disk space they need, and
+decide the `network-scripts` removal for you.
+
+### Improved
+- **The disk space an EL upgrade needs is worked out, not guessed.** In a container the pre-flight takes it from its
+  conflict test: the download plus what the packages grow by, plus a margin. Containers with less than 3000 MB free
+  no longer need `dist_upgrade_min_free_mb` to get through; setting it still replaces the computed figure.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **`network-scripts` goes away without a question when it's safe.** EL9 has no `network-scripts`. The pre-flight
+  lets it go when NetworkManager runs the network, and refuses with the steps to switch over when the legacy
+  `network` service still brings the interfaces up. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+
+### Fixed
+- **Module streams keep their version through an EL upgrade.** The upgrade reset every stream, so `nodejs:20` came
+  back as Node.js 16, and `postgresql:16` would have become PostgreSQL 13. Now a stream EL9 still supports is
+  enabled again. A retired one, a downgrade, or an upgrade where EL9 offers streams stops the pre-flight with a
+  proposal; pick one with `el_module_streams` or accept EL9's default with `el_allow_stream`. The dry run sees the
+  same streams as the run. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **`el_after_only` runs on a host with little free space.** The steps after the upgrade no longer stop on the
+  space and pending-update checks, which only matter before it. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+
 ## 0.77.1 — 2026-12-05
 
 Faster scripts: the inventory is read once and reused between runs, and reporting a skill issue no longer waits on
