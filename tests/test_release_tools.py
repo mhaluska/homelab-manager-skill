@@ -44,6 +44,23 @@ class ConsistencyTests(unittest.TestCase):
         self.assertIn(plugin["name"], [p["name"] for p in market["plugins"]])
 
 
+class RunTestsTests(unittest.TestCase):  # GitHub issue #278
+    def test_classes_cover_every_test_once(self):
+        sys.path.insert(0, str(ROOT / ".github"))
+        import run_tests
+        found = run_tests.classes([])
+        total = unittest.defaultTestLoader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT / "tests"))
+        self.assertEqual(sum(found.values()), total.countTestCases())
+        self.assertIn("test_release_tools.RunTestsTests", found)
+        only = run_tests.classes(["test_release_tools"])
+        self.assertTrue(only and all(c.startswith("test_release_tools.") for c in only))
+        self.assertEqual(list(run_tests.classes(["test_release_tools.RunTestsTests"])), ["test_release_tools.RunTestsTests"])
+        self.assertEqual(run_tests.classes(["test_release_tools.Nope"]), {})
+
+    def test_release_runs_the_parallel_runner(self):
+        self.assertIn('".github" / "run_tests.py"', (ROOT / ".github" / "release.py").read_text())
+
+
 class ReleaseNotesTests(unittest.TestCase):
     def setUp(self):
         self.m = load("release_notes")

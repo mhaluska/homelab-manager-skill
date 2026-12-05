@@ -96,7 +96,7 @@ def main(argv: list[str]) -> int:
                 raise RuntimeError("template_history.py failed")
         if "--no-tests" not in argv:
             print("Running the unit tests…", flush=True)
-            r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT)
+            r = subprocess.run([sys.executable, str(ROOT / ".github" / "run_tests.py")], cwd=ROOT)
             if r.returncode:
                 raise RuntimeError("unit tests failed")
         git("add", "--", *[p for p in touched if Path(p).exists()])
