@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+TrueNAS joins the NAS audits: a read-only check of TrueNAS 25.04 and 25.10 over its API, in the security audit and
+`OVERVIEW.md`, plus dataset snapshots before an app update.
+
+### New
+- **Read-only TrueNAS audit.** `truenas_api.py info|audit` reads pools, disks and SMART, scrubs, snapshot tasks,
+  backups, alerts, apps, updates and security settings with the API key of a read-only administrator, and writes
+  `discovery/truenas.json` and `truenas-containers.json`. Findings can be accepted per NAS with `truenas_audit_accept`;
+  only an allowlisted set of API reads is ever sent, and secrets in `get` output are masked.
+  ([#276](https://github.com/mhaluska/homelab-manager-skill/issues/276))
+- **TrueNAS in the security audit and the overview.** `security_audit.py` lists the TrueNAS findings in their own
+  section, and `OVERVIEW.md` shows each box with its apps and audit counts.
+  ([#276](https://github.com/mhaluska/homelab-manager-skill/issues/276))
+- **Snapshots before a TrueNAS app update.** `truenas_api.py snapshot NAS --app A` plans snapshots of the app's
+  datasets; with `--apply` and your yes it creates them with a separate key that may only take snapshots.
+  ([#276](https://github.com/mhaluska/homelab-manager-skill/issues/276))
+
+### Upgrading
+- Have a TrueNAS box? Say yes to the `truenas-group` note: it adds the `truenas` group, and you create a user with
+  the read-only administrator role and an API key for it (`references/windows-appliances.md`, "TrueNAS").
+
 ## 0.75.3 — 2026-12-05
 
 Fixes to the Synology audit from its first run on a real NAS (DSM 7.4): checks DSM 7.4 answers differently no longer
