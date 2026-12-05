@@ -275,13 +275,24 @@ time with the user as for Debian. RHEL (subscription repositories) is refused: R
 container gets `dnf --allowerasing distro-sync` (leapp needs its own kernel and bootloader); a VM gets
 leapp/ELevate. Every option is listed in the playbook's header.
 1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9
-   -e hm_scripts=$HM/scripts --check`. It refuses other distributions, short space (`dist_upgrade_min_free_mb`,
-   default 3000), pending updates, `dnf check` problems, version locks and a failing `sshd -t`. In a container
-   it also reports the module streams it resets, the repositories (PowerTools becomes CRB, a hard-coded el/8 URL
+   -e hm_scripts=$HM/scripts --check` (`hm_scripts` also gives it the EL9 module streams' support dates). It
+   refuses other distributions, short space, pending updates, `dnf check` problems, version locks and a failing
+   `sshd -t`. The space a container needs comes from the conflict test: the download plus what the packages grow
+   by, plus 25 % (at least 500 MB); without that test, and for a VM, the flat `dist_upgrade_min_free_mb` (default
+   3000), which also replaces the computed figure when set. In a container it maps each enabled module stream to
+   EL9: the same stream while EL9 supports it is enabled again after the reset; a retired one (`nodejs:20`) is
+   refused with the oldest supported stream not older than it proposed; a stream EL9 doesn't have falls back to
+   EL9's default stream or package, refused when that is a downgrade (`nginx:1.24` → 1.20) or an upgrade while EL9
+   offers streams (`nodejs:10` → 16). `el_module_streams=<name>:<stream>` picks a stream (the same one keeps it),
+   `el_allow_stream=<name>` accepts the fall back after checking what uses it (a database needs its data
+   upgraded too). `network-scripts` (EL9 has none) goes without a yes only when NetworkManager runs the network
+   and the legacy `network` service is off; otherwise the run refuses until NetworkManager takes over (from the
+   node's console). It also reports the repositories (PowerTools becomes CRB, a hard-coded el/8 URL
    or mirrorlist `?repo=…-8` is rewritten, EPEL's and RPM Fusion's release packages are swapped for EL9, one
    without an EL9 build needs `el_disable_repos`), known file conflicts (the python39 stack,
    iptables-ebtables), packages needing a compat library, pip tools in /usr/local/bin and SHA-1 or EL8 GPG keys,
-   then dry-runs the transaction against the EL9 repositories in a temporary cache: the depsolve plus `rpm
+   then dry-runs the transaction against the EL9 repositories in a temporary root (a copy of the rpm database
+   with the module streams the run will have): the depsolve plus `rpm
    --test` on the downloaded set (`el_conflict_test=false` skips that). It refuses removals matching
    `autoremove_protect`, removals of packages installed from EPEL or a third-party repository (no EL9 build of
    them there, or the repository is disabled), and SHA-1 signed packages the transaction leaves as they are (EL9's
@@ -290,7 +301,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    it when the upgrade removes that anyway. Show the user the report.
 2. A container (the guard asks): the same command without `--check`. `stop_services` stops data services for a
    consistent snapshot; it snapshots, backs up repositories, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo to
-   `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, conflicting packages
+   `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, the kept or chosen streams
+   enabled again, conflicting packages
    removed, release packages swapped, repositories rewritten or disabled) and runs distro-sync from `/root/hm-el-upgrade.sh`
    in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
@@ -300,7 +312,9 @@ leapp/ELevate. Every option is listed in the playbook's header.
    high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). Then
    `-e leapp_upgrade=true` (the user's yes): snapshot, backup, `leapp upgrade`, the reboot into the upgrade
    (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
-4. After either run (or `-e el_after_only=true` on a host already on 9): it lists packages still built for EL8
+4. After either run (or `-e el_after_only=true` on a host already on 9, without the space and pending-update
+   checks): it lists the module streams and each stream package's version before and after (a major change:
+   test what uses it), packages still built for EL8
    (`.el8` and `module+el8`), each with the packages that still need it (not removable alone: install the EL9
    package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e --nosignature
    --nodigest <name>`, then the EL9 build), `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
