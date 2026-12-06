@@ -12,6 +12,10 @@
 #   exist and have members). Without it these parts are skipped and said so.
 # - routeros_restrict_discovery (default true): neighbour discovery only on that interface list.
 # Reads the state, changes only what differs, then reads it again and checks it.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Limit RouterOS management access
   hosts: "{{ target | default('routeros') }}"
   gather_facts: false

@@ -6,6 +6,10 @@
 # not checked this run keep their last result; a NAS that fails or can't be reached gets `error`. The drift
 # report lists those addresses as containers. An LXD container patched as an ordinary host gets the host var
 # lxd_host: <this NAS> (references/patching.md, LXD/Incus instances). Nothing here changes a container.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Containers in QNAP Container Station
   hosts: "{{ target | default('qnap') }}"
   gather_facts: false

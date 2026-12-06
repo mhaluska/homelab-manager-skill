@@ -18,6 +18,13 @@
 # Refused here: the keywords that decide who logs in and how, or where sshd listens (passwords, keys, PAM, root
 # login, Allow/Deny users and groups, AuthenticationMethods, Port, ListenAddress, Match, Include, …). Password logins
 # go through ssh-keys-only.yml (it stops for accounts without a key; root login: its ssh_permit_root_login).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
 - name: sshd settings
   hosts: "{{ (target | replace(',', ':')) if target is defined else '__no_target__' }}:!windows:!appliances:!qnap"
   become: true

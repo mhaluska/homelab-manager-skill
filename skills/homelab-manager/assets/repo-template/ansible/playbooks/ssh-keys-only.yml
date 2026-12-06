@@ -19,6 +19,13 @@
 # - the change itself (tasks/sshd-dropin.yml): `sshd -t` and the effective values (`sshd -T`) before sshd is
 #   touched, a socket-aware restart, a fresh SSH login from this Mac with a key, else a rollback over the connection
 #   still open; then a client without a key must be offered no password or keyboard-interactive method.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
 - name: SSH keys only
   hosts: "{{ (target | replace(',', ':')) if target is defined else '__no_target__' }}:!windows:!appliances:!qnap"
   become: true

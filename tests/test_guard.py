@@ -1659,6 +1659,8 @@ class ReadonlyTests(unittest.TestCase):
         pb = Path(self.r, "ansible", "playbooks")
         pb.mkdir(parents=True)
         shutil.copy(tpl / "routeros-command.yml", pb)
+        (pb / "tasks").mkdir()
+        shutil.copy(tpl / "tasks/target-check.yml", pb / "tasks")   # imported first (GitHub issue #281)
         run = "ansible-playbook ansible/playbooks/routeros-command.yml -l r1 -e "
         ok = ['["/ip route print"]', '["/ip address print detail", "/export terse", "/ping 192.0.2.1 count=3"]',
               '["/interface monitor-traffic ether1 once", "/tool traceroute 192.0.2.1 count=2"]']

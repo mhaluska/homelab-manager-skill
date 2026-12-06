@@ -195,7 +195,7 @@ class TemplateCoverageTests(unittest.TestCase):
         pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
         bad = []
         for pb in sorted(pbs.glob("*.yml")):
-            plays = json.loads(yq(".", pb))
+            plays = [p for p in json.loads(yq(".", pb)) if "import_playbook" not in p]   # tasks/target-check.yml
             for i, play in enumerate(plays):
                 text = json.dumps(play)
                 if i and play.get("hosts") == "localhost" and "discovery/" in text:

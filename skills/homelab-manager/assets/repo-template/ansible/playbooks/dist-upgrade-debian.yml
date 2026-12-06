@@ -42,6 +42,13 @@
 # release now reported, health_services, and no unit failed that didn't before (failed_units_ignore,
 # lxc_failed_units_ignore). Packages left for autoremove and the *.dpkg-dist/-bak/-old files are reported, not touched:
 # review them, then patch-linux.yml (autoremove) cleans up. Remove the snapshot after a good run (the user's yes).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
 - name: Pre-flight for a Debian release upgrade (changes nothing but the package lists)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   gather_facts: true

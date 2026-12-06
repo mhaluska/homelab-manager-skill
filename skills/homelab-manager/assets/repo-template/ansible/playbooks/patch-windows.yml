@@ -24,6 +24,13 @@
 # health_services: Windows services that must be running after the updates (e.g. NTDS,DNS on a domain
 # controller); each gets health_timeout seconds (default 300) after a reboot. Automatic services that ran before
 # and are stopped afterwards are reported too.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":&windows"
+    hm_target_required: true
+
 - name: Check the target and the snapshots (before any host is patched)
   hosts: "{{ (target | default('__no_target__') | replace(',', ':')) ~ ':&windows' }}"
   gather_facts: false

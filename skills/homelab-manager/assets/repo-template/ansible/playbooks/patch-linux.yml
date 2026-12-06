@@ -77,6 +77,13 @@
 # -e patch_approved=<host,…>.
 # windows, appliances and qnap hosts in the target are left out: they are patched by their own playbooks, and a
 # BMC's local connection would run the tasks on this Mac (GitHub issue #166).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
 - name: Order the hosts (by OS family in batches; order=vip_holder_last puts the node holding the VIP last)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   gather_facts: false

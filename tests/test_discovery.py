@@ -1363,6 +1363,29 @@ esac
         self.assertTrue((ssh / "sshd_config.rpmnew").exists())
         self.assertFalse((d / "systemctl").exists())
 
+    def test_target_playbooks_check_the_target_first(self):  # GitHub issue #281
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        check = (pbs / "tasks/target-check.yml").read_text()
+        for t in ("groups['all'] | length > 0", "query('inventory_hostnames'", "hm_target_required"):
+            self.assertIn(t, check)
+        takes = []
+        for pb in sorted(pbs.glob("*.yml")):
+            text = pb.read_text()
+            if not re.search(r"^  hosts: .*\btarget\b", text, re.M):
+                continue
+            takes.append(pb.name)
+            first = re.search(r"^- .*\n.*", text, re.M).group(0)
+            self.assertEqual(first, "- name: The target matches a host\n  import_playbook: tasks/target-check.yml",
+                             pb.name)   # no comment after the path: the guard reads it as part of the path
+            head = text[text.index(first):text.index("\n- name: ", text.index(first) + 1)]
+            plays = re.findall(r"^  hosts: (.*)", text, re.M)
+            # a playbook that does nothing without a target says so; one with Linux exclusions everywhere names them
+            self.assertEqual("hm_target_required: true" in head, all("__no_target__" in h for h in plays
+                             if "target" in h) and "zabbix" not in pb.name, pb.name)
+            if all(":!windows:!appliances:!qnap" in h for h in plays):
+                self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
+        self.assertEqual(len(takes), 21)
+
     def test_routeros_restrict_playbook(self):  # GitHub issue #80
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/routeros-restrict-management.yml").read_text()
         order = [pb.index(t) for t in ("- name: Read the state\n", "- name: Safe to apply", "- name: Applying needs the user's yes",
@@ -1499,8 +1522,8 @@ esac
         self.assertIn("'rebooted (' ~ hm_reboot_why | join('; ')", pb.split("- name: Result")[1])
         if not shutil.which("ansible-playbook"):
             return
-        play = json.loads(subprocess.run(["yq", "-o=json", ".", "-"], input=pb, capture_output=True, text=True,
-                                         check=True).stdout)[1]
+        play = [p for p in json.loads(subprocess.run(["yq", "-o=json", ".", "-"], input=pb, capture_output=True,
+                                                     text=True, check=True).stdout) if "import_playbook" not in p][1]
         decide = next(t for t in play["tasks"] if t.get("name", "").startswith("Services left to restart, and"))
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)

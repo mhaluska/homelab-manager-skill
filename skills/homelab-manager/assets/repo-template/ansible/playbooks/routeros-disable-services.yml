@@ -5,6 +5,10 @@
 # play only shows what it would disable. Disabling a service cuts off whoever uses it: ask who does first.
 # routeros_disable_services (default api, www) may add telnet, ftp, api-ssl, www-ssl or winbox; never ssh,
 # which Ansible needs. Reads the state, disables the listed services still enabled, then reads it again.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Disable RouterOS IP services
   hosts: "{{ target | default('routeros') }}"
   gather_facts: false

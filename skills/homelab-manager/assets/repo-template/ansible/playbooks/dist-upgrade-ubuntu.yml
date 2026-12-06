@@ -31,6 +31,13 @@
 # reboot (reboot=false: none), the release now reported, health_services, and no unit failed that didn't before
 # (failed_units_ignore, lxc_failed_units_ignore). Removed packages, packages left for autoremove, disabled
 # sources and *.dpkg-dist files are reported, not touched. Remove the snapshot after a good run (the user's yes).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
 - name: Pre-flight for an Ubuntu release upgrade (changes nothing but the package lists)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   gather_facts: true

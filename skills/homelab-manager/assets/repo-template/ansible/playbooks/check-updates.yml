@@ -12,6 +12,10 @@
 # the Windows and QNAP plays run only on X's windows/qnap hosts unless windows_target/qnap_target are given.
 # A host list may use commas (-e target=a,b): they become `:` (GitHub issue #129), since Ansible splits on commas
 # first and `a,b:&windows` would intersect only b.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Pending updates on Linux
   hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux' }}:!windows:!appliances:!qnap"
   gather_facts: false

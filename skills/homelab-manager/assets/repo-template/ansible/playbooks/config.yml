@@ -7,6 +7,12 @@
 # os_<family> (debian, redhat, suse, alpine, archlinux) here, from their facts.
 # A run with --tags naming a class another tool owns on a host fails on that host. -e hm_collect_state=true also
 # reads the package, service and backup state for the compliance report (config_plan.py does that).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances"
+
 - name: Configuration management
   hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux' }}:!windows:!appliances"
   become: true

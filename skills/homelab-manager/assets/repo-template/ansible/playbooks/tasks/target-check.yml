@@ -1,0 +1,36 @@
+# A play, imported first by every playbook that takes -e target (GitHub issue #281): without it, a run with no
+# inventory (ansible-playbook started outside ansible/, so ansible.cfg isn't read) or a target that matches no host
+# prints "skipping: no hosts matched" and exits 0, as if it had worked.
+#   - name: The target matches a host
+#     import_playbook: tasks/target-check.yml
+#     vars:
+#       hm_target_exclude: ":!windows:!appliances:!qnap"   # what the playbook's plays take out (or ":&windows")
+#       hm_target_required: true                           # the playbook does nothing without -e target
+# A playbook whose default is a group (linux, routeros, qnap, …) may find that group empty: discovery runs it on
+# sites without such hosts, so only a given target has to match.
+- name: The target matches a host
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Inventory parsed, target given and matching
+      ansible.builtin.assert:
+        that:
+          - groups['all'] | length > 0
+          - target is defined or not hm_target_required | default(false) | bool
+          - target is not defined or hm_target_hosts | length > 0
+        fail_msg: >-
+          {{ "No inventory was parsed: run ansible-playbook from the repository's ansible/ directory (its
+          ansible.cfg names the inventory), or pass -i." if groups['all'] | length == 0
+          else 'This playbook needs -e target=<host or group>.' if target is not defined
+          else ("-e target=" ~ target ~ " matches no host in the inventory (a typo?).") if hm_target_any | length == 0
+          else ("-e target=" ~ target ~ " matches " ~ hm_target_any | join(', ') | truncate(200) ~ ', but this playbook '
+                ~ ('runs only on ' ~ hm_x[2:] | replace(':&', ', ') if hm_x.startswith(':&')
+                   else 'leaves out ' ~ hm_x[2:] | replace(':!', ', ')) ~ '.') }}
+        quiet: true
+      vars:
+        hm_x: "{{ hm_target_exclude | default('') }}"
+        hm_target_any: "{{ query('inventory_hostnames', target | replace(',', ':')) if target is defined else [] }}"
+        hm_target_hosts: >-
+          {{ query('inventory_hostnames', (target | replace(',', ':')) ~ hm_x)
+             if target is defined else [] }}

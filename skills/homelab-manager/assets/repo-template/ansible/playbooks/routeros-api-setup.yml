@@ -17,6 +17,10 @@
 #   management ranges (network.management_ranges or routeros_management_ranges). Refused unless this Mac's SSH
 #   session comes from inside them. Plain www and api are never enabled (routeros-disable-services.yml turns them
 #   off). Reads the state again afterwards and checks it.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Set up the RouterOS REST API
   hosts: "{{ target | default('routeros') }}"
   gather_facts: false

@@ -11,6 +11,10 @@
 # 2. Devices in the `unifi` group, over SSH with the raw module: `mca-cli-op info` (version, uptime, inform URL,
 #    controller status). `info` is only an interactive shell alias, so it isn't used.
 # Never configures anything: changes go through the controller (its UI or API), with the user's yes.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: UniFi controller
   hosts: localhost
   gather_facts: false

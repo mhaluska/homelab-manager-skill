@@ -16,6 +16,10 @@
 #   directly: redfish_info leaves it out) and every component not OK. Supermicro returns invalid UTF-8 and raw
 #   control characters in Chassis/Systems JSON: parsed leniently. A cause the user accepts goes into the host var
 #   bmc_health_accept (group_vars/bmc.yml); overview.py then shows the health as accepted, a new cause still warns.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: BMC inventory (Redfish, read-only)
   hosts: "{{ target | default('bmc') }}"
   gather_facts: false

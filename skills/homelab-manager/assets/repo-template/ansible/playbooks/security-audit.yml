@@ -15,6 +15,12 @@
 # security_audit.py parses it, adds the findings and drafts the report.
 # Runs on the linux and proxmox_nodes groups. A subset: -e target=<group|host> (or -l <host>); commas in target
 # become `:` (GitHub issue #129).
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+
 - name: Security facts on Linux
   hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux:proxmox_nodes' }}:!windows:!appliances:!qnap"
   gather_facts: false

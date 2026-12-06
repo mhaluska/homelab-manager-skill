@@ -12,6 +12,10 @@
 # Windows hosts (-e target=windows): the official MSI of zabbix_agent_windows_version, checked by
 # zabbix_agent_windows_sha256 (group_vars/windows.yml).
 # Afterwards: add zabbix-agent2 to health_services (group_vars), and `zabbix_api.py discover` shows the agents.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Zabbix Agent 2 on Linux
   hosts: "{{ (target | replace(',', ':')) if target is defined else 'linux' }}:!windows:!appliances:!qnap"
   become: true

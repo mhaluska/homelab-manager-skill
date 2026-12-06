@@ -11,6 +11,10 @@
 # Stages the firmware, checks the log for "Firmware upgraded successfully", reboots, waits for SSH to go down
 # and come back, then fails unless current-firmware is the staged version. Needs a user with write rights
 # (group `full`), not the audit user. Refresh the audit afterwards: routeros_audit.py <host>.
+# no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+
 - name: Read RouterBOOT state
   hosts: "{{ target | default('routeros') }}"
   gather_facts: false
