@@ -1686,6 +1686,42 @@ esac""",
         self.assertEqual(len(takes), 21)
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_el_stream_choices(self):  # GitHub issue #266: every supported EL9 stream with its end of support
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        expr = pb[pb.index("        hm_el_stream_choices: >-\n"):]
+        expr = expr[:re.search(r"\n        \w", expr[1:]).start() + 2]
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        dates = json.loads((SCRIPTS.parent / "assets/support-dates.json").read_text())["el_streams"]
+        (d / "t.yml").write_text(textwrap.dedent("""\
+            - hosts: localhost
+              gather_facts: false
+              vars:
+                target_release: 9
+              tasks:
+                - ansible.builtin.set_fact:
+            """) + expr + f"""\
+    - ansible.builtin.copy:
+        dest: {d}/out.json
+        content: "{{{{ hm_el_stream_choices | to_json }}}}"
+""")
+        T = "\t"
+        streams = [["stream", "nodejs", "20", "retired", "-", "18,20,22,24,26", "22", "nodejs", "20.19.2", "-"],
+                   ["stream", "php", "8.2", "keep", "8.2", "8.1,8.2,8.3", "8.2", "php", "8.2.13", "-"],
+                   ["stream", "redis", "6", "default", "-", "7", "7", "redis", "6.2", "-"],
+                   ["stream", "foo", "1", "reset", "-", "-", "-", "-", "-", "-"]]
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml"),
+                            "-e", json.dumps({"hm_el_streams": streams, "hm_el_stream_dates": dates,
+                                              "hm_el_retired": [k for k, v in dates["9"].items() if v < "2026-12-06"]})],
+                           capture_output=True, text=True, cwd=d, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads((d / "out.json").read_text())
+        self.assertEqual(out["nodejs"], "nodejs:22 → 2027-04-30 (oldest compatible), nodejs:24 → 2028-04-30, "
+                                        "nodejs:26 → 2029-04-30 (longest support)")
+        self.assertEqual(out["php"], "php:8.2 → 2029-05-31 (oldest compatible), php:8.3 → 2029-05-31 (longest support)")
+        self.assertNotIn("foo", out)
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
     def test_target_check_with_limit(self):  # GitHub issue #283: -l skipped the check, the run did nothing, exit 0
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)

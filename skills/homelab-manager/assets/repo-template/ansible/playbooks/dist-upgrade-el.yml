@@ -22,7 +22,7 @@
 # (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks, tar and gzip (the backup). In a container also: the enabled module
 # streams, each mapped to EL9 (GitHub issue #266): the same stream when EL9 still supports it (enabled again
 # after the reset; support dates from the skill's support-dates.json, needs hm_scripts), else refused with the
-# oldest supported stream not older than it proposed (el_module_streams=<name>:<stream> picks one, the same one
+# oldest supported stream not older than it proposed, with each supported one's end of support (el_module_streams=<name>:<stream> picks one, the same one
 # keeps it); a stream EL9 doesn't have falls back to EL9's default stream or non-modular package, refused when
 # that is a downgrade or an upgrade while EL9 offers streams to choose from (el_allow_stream=<name> accepts it);
 # network-scripts (EL9 has none) removed only when NetworkManager runs the network and the legacy network service
@@ -292,6 +292,30 @@
 
     - name: Dry run results
       ansible.builtin.set_fact:
+        # per module: its supported EL9 streams from the proposal on, with their end of support, the oldest compatible
+        # and the longest-supported one marked (GitHub issue #266: one choice instead of a second switch later)
+        hm_el_stream_choices: >-
+          {%- set out = {} -%}
+          {%- set dates = hm_el_stream_dates[target_release | string] | default({}) -%}
+          {%- for s in hm_el_streams if s[5] != '-' -%}
+            {%- set all = s[5].split(',') | reject('in', hm_el_retired | map('regex_replace', '^' ~ s[1] ~ ':', '') | list) | list -%}
+            {%- set ok = all[all.index(s[6]):] if s[6] in all else all -%}
+            {%- set ns = namespace(end='', longest='') -%}
+            {%- for st in ok if dates[s[1] ~ ':' ~ st] | default('') >= ns.end and dates[s[1] ~ ':' ~ st] is defined -%}
+              {%- set ns.end = dates[s[1] ~ ':' ~ st] -%}
+              {%- set ns.longest = st -%}   {#- version order: a tie goes to the newer stream -#}
+            {%- endfor -%}
+            {%- set items = [] -%}
+            {%- for st in ok -%}
+              {%- set d = dates[s[1] ~ ':' ~ st] | default('') -%}
+              {%- set marks = (['oldest compatible'] if st == s[6] else [])
+                              + (['longest support'] if st == ns.longest and ok | length > 1 else []) -%}
+              {%- set _ = items.append(s[1] ~ ':' ~ st ~ (' → ' ~ d if d else '')
+                                       ~ (' (' ~ marks | join(', ') ~ ')' if marks else '')) -%}
+            {%- endfor -%}
+            {%- set _ = out.update({s[1]: items | join(', ')}) if items -%}
+          {%- endfor -%}
+          {{ out }}
         hm_el_removes: "{{ hm_el_dry | selectattr(0, 'equalto', 'remove') | map(attribute=1) | unique | list }}"
         hm_el_problems: "{{ hm_el_dry | selectattr(0, 'equalto', 'problem') | map(attribute=1) | list }}"
         hm_el_dry_ok: "{{ hm_el_dry | selectattr(0, 'equalto', 'result') | map(attribute=1) | first | default('') == 'ok' }}"
@@ -406,6 +430,9 @@
               {%- set pick = (' Choose a stream: -e el_module_streams=' ~ s[1] ~ ':' ~ s[6] ~ ' (the oldest supported '
                               ~ 'EL9 stream not older than ' ~ s[2] ~ ')') if s[6] != '-'
                              else (' Choose a stream: -e el_module_streams=' ~ s[1] ~ ':<stream>') if s[5] != '-' else '' -%}
+              {%- set pick = pick ~ ('; supported on EL9: ' ~ hm_el_stream_choices[s[1]] ~ ' (what the application '
+                             ~ 'needs decides, e.g. its .nvmrc or engines)' if s[1] in hm_el_stream_choices
+                             and hm_el_stream_dates else '') -%}
               {%- if s[3] == 'badchoice' -%}
                 {%- set _ = out.append('el_module_streams names ' ~ s[1] ~ ':' ~ s[4] ~ ', which EL9 does not offer'
                                        ~ (' (its streams: ' ~ s[5] | replace(',', ', ') ~ ')' if s[5] != '-' else '')) -%}
@@ -490,7 +517,8 @@
                     'kept, enabled again after the reset' if s[3] == 'keep'
                     else ('→ ' ~ s[1] ~ ':' ~ s[4] ~ ' (el_module_streams)') if s[3] == 'chosen'
                     else ('el_module_streams ' ~ s[1] ~ ':' ~ s[4] ~ ' is not on EL9') if s[3] == 'badchoice'
-                    else ('past its support on EL9' ~ (', proposed ' ~ s[1] ~ ':' ~ s[6] if s[6] != '-' else '')) if s[3] == 'retired'
+                    else ('past its support on EL9' ~ (', proposed ' ~ s[1] ~ ':' ~ s[6] if s[6] != '-' else '')
+                          ~ ('; supported: ' ~ hm_el_stream_choices[s[1]] if s[1] in hm_el_stream_choices else '')) if s[3] == 'retired'
                     else 'reset, nothing installed from it' if s[3] == 'reset'
                     else ('reset: ' ~ s[7] ~ ' ' ~ s[8] ~ ' → ' ~ s[4] ~ {'same': '', 'up': ' (an upgrade)', 'down': ' (a downgrade)'}[s[9]]
                           ~ (', EL9 streams ' ~ s[5] | replace(',', ', ') if s[5] != '-' else ''))
