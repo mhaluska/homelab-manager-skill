@@ -16,7 +16,7 @@
 # metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space on / and /var (in a container
 # what the conflict test's download and the packages' growth need plus a margin, 25 %, at least 500 MB; else, or
 # when dist_upgrade_min_free_mb is set, that flat figure, default 3000 MB), the current release fully patched
-# (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks. In a container also: the enabled module
+# (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks, tar and gzip (the backup). In a container also: the enabled module
 # streams, each mapped to EL9 (GitHub issue #266): the same stream when EL9 still supports it (enabled again
 # after the reset; support dates from the skill's support-dates.json, needs hm_scripts), else refused with the
 # oldest supported stream not older than it proposed (el_module_streams=<name>:<stream> picks one, the same one
@@ -162,6 +162,14 @@
       register: hm_locks
       changed_when: false
       check_mode: false
+
+    # tasks/el-backup.yml runs after the snapshot: a minimal container image has no tar (GitHub issue #266)
+    - name: Tools the backup needs (tar, gzip)
+      ansible.builtin.shell: for t in tar gzip; do command -v "$t" >/dev/null 2>&1 || echo "$t"; done; true
+      register: hm_el_tools
+      changed_when: false
+      check_mode: false
+      when: hm_el_state != 'done'
 
     - name: sshd configuration (sshd -t)
       ansible.builtin.command: sshd -t
@@ -337,6 +345,10 @@
           {%- endif -%}
           {%- if hm_locks.stdout | trim | length > 0 -%}
             {%- set _ = out.append('version locks (dnf versionlock delete first): ' ~ hm_locks.stdout_lines | join(', ') | truncate(200)) -%}
+          {%- endif -%}
+          {%- if hm_el_tools.stdout | default('') | trim | length > 0 -%}
+            {%- set _ = out.append('missing ' ~ hm_el_tools.stdout_lines | join(', ') ~ ', which the configuration backup '
+                                   ~ 'needs: dnf install ' ~ hm_el_tools.stdout_lines | join(' ')) -%}
           {%- endif -%}
           {%- if hm_sshd.rc != 0 -%}
             {%- set _ = out.append('sshd -t fails: ' ~ (hm_sshd.stderr | trim | truncate(200))) -%}

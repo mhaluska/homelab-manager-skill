@@ -1214,6 +1214,10 @@ esac
         self.assertIn("if pkg not in hm_el_allow and pkg != 'network-scripts'", pre)
         # free space: from the conflict test plus a margin, the flat figure without it or when set; none on EL9
         self.assertIn("dist_upgrade_min_free_mb is defined or hm_el_space | length < 3", pre)
+        # GitHub issue #266: the backup after the snapshot needs tar; the pre-flight reports it missing
+        tools = pre[pre.index("- name: Tools the backup needs (tar, gzip)"):]
+        self.assertIn("when: hm_el_state != 'done'", tools[:tools.index("\n\n")])
+        self.assertIn("which the configuration backup '", pre[pre.index("- name: Findings that stop the upgrade"):])
         df = pre[pre.index("- name: Free space on / and /var"):]
         self.assertIn("when: hm_el_state != 'done'", df[:df.index("\n\n")])
         helper = (pbs / "tasks/el-upgrade.sh").read_text()
