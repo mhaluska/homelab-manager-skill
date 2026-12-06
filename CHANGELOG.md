@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+The EL upgrade pre-flight no longer stops on a vendor package that conflicts with itself.
+
+### Fixed
+- **No false file conflict for vendor packages rebuilt for EL9.** Some vendors (MongoDB's
+  `mongodb-database-tools`) publish their EL8 and EL9 builds under the same name and version. The upgrade
+  reinstalls these with the EL9 build, but the pre-flight's conflict test reported them as conflicting with
+  themselves and asked you to remove them. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+
 ## 0.77.2 — 2026-12-06
 
 Rocky Linux and AlmaLinux 8 → 9 upgrades keep your module streams' versions, work out the disk space they need, and
