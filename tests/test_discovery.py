@@ -1237,6 +1237,47 @@ esac""",
             "/etc/ssh/sshd_config.rpmnew (no package owns it)",
             "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
 
+    def test_el_upgrade_settle_known_rpmnew(self):  # GitHub issue #266: the LXC image's edits, settled
+        root, log, sh = self._el_fixture()
+        etc = root / "etc"
+        (etc / "pam.d").mkdir(parents=True)
+        (etc / "sysconfig").mkdir(parents=True)
+        files = {
+            "vimrc": ('if v:lang =~ "utf8$"\n  set fileencodings=ucs-bom,utf-8\nendif\nset background=dark\n',
+                      '" EL9\nset backspace=indent,eol,start\n'),
+            "sysconfig/sshd": ("# comment\nSSH_USE_STRONG_RNG=0\nCRYPTO_POLICY=\n", "#SSH_RSA_BITS=3072\n"),
+            "pam.d/login": ("#%PAM-1.0\nauth  substack  system-auth\n# session    required     pam_loginuid.so\n"
+                            "session    optional     pam_console.so\n",
+                            "#%PAM-1.0\nauth substack system-auth\nsession    required     pam_loginuid.so\n"),
+            "pam.d/systemd-user": ("account include system-auth\nsession required pam_limits.so\n",   # its own line
+                                   "account include system-auth\nsession required pam_loginuid.so\n"),
+        }
+        for name, (old, new) in files.items():
+            (etc / name).write_text(old)
+            (etc / f"{name}.rpmnew").write_text(new)
+        self.assertEqual(sh("settle", "lxc").splitlines(), [
+            "take /etc/vimrc (the EL9 file, set background=dark kept)",
+            "take /etc/sysconfig/sshd (sets nothing EL9's sshd reads)",
+            "take /etc/pam.d/login (the EL9 file, pam_loginuid off as before)",
+            "keep /etc/pam.d/systemd-user: its own lines session required pam_limits.so"])
+        self.assertTrue((etc / "vimrc.rpmnew").exists())                     # read-only without fix
+        self.assertEqual(sh("settle", "vm").splitlines()[2:], ["keep /etc/pam.d/login: not a container",
+                                                                "keep /etc/pam.d/systemd-user: not a container"])
+        (etc / "sysconfig/sshd").write_text("OPTIONS=-u0\n")
+        self.assertIn("keep /etc/sysconfig/sshd: sets OPTIONS=-u0", sh("settle", "lxc").splitlines())
+        (etc / "sysconfig/sshd").write_text(files["sysconfig/sshd"][0])
+        out = sh("settle", "lxc", "fix").splitlines()
+        self.assertEqual(out[0], "took /etc/vimrc (the EL9 file, set background=dark kept; the old one: /etc/vimrc.rpmsave)")
+        self.assertEqual((etc / "vimrc").read_text(), files["vimrc"][1] + "set background=dark\n")
+        self.assertEqual((etc / "vimrc.rpmsave").read_text(), files["vimrc"][0])
+        self.assertEqual((etc / "sysconfig/sshd").read_text(), "#SSH_RSA_BITS=3072\n")
+        self.assertEqual((etc / "pam.d/login").read_text(),
+                         "#%PAM-1.0\nauth substack system-auth\n# session    required     pam_loginuid.so\n")
+        self.assertFalse(any((etc / n).with_name(Path(n).name + ".rpmnew").exists() for n in list(files)[:3]))
+        self.assertTrue((etc / "pam.d/systemd-user.rpmnew").exists())        # kept for review
+        self.assertEqual(sh("settle", "lxc", "fix").splitlines(), ["keep /etc/pam.d/systemd-user: its own lines "
+                                                                     "session required pam_limits.so"])
+
     def test_el_ports_wait(self):  # GitHub issue #266: a service still starting binds its port later
         task = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-ports.yml").read_text()
         script = textwrap.dedent(task[task.index("  ansible.builtin.shell: |\n") + 26:task.index("  args:\n")])

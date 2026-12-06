@@ -42,6 +42,8 @@
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
 #                                                  package the upgrade keeps needs one (rpm -e --test)
+#   el-upgrade.sh settle lxc|vm [fix]              the known .rpmnew files: take <file> (why) or keep <file>: reason;
+#                                                  fix puts the EL9 file in place: took <file> (…)
 #   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc, marked (before the upgrade) when
 #                                                  older than SINCE (ctime), (no package owns it)
 #
@@ -87,7 +89,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -599,6 +601,51 @@ dropset() {   # REMOVES PKG…
   for p in $set; do printf 'drop\t%s\n' "$p"; done
 }
 
+# The known .rpmnew files an EL upgrade leaves, settled when the difference is understood (GitHub issue #266);
+# rpm writes one only when the EL8 file had local edits, here usually the LXC image's. take: the EL9 file goes in
+# place, the old one becomes .rpmsave; keep: the reason it stays for review.
+#   vimrc            the EL9 file, with the old one's "set background=…" (the image's) carried over
+#   sysconfig/sshd   when it sets nothing but what EL9's sshd ignores (SSH_USE_STRONG_RNG=0, CRYPTO_POLICY=)
+#   pam.d/login, pam.d/systemd-user (LXC only)   when its other lines are all in the EL9 file (pam_console is gone
+#                    on EL9): the EL9 file with pam_loginuid commented out as the image had it (unprivileged
+#                    containers can't set the login uid)
+active() { grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '{ $1 = $1; print }' | sort -u; }
+settle() {
+  lxc=$1 fix=${2:-} t=$(mktemp)
+  for f in /etc/vimrc /etc/sysconfig/sshd /etc/pam.d/login /etc/pam.d/systemd-user; do
+    old=$root$f new=$root$f.rpmnew why="" tweak=""
+    [ -f "$new" ] && [ -f "$old" ] || continue
+    if [ -e "$old.rpmsave" ]; then echo "keep $f: $f.rpmsave exists"; continue; fi
+    case $f in
+      /etc/vimrc)
+        why="the EL9 file"; tweak=$(grep -E '^set background=' "$old" | head -n 1 || true)
+        [ -z "$tweak" ] || why="$why, $tweak kept" ;;
+      /etc/sysconfig/sshd)
+        { active "$new"; printf 'SSH_USE_STRONG_RNG=0\nCRYPTO_POLICY=\n'; } > "$t"
+        extra=$(active "$old" | grep -vxF -f "$t" || true)
+        if [ -n "$extra" ]; then echo "keep $f: sets $(printf '%s' "$extra" | paste -sd ',' -)"; continue; fi
+        why="sets nothing EL9's sshd reads" ;;
+      /etc/pam.d/*)
+        [ "$lxc" = lxc ] || { echo "keep $f: not a container"; continue; }
+        active "$new" > "$t"
+        extra=$(active "$old" | grep -Ev 'pam_(console|loginuid)[.]so' | grep -vxF -f "$t" || true)
+        if [ -n "$extra" ]; then echo "keep $f: its own lines $(printf '%s' "$extra" | paste -sd ',' -)"; continue; fi
+        why="the EL9 file"
+        if ! active "$old" | grep -q 'pam_loginuid[.]so'; then tweak=loginuid; why="$why, pam_loginuid off as before"; fi ;;
+    esac
+    if [ "$fix" = fix ]; then
+      cp -p "$old" "$old.rpmsave"
+      { if [ "$tweak" = loginuid ]; then sed -E 's/^([[:space:]]*[a-z-]+[[:space:]]+[^[:space:]]+[[:space:]]+pam_loginuid[.]so.*)$/# \1/' "$new"
+        else cat "$new"; [ -z "$tweak" ] || printf '%s\n' "$tweak"; fi; } > "$old"
+      rm -f "$new"
+      echo "took $f ($why; the old one: $f.rpmsave)"
+    else
+      echo "take $f ($why)"
+    fi
+  done
+  rm -f "$t"
+}
+
 # *.rpmnew / *.rpmsave in /etc. Written by the upgrade: ctime against the reference's ctime (rpm gives an .rpmnew
 # the package's mtime, its build date, and the fallback reference /etc/os-release has one too; their ctime is when
 # the upgrade wrote them, GitHub issue #266). Older ones are listed too, marked, and so is one whose file no package
@@ -844,6 +891,7 @@ case $mode in
   removable) [ $# -ge 2 ] || usage; removable "$@" ;;
   dropset) [ $# -ge 2 ] || usage; dropset "$@" ;;
   review) [ $# -ge 1 ] || usage; review "$1" ;;
+  settle) [ $# -ge 1 ] || usage; settle "$@" ;;
   prepare) [ $# -ge 4 ] || usage; prepare "$@" ;;
   sync) [ $# -ge 2 ] || usage; sync "$@" ;;
   leapp) [ $# -ge 2 ] || usage; case $1 in preupgrade|upgrade) leapp_run "$@" ;; *) usage ;; esac ;;
