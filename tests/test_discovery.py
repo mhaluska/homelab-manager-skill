@@ -907,7 +907,8 @@ EOF
     exit 1 ;;
   *--downloadonly*) mkdir -p "$dir"; head -c 2097152 /dev/zero > "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
   *--installed*) printf 'gone-pkg rpmfusion-free-updates\niptables baseos\n' ;;
-  *repoquery*) echo https://dl.example/rpmfusion-free-release-9-1.noarch.rpm
+  *repoquery*) echo "stdin [$(cat)]" >> "$LOG"   # a prompt would read this: empty (GitHub #266)
+               echo https://dl.example/rpmfusion-free-release-9-1.noarch.rpm
                echo https://dl.example/rocky-release-9.9-1.0.el9.noarch.rpm
                echo https://dl.example/rocky-repos-9.9-1.0.el9.noarch.rpm
                echo https://dl.example/epel-release-9-11.el9.noarch.rpm ;;
@@ -930,7 +931,8 @@ esac
         env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HM_EL_ROOT": str(root), "HM_EL_TMP": str(d),
                "LOG": str(log), "D": str(d)}
         script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
-        sh = lambda *a: subprocess.run(["sh", str(script), *a], env=env, capture_output=True, text=True, check=True).stdout
+        sh = lambda *a: subprocess.run(["sh", str(script), *a], env=env, capture_output=True, text=True, check=True,
+                                       input="y\n").stdout   # what a prompt would read, unless the script closes stdin
         return root, log, sh
 
     def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
@@ -1058,6 +1060,8 @@ esac
         self.assertEqual(order, sorted(order))
         query = next(c for c in calls if c.startswith("dnf -q --releasever=9"))
         self.assertIn("--setopt=skip_if_unavailable=True", query)
+        self.assertIn("--nogpgcheck", query)              # a repo_gpgcheck=1 repository must not ask (GitHub #266)
+        self.assertIn("stdin []", calls)                  # nor read the caller's stdin
         self.assertTrue(query.endswith("--location rocky-release rocky-repos rocky-gpg-keys epel-release rpmfusion-free-release"))
         repos = root / "etc/yum.repos.d"
         self.assertIn("/rhel/9/", (repos / "zabbix.repo").read_text())

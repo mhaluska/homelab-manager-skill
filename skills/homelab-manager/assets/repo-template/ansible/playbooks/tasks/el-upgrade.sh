@@ -64,8 +64,10 @@
 # A rewritten file keeps its original next to it as <file>.hm-el<FROM> (not read by dnf). VENDOR: rocky|almalinux.
 # rpm's warnings go to /dev/null: on TO it warns about every SHA-1 signed header, and Ansible's script module would
 # read them as output. HM_EL_ROOT (default /) lets tests run the file-based parts on a copy, with rpm, dnf and gpg
-# stubbed in PATH.
+# stubbed in PATH. Nothing reads the caller's stdin: a command that would ask (dnf's "Importing GPG key … Is this ok
+# [y/N]") gets end of file and fails instead of waiting forever under Ansible's script module (GitHub issue #266).
 set -eu
+exec </dev/null
 root=${HM_EL_ROOT:-}
 repodir=$root/etc/yum.repos.d
 mode=${1:-}
@@ -598,8 +600,10 @@ prepare() {   # FROM TO VENDOR DISABLE [REMOVE [ENABLE]]
     [ $epel = yes ] && pkgs="$pkgs epel-release"
     third=$(third_release | tr '\n' ' ')
     # shellcheck disable=SC2086
+    # --nogpgcheck as in the dry run: the fresh persistdir has no repository key a repo_gpgcheck=1 repository (pgdg)
+    # could check its metadata with; only URLs are read here, and rpm -U checks the packages' own signatures
     LC_ALL=C dnf -q --releasever="$to" --setopt=reposdir="$tmp/repos.d" --setopt=cachedir="$tmp/cache" \
-      --setopt=persistdir="$tmp/persist" --setopt=skip_if_unavailable=True --noplugins \
+      --setopt=persistdir="$tmp/persist" --setopt=skip_if_unavailable=True --noplugins --nogpgcheck \
       repoquery --latest-limit=1 --location $pkgs $third > "$tmp/urls"
     grep -q "/$ven-release-$to" "$tmp/urls" || { echo "no $ven-release $to found in the $to repositories" >&2; exit 1; }
     for p in $third; do
