@@ -1232,11 +1232,6 @@
       register: hm_keys_after
       changed_when: false
 
-    - name: Configuration files to review (*.rpmnew, *.rpmsave)
-      ansible.builtin.script: tasks/el-upgrade.sh review {{ hm_backup_file.stdout | trim | default('/etc/os-release', true) }}
-      register: hm_review
-      changed_when: false
-
     # the whole directory (`sshd_config.d/*.conf`), not ipa-client's single 04-ipa.conf (GitHub issue #266)
     - name: Does sshd_config include sshd_config.d (the EL9 crypto policy drop-in)?
       ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+(.*[[:space:]])?(/etc/ssh/)?sshd_config\.d/\*(\.conf)?([[:space:]]|$)' /etc/ssh/sshd_config
@@ -1411,6 +1406,11 @@
         - hm_sshd_settings | length > 0
       vars:
         hm_sshd_settings: "{{ hm_sshd_changed.stdout_lines | select('match', '^setting ') | map('split') | map(attribute=1) | list }}"
+
+    - name: Configuration files to review (*.rpmnew, *.rpmsave; after the sshd switch, older ones marked)
+      ansible.builtin.script: tasks/el-upgrade.sh review {{ hm_backup_file.stdout | trim | default('/etc/os-release', true) }}
+      register: hm_review
+      changed_when: false
 
     - name: Start the stopped data services (no restart)
       ansible.builtin.systemd_service:

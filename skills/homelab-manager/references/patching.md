@@ -325,7 +325,9 @@ leapp/ELevate. Every option is listed in the playbook's header.
    (`.el8`, `module+el8`, vendors' `.EL.8`), each with the packages that still need it (not removable alone: install
    the EL9 package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e
    --nosignature --nodigest <name>`, then the EL9 build), `removed_by_upgrade` (the backup's package list against
-   now: EPEL-only packages the upgrade dropped, to reinstall or replace), `*.rpmnew`/`*.rpmsave` files, GPG keys to
+   now: EPEL-only packages the upgrade dropped, to reinstall or replace), every `*.rpmnew`/`*.rpmsave` file under
+   /etc (`review_config`, after the sshd switch; older ones marked "before the upgrade", and "no package owns it" when
+   the file's package is gone: safe to delete), GPG keys to
    check, leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
    (leapp leaves it permissive), pip tools and the inventory group to move the host to. `el_cleanup=true` (the
    user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix

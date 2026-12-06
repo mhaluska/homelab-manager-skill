@@ -42,7 +42,8 @@
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
 #                                                  package the upgrade keeps needs one (rpm -e --test)
-#   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc written after SINCE (ctime)
+#   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc, marked (before the upgrade) when
+#                                                  older than SINCE (ctime), (no package owns it)
 #
 # Changing (the upgrade itself, after the snapshot):
 #
@@ -598,9 +599,18 @@ dropset() {   # REMOVES PKG…
   for p in $set; do printf 'drop\t%s\n' "$p"; done
 }
 
-# ctime against the reference's ctime: rpm gives an .rpmnew the package's mtime (its build date), and the fallback
-# reference /etc/os-release has one too; their ctime is when the upgrade wrote them (GitHub issue #266)
-review() { find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) -newercc "$1" 2>/dev/null | sed "s#^$root##" | sort; }
+# *.rpmnew / *.rpmsave in /etc. Written by the upgrade: ctime against the reference's ctime (rpm gives an .rpmnew
+# the package's mtime, its build date, and the fallback reference /etc/os-release has one too; their ctime is when
+# the upgrade wrote them, GitHub issue #266). Older ones are listed too, marked, and so is one whose file no package
+# owns any more (an agent removed long ago: safe to delete).
+review() {
+  find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) 2>/dev/null | sort | while IFS= read -r f; do
+    notes=""
+    [ -n "$(find "$f" -newercc "$1" 2>/dev/null)" ] || notes=" (before the upgrade)"
+    rpm -qf --qf '%{NAME}\n' "${f%.rpm*}" >/dev/null 2>&1 || notes="$notes (no package owns it)"
+    printf '%s%s\n' "${f#"$root"}" "$notes"
+  done
+}
 
 # --- the upgrade --------------------------------------------------------------------------------------------------
 prepare() {   # FROM TO VENDOR DISABLE [REMOVE [ENABLE]]

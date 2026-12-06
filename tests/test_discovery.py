@@ -1232,8 +1232,10 @@ esac""",
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("x")
             os.utime(f, (1600000000, 1600000000))             # the package's build date: older than the backup
-        self.assertEqual(sh("review", str(ref)).split(), ["/etc/ssh/sshd_config.rpmnew",
-                                                          "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
+        self.assertEqual(sh("review", str(ref)).splitlines(), [   # the stubbed rpm owns only the repository files
+            "/etc/pam.d/crond.rpmnew (before the upgrade) (no package owns it)",
+            "/etc/ssh/sshd_config.rpmnew (no package owns it)",
+            "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
 
     def test_el_ports_wait(self):  # GitHub issue #266: a service still starting binds its port later
         task = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-ports.yml").read_text()
