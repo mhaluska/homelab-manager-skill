@@ -24,6 +24,10 @@
   ### Upgrading                             (optional: what an existing repo needs, by hand or with a yes)
   ```
   One bullet per user-visible change, at most ~4 lines; detail belongs in `references/`, not here.
+  A fix for a report that came in as a comment on an issue collecting several ("Seen again" on #266) links that
+  comment, `([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-123))`: users'
+  `issues.py fixed` credits a comment report only to a release linking its comment, and a plain issue link only
+  to the report that opened the issue (#280).
   `python3 .github/release_notes.py --lint` checks the top section; `release.py` refuses a section that fails it.
 - A release that changes `assets/repo-template/` regenerates `assets/template-history.json`
   (`python3 .github/template_history.py`, needs the release tags locally) after the version bump; a test fails
