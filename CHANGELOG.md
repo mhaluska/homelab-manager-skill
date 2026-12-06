@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Rocky Linux and AlmaLinux 8 → 9 upgrades of VMs with leapp: leapp's own errors stop the run, the leapp build that
+fits the vendor's data is installed, and what leapp leaves behind is reported and, with `el_cleanup=true`, tidied up.
+
+### Improved
+- **What leapp leaves behind is reported and cleaned up.** After the upgrade the result lists packages the upgrade
+  removed (`removed_by_upgrade`), vendor builds still marked `.EL.8`, leapp's packages in `dnf.conf`'s `exclude=`
+  (`dnf_exclude`), GPG keys that sign nothing installed, and SELinux left permissive. `el_cleanup=true` removes
+  leapp's packages and those keys, clears the exclude, and sets SELinux back to enforcing when nothing was denied.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7464632061))
+- **SSH settings changed by the upgrade are found and put back.** leapp puts the EL9 `Include` before your
+  `sshd_config`, so a drop-in such as `50-redhat.conf` can turn X11 forwarding back on. `sshd_changed` compares
+  `sshd -T` with the backup; `el_cleanup=true` restores the values your `sshd_config` set, checked before sshd
+  reloads. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7464632061))
+
+### Fixed
+- **leapp errors stop the pre-upgrade and the upgrade.** leapp marks some blockers only as "error" entries in its
+  report, so the pre-upgrade looked clean and the upgrade then failed half-way. Those entries are now listed and
+  stop the run before the snapshot, with what to fix next. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7464631830))
+- **The leapp build matches the vendor's data.** A newer `leapp-upgrade` than the vendor's `leapp-data` expects
+  stopped with a repomap version error. The run now picks the newest build that reads the installed data and says
+  which; `-e leapp_upgrade_version=<epoch:version-release>` picks one yourself. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7464631556))
+
 ## 0.77.7 — 2026-12-06
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades and for the autoremove count on EL hosts: the PostgreSQL collation
