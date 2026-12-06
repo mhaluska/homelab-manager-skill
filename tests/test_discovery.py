@@ -973,6 +973,45 @@ esac
         self.assertEqual(sh("removed", str(d / "list"), "redhat-lsb-core", "leapp-*").split(),
                          ["borgbackup", "python3-llfuse"])   # kept, provided by another package, a known orphan: not
 
+    def test_el_upgrade_leapp_leftovers(self):  # GitHub issue #266: what leapp leaves after a VM upgrade
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "etc/dnf").mkdir(parents=True)
+        (d / "tmp").mkdir()
+        conf = d / "etc/dnf/dnf.conf"
+        conf.write_text("[main]\ngpgcheck=1\nexclude=snactor,leapp,python3-leapp,leapp-upgrade-el8toel9 kernel-rt*\n"
+                        "installonly_limit=3\n")
+        env = {**os.environ, "HM_EL_ROOT": str(d), "HM_EL_TMP": str(d / "tmp")}
+        run = lambda *a: subprocess.run(["sh", str(script), *a], capture_output=True, text=True, check=True, env=env,
+                                        stdin=subprocess.DEVNULL, timeout=30).stdout
+        self.assertEqual(run("leappexclude"), "exclude snactor leapp python3-leapp leapp-upgrade-el8toel9\n")
+        self.assertIn("exclude=snactor", conf.read_text())                   # only read
+        self.assertEqual(run("leappexclude", "fix"), "exclude snactor leapp python3-leapp leapp-upgrade-el8toel9\n")
+        self.assertEqual(conf.read_text(), "[main]\ngpgcheck=1\nexclude=kernel-rt*\ninstallonly_limit=3\n")
+        conf.write_text("[main]\nexclude=leapp python3-leapp\n")             # only leapp's: the line goes
+        run("leappexclude", "fix")
+        self.assertEqual(conf.read_text(), "[main]\n")
+        self.assertEqual(run("leappexclude"), "")
+        self.assertEqual(list((d / "tmp").iterdir()), [])
+        # leapp's own packages whatever their build ("+"), the rest only as EL8 builds
+        d2, sh = self._el_rpm({"leapp": "0.21.0-3.el8.noarch", "leapp-deps-el9": "5.0.9-100.el9.noarch",
+                               "elevate-release": "1.0-2.el9.noarch", "spax": "1.5.3-13.el8.x86_64",
+                               "libcroco": "0.6.13-3.el9.x86_64", "bash": "5.1.8-9.el9.x86_64"})
+        os.mkdir(d2 / "leapp-x")                                             # a pattern is never a file glob
+        self.assertEqual(sh("removable", "8", "+leapp", "+leapp-*", "+elevate-release", "spax", "libcroco").split(),
+                         ["elevate-release", "leapp", "leapp-deps-el9", "spax"])
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        self.assertIn('"+leapp-*"', pb)
+        # the keys the clean-up removes: SHA-1, EL8 only, or unused without a key file (leapp's vendors.d imports)
+        rx = re.search(r"selectattr\(1, 'search', '(.*?)'\)\n", pb[pb.index("        - name: Remove those keys"):]).group(1)
+        rx = rx.replace("' ~ hm_el_from ~ '", "8")
+        picked = [f for f in ("el8,sha1,nofile,unused", "ok", "unused", "nofile", "nofile,unused", "el8,nofile",
+                              "sha1") if re.search(rx, f)]
+        self.assertEqual(picked, ["el8,sha1,nofile,unused", "nofile,unused", "el8,nofile", "sha1"])
+        cleanup = pb[pb.index("    - name: Clean up (el_cleanup=true)"):]
+        self.assertLess(cleanup.index("leappexclude fix"), cleanup.index("- name: Known orphans"))
+
     def _leappfit(self, have="", pin="-", data="1.2.1"):
         """tasks/el-upgrade.sh leappfit with rpm and dnf stubbed: each build's rpm holds its repomaputils.py."""
         builds = {"1:0.25.0-2.el8.elevate.2": "2.0.0", "1:0.24.0-1.el8.elevate.5": "1.3.0",
@@ -1047,9 +1086,10 @@ esac""",
         self.assertEqual(sh("conflicts"), "python39\tpython39 python39-six\tremovable\nebtables\tiptables-ebtables\n")
         self.assertEqual(sh("vendor"), "kerio\tlibcrypt.so.1\tlibxcrypt-compat\nkerio\tlibssl.so.1.1\tcompat-openssl11\n")
         self.assertEqual(sh("piptools"), "/usr/local/bin/certbot\t/usr/bin/python3.9\n")
-        self.assertEqual(sh("keys", "8"), "gpg-pubkey-2f86d6a1-5cf7cefb\tel8,sha1,nofile\tgpg(Fedora EPEL (8))\n"
-                                          "gpg-pubkey-350d275d-6279464b\tok\tgpg(Rocky 9)\n"
-                                          "gpg-pubkey-a14fe591-578876fd\tnofile\tgpg(Zabbix old)\n"
+        # unused: no installed package is signed with it (the fixture's packages: 6d745a60 and 158b3811)
+        self.assertEqual(sh("keys", "8"), "gpg-pubkey-2f86d6a1-5cf7cefb\tel8,sha1,nofile,unused\tgpg(Fedora EPEL (8))\n"
+                                          "gpg-pubkey-350d275d-6279464b\tunused\tgpg(Rocky 9)\n"
+                                          "gpg-pubkey-a14fe591-578876fd\tnofile,unused\tgpg(Zabbix old)\n"
                                           "gpg-pubkey-158b3811-5c33874c\tel8,nofile\t"
                                           "gpg(RPM Fusion free repository for EL (8) <x@y>)\n")     # named EL (8)
         # .el8 and module+el8 builds (not .el80), the SHA-1 signed one EL9's rpm skips marked, and what else needs

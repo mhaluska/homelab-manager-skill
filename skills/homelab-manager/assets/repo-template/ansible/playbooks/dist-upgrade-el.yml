@@ -1017,9 +1017,11 @@
   become: true
   vars_files: [vars/patch-lists.yml]   # lxc_failed_units_ignore
   vars:
-    # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them
+    # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them.
+    # "+": whatever their build (leapp's own packages, some built for EL9: leapp-deps-el9; GitHub issue #266)
     hm_el_orphans: [bind-export-libs, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
-                    redhat-lsb-submod-security, spax, leapp, leapp-*, python3-leapp, elevate-release]
+                    redhat-lsb-submod-security, spax, "+leapp", "+leapp-*", "+python3-leapp", "+snactor",
+                    "+elevate-release"]
   tasks:
     - name: Check mode ends after the pre-flight
       ansible.builtin.meta: end_play
@@ -1078,9 +1080,19 @@
       changed_when: false
       when: hm_backup_file.stdout | trim | length > 0
 
+    - name: leapp's packages in dnf.conf's exclude= (leapp adds them after the upgrade)
+      ansible.builtin.script: tasks/el-upgrade.sh leappexclude
+      register: hm_leapp_exclude
+      changed_when: false
+
     - name: Clean up (el_cleanup=true)
       when: el_cleanup | default(false) | bool
       block:
+        - name: leapp's packages out of dnf.conf's exclude= (else dnf can't remove them)
+          ansible.builtin.script: tasks/el-upgrade.sh leappexclude fix
+          register: hm_leapp_exclude_fixed
+          changed_when: hm_leapp_exclude_fixed.stdout | trim | length > 0
+
         - name: Known orphans nothing needs any more
           ansible.builtin.script: >-
             tasks/el-upgrade.sh removable {{ hm_el_from }}
@@ -1097,7 +1109,9 @@
           ansible.builtin.command: dnf -y swap mailx s-nail
           when: hm_leftovers.stdout_lines | select('match', '^mailx\t') | list | length > 0
 
-        - name: GPG keys EL9 can't use (SHA-1) or that only signed EL8
+        # unused and no file of its own: imported by leapp from its vendors.d (GitHub issue #266), or from a URL;
+        # dnf imports it again when a package from that repository is installed
+        - name: GPG keys EL9 can't use (SHA-1), that only signed EL8, or that sign nothing and have no key file
           ansible.builtin.script: tasks/el-upgrade.sh keys {{ hm_el_from }}
           register: hm_keys_now
           changed_when: false
@@ -1108,7 +1122,8 @@
           vars:
             hm_old_keys: >-
               {{ hm_keys_now.stdout_lines | select | map('split')
-                 | selectattr(1, 'search', '(^|,)(sha1|el' ~ hm_el_from ~ ')(,|$)') | map(attribute=0) | list }}
+                 | selectattr(1, 'search', '(^|,)(sha1|el' ~ hm_el_from ~ ')(,|$)|(^|,)nofile,unused$')
+                 | map(attribute=0) | list }}
           when: hm_old_keys | length > 0
 
         - name: Stale copies (PowerTools repository, nsswitch.conf managed by authselect)
@@ -1408,6 +1423,12 @@
             {{ hm_el_removed.stdout_lines | default([]) | select | list
                if hm_el_removed is not skipped else 'not compared: no backup of this upgrade' }}
           gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
+          dnf_exclude: >-
+            {{ ("leapp's packages taken out of exclude= in /etc/dnf/dnf.conf: " ~ hm_leapp_exclude.stdout.split()[1:] | join(' '))
+               if hm_leapp_exclude_fixed.stdout | default('') | trim else
+               ("exclude= in /etc/dnf/dnf.conf has leapp's packages " ~ hm_leapp_exclude.stdout.split()[1:] | join(' ')
+                ~ ': el_cleanup=true takes them out (and removes the packages)')
+               if hm_leapp_exclude.stdout | trim else 'no leapp packages excluded' }}
           review_config: "{{ hm_review.stdout_lines | select | list }}"
           sshd_config: >-
             {{ 'includes sshd_config.d' if hm_sshd_include.rc == 0 else (hm_sshd_switched | default(

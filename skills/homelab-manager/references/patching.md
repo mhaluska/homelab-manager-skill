@@ -322,11 +322,14 @@ leapp/ELevate. Every option is listed in the playbook's header.
 4. After either run (or `-e el_after_only=true` on a host already on 9, without the space and pending-update
    checks): it lists the module streams and each stream package's version before and after (a major change:
    test what uses it), packages still built for EL8
-   (`.el8` and `module+el8`), each with the packages that still need it (not removable alone: install the EL9
-   package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e --nosignature
-   --nodigest <name>`, then the EL9 build), `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
-   `el_cleanup=true` (the user's yes) removes the known orphans, swaps mailx for s-nail and deletes SHA-1 and EL8
-   keys. An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
+   (`.el8`, `module+el8`, vendors' `.EL.8`), each with the packages that still need it (not removable alone: install
+   the EL9 package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e
+   --nosignature --nodigest <name>`, then the EL9 build), `removed_by_upgrade` (the backup's package list against
+   now: EPEL-only packages the upgrade dropped, to reinstall or replace), `*.rpmnew`/`*.rpmsave` files, GPG keys to
+   check, leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), pip tools and the inventory group to move the
+   host to. `el_cleanup=true` (the user's yes) takes leapp's names out of `exclude=`, removes the known orphans
+   (leapp's packages whatever their build), swaps mailx for s-nail and deletes SHA-1 and EL8 keys and keys that sign
+   no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed). An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
    …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
    `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`. It refuses when `sshd -T` of the EL9 file with that drop-in would

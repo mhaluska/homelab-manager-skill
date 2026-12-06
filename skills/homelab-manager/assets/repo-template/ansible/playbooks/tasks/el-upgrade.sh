@@ -8,7 +8,9 @@
 #                                                  ebtables TAB iptables-ebtables
 #   el-upgrade.sh vendor                           packages needing a library EL9 dropped: <pkg> TAB <lib> TAB <compat>
 #   el-upgrade.sh piptools                         /usr/local/bin scripts run by python: <path> TAB <interpreter>
-#   el-upgrade.sh keys FROM                        imported GPG keys: <nvr> TAB <flags> TAB <summary>
+#   el-upgrade.sh keys FROM                        imported GPG keys: <nvr> TAB <flags> TAB <summary>; flags: elFROM
+#                                                  (signed FROM), sha1, nofile (no /etc/pki/rpm-gpg file has it),
+#                                                  unused (no installed package is signed with it), or ok
 #   el-upgrade.sh dryrun FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
 #                                                  dnf --assumeno distro-sync against the TO repositories only, in a
 #                                                  temporary root (a copy of the rpm database and the module state the
@@ -30,6 +32,9 @@
 #   el-upgrade.sh hidden                           installed packages rpm skips (SHA-1 signed headers on TO):
 #                                                  <name> TAB <version-release.arch>
 #   el-upgrade.sh removable FROM PATTERN…          installed FROM packages matching the patterns that rpm -e --test allows
+#                                                  (+PATTERN: whatever the build)
+#   el-upgrade.sh leappexclude [fix]               exclude <name>… of leapp's packages in dnf.conf's exclude=; fix
+#                                                  takes them out
 #   el-upgrade.sh dropset REMOVES PKG…             the SHA-1 signed packages PKG… accepted for removal, with what needs
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
@@ -78,7 +83,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit|leappexclude …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -459,6 +464,10 @@ keys() {   # FROM
     [ -f "$f" ] || continue
     ids="$ids$(GNUPGHOME=$g gpg --batch --with-colons --show-keys "$f" 2>/dev/null | awk -F: '$1 == "pub" || $1 == "sub" { printf "%s ", tolower(substr($5, 9)) }')"
   done
+  # the keys installed packages are signed with (the last 8 hex digits of the key id, as gpg-pubkey's version)
+  signers=" $(rpm -qa --qf '%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n%{SIGPGP:pgpsig}\n%{SIGGPG:pgpsig}\n' 2>/dev/null |
+             sed -n 's/.*Key ID \([0-9a-fA-F]\{8,\}\).*/\1/p' | awk '{ print tolower(substr($1, length($1) - 7)) }' |
+             sort -u | tr '\n' ' ') "
   rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{VERSION}\t%{SUMMARY}\n' 2>/dev/null | grep '^gpg-pubkey' |
   while IFS="$(printf '\t')" read -r nvr ver summary; do
     flags=""
@@ -469,6 +478,7 @@ keys() {   # FROM
     esac
     if rpm -q --qf '%{DESCRIPTION}' "$nvr" 2>/dev/null | sha1_key "$g"; then flags="${flags:+$flags,}sha1"; fi
     case $ids in *" $ver "*) ;; *) flags="${flags:+$flags,}nofile" ;; esac
+    case $signers in *" $ver "*) ;; *) flags="${flags:+$flags,}unused" ;; esac
     printf '%s\t%s\t%s\n' "$nvr" "${flags:-ok}" "$summary"
   done
 }
@@ -533,10 +543,16 @@ matching() {   # NAME PATTERN…: print NAME when a shell pattern matches it
 
 removable() {   # FROM PATTERN…: the installed FROM packages matching a pattern, minus what other packages still need
   from=$1; shift
+  # +PATTERN: whatever the build (leapp's own packages, some built for EL9: leapp-deps-el9; GitHub issue #266)
+  set -f; el="" any=""
+  for p in "$@"; do case $p in +*) any="$any ${p#+}" ;; *) el="$el $p" ;; esac; done
   vis=$(visible)   # a hidden package can't be erased by name: leftovers reports it
-  cand=$(built_for "$from" | cut -f1 | while read -r n; do
-           case $vis in (*" $n "*) matching "$n" "$@" ;; esac
-         done | sort -u | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  cand=$( { if [ -n "$el" ]; then built_for "$from" | cut -f1 | while read -r n; do
+                case $vis in (*" $n "*) matching "$n" $el ;; esac
+              done; fi
+            if [ -n "$any" ]; then for n in $vis; do matching "$n" $any; done; fi; } | sort -u | tr '\n' ' ')
+  set +f
   i=0
   while [ -n "${cand% }" ] && [ $i -lt 8 ]; do
     # shellcheck disable=SC2086
@@ -733,6 +749,30 @@ leappfit() {   # FROM TO VENDOR EVR|-
   echo "installed $pick $data"
 }
 
+# leapp adds its own packages to dnf.conf's exclude= after the upgrade, so dnf can't remove them (GitHub issue #266)
+leappexclude() {   # [fix]: exclude <name>… of leapp's names there; fix takes them out, keeping the other names
+  f=$root/etc/dnf/dnf.conf
+  [ -f "$f" ] || return 0
+  t=$(mktemp "${HM_EL_TMP:-/tmp}/hm-el-dnfconf.XXXXXX")
+  trap 'rm -f "$t"' EXIT INT TERM
+  found=$(awk -v out="$t" '
+    match($0, /^[ \t]*(exclude|excludepkgs)[ \t]*=[ \t]*/) {
+      key = substr($0, 1, RLENGTH); n = split(substr($0, RLENGTH + 1), w, /[ ,\t]+/); keep = ""
+      for (i = 1; i <= n; i++) {
+        if (w[i] == "") continue
+        if (w[i] ~ /^(snactor|leapp|python3-leapp|leapp-.*)$/) { found = found " " w[i]; continue }
+        keep = keep (keep == "" ? "" : ",") w[i]
+      }
+      if (keep != "") print key keep > out
+      next
+    }
+    { print > out }
+    END { if (found != "") print "exclude" found }' "$f")
+  [ -n "$found" ] || return 0
+  echo "$found"
+  if [ "${1:-}" = fix ]; then cat "$t" > "$f"; fi
+}
+
 modules() {
   for f in "$root"/etc/dnf/modules.d/*.module; do
     [ -f "$f" ] || continue
@@ -763,5 +803,6 @@ case $mode in
   sync) [ $# -ge 2 ] || usage; sync "$@" ;;
   leapp) [ $# -ge 2 ] || usage; case $1 in preupgrade|upgrade) leapp_run "$@" ;; *) usage ;; esac ;;
   leappfit) [ $# -ge 4 ] || usage; leappfit "$@" ;;
+  leappexclude) leappexclude "$@" ;;
   *) usage ;;
 esac
