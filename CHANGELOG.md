@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.10 — 2026-12-06
 
 Release upgrades now notice services they left disabled or stopped, not only failed ones.
 
