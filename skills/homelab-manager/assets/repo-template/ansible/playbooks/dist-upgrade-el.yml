@@ -1078,13 +1078,15 @@
       failed_when: false
 
     # The kept EL8 sshd_config lacks `Include /etc/ssh/sshd_config.d/*.conf`, so the EL9 crypto policy drop-in is
-    # not applied. el_sshd_config=rpmnew switches to the EL9 file, but only when the settings Ansible logs in with
-    # (port, addresses, key authentication) stay the same and sshd_config has no Match block. Every other login or
-    # forwarding setting the EL9 file would change (password and keyboard-interactive logins, root login,
-    # Allow/Deny users and groups, X11 and TCP forwarding, …; ciphers, MACs and key exchange only when sshd_config
-    # set them) keeps its EL8 value in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf, read before EL9's 50-redhat.conf
-    # (`X11Forwarding yes`). `sshd -T` must show those values before sshd is reloaded, else the EL8 file comes back
-    # (GitHub issue #266: the switch had turned password logins back on).
+    # not applied. el_sshd_config=rpmnew switches to the EL9 file. Every login or forwarding setting the EL9 file would
+    # change (password and keyboard-interactive logins, root login, Allow/Deny users and groups, X11 and TCP
+    # forwarding, …) keeps its EL8 value in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf, read before EL9's
+    # 50-redhat.conf (`X11Forwarding yes`); so do the settings Ansible logs in with (port, addresses, address family,
+    # key authentication) and ciphers, MACs and key exchange, when sshd_config set them. The switch is refused when
+    # `sshd -T` of the EL9 file with the kept values (read from a copy, nothing written to /etc/ssh) would still log in
+    # differently, or sshd_config has a Match block; after it, `sshd -T` must show the kept and login values before
+    # sshd is reloaded, else the EL8 file comes back (GitHub issue #266: the switch had turned password logins back
+    # on; an `AddressFamily inet` refused it on every host).
     - name: Switch to the EL9 sshd_config (el_sshd_config=rpmnew)
       when:
         - (el_sshd_config | default('keep')) == 'rpmnew'
@@ -1094,11 +1096,21 @@
           ansible.builtin.shell: |
             set -e
             [ -f /etc/ssh/sshd_config.rpmnew ] || { echo missing; exit 0; }
-            keys='{{ hm_sshd_keys }}|ciphers|macs|kexalgorithms'
-            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | grep -Ei "^($keys) " | sort > /root/hm-sshd.old
-            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | grep -Ei "^($keys) " | sort > /root/hm-sshd.new
-            diff /root/hm-sshd.old /root/hm-sshd.new | sed -n 's/^< /old /p; s/^> /new /p' || true
-            rm -f /root/hm-sshd.old /root/hm-sshd.new
+            t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+            {{ hm_sshd_sh }}
+            kept > "$t/keep"
+            # how Ansible would log in after the switch: the EL9 file with a copy of sshd_config.d that has the kept file
+            mkdir "$t/d"
+            cp /etc/ssh/sshd_config.d/*.conf "$t/d/" 2>/dev/null || true
+            cp "$t/keep" "$t/d/01-hm-el8-kept.conf"
+            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | logins > "$t/login.old"
+            sed "s|/etc/ssh/sshd_config\.d/|$t/d/|g" /etc/ssh/sshd_config.rpmnew | sshd -T -f /dev/stdin 2>/dev/null |
+              logins > "$t/login.new"
+            diff "$t/login.old" "$t/login.new" | sed -n 's/^< /old /p; s/^> /new /p' || true
+            # the crypto settings the EL9 policy changes
+            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | grep -Ei '^(ciphers|macs|kexalgorithms) ' | sort > "$t/c.old" || true
+            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | grep -Ei '^(ciphers|macs|kexalgorithms) ' | sort > "$t/c.new" || true
+            comm -13 "$t/c.old" "$t/c.new" | sed 's/^/crypto /'
             n=$(grep -Eic '^[[:space:]]*Match[[:space:]]' /etc/ssh/sshd_config || true)
             [ "$n" = 0 ] || echo "old match ($n blocks in sshd_config the EL9 file does not have)"
           register: hm_sshd_diff
@@ -1107,46 +1119,32 @@
         - name: Switch, keeping the EL8 values of the settings it would change
           ansible.builtin.shell: |
             set -e
-            keys='{{ hm_sshd_keep_keys }}'
-            # ciphers, MACs, key exchange: kept only when sshd_config set them (else EL8's policy, now EL9's)
-            set_here=$(grep -Eio '^[[:space:]]*(ciphers|macs|kexalgorithms)[[:space:]]' /etc/ssh/sshd_config |
-                       awk '{ print tolower($1) }' | sort -u | paste -sd '|' - || true)
-            [ -z "$set_here" ] || keys="$keys|$set_here"
-            # OpenSSH 8.0 (EL8) disables keyboard-interactive logins when either keyword says no; 8.7 (EL9) knows
-            # ChallengeResponseAuthentication only as an alias and prints KbdInteractiveAuthentication
-            norm() {
-              grep -Ei "^($keys) " | awk '
-                $1 == "challengeresponseauthentication" { if ($2 == "no") cr = 1; next }
-                $1 == "kbdinteractiveauthentication" { k = $2; next }
-                { print }
-                END { if (k != "" || cr) print "kbdinteractiveauthentication " (cr ? "no" : k) }' | sort -u
-            }
-            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | norm > /root/hm-sshd.old
-            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | norm > /root/hm-sshd.new
-            comm -23 /root/hm-sshd.old /root/hm-sshd.new > /root/hm-sshd.keep
+            t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+            {{ hm_sshd_sh }}
+            kept > "$t/keep"
+            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | logins > "$t/login.old"
             cp -p /etc/ssh/sshd_config {{ hm_sshd_old }}
-            if [ -s /root/hm-sshd.keep ]; then
+            if [ -s "$t/keep" ]; then
               mkdir -p /etc/ssh/sshd_config.d
               { echo '# homelab-infrastructure (dist-upgrade-el.yml): the EL{{ hm_el_from }} sshd_config values the EL{{ target_release }} file would change.'
                 echo '# Read before the distribution files; change them with sshd-settings.yml or ssh-keys-only.yml.'
-                cat /root/hm-sshd.keep; } > {{ hm_sshd_kept }}
+                cat "$t/keep"; } > {{ hm_sshd_kept }}
               chmod 600 {{ hm_sshd_kept }}
             fi
             cp /etc/ssh/sshd_config.rpmnew /etc/ssh/sshd_config
-            if sshd -t && sshd -T 2>/dev/null | norm > /root/hm-sshd.now &&
-               [ -z "$(comm -23 /root/hm-sshd.keep /root/hm-sshd.now)" ]; then
+            sshd -T 2>/dev/null > "$t/now" || true
+            lost=$( { norm "$keys" < "$t/now" | comm -23 "$t/keep" -; logins < "$t/now" | comm -23 "$t/login.old" -; } |
+                    paste -sd ',' -)
+            if sshd -t && [ -s "$t/now" ] && [ -z "$lost" ] && logins < "$t/now" | cmp -s - "$t/login.old"; then
               rm -f /etc/ssh/sshd_config.rpmnew
               systemctl reload sshd
-              sed 's/^/kept /' /root/hm-sshd.keep
-              rc=0
+              sed 's/^/kept /' "$t/keep"
             else
-              echo "sshd -t or the kept values failed: $(comm -23 /root/hm-sshd.keep /root/hm-sshd.now 2>/dev/null | paste -sd ',' -)" >&2
+              echo "sshd -t or the kept values failed: $lost" >&2
               cp -p {{ hm_sshd_old }} /etc/ssh/sshd_config
               rm -f {{ hm_sshd_kept }}
-              rc=1
+              exit 1
             fi
-            rm -f /root/hm-sshd.old /root/hm-sshd.new /root/hm-sshd.keep /root/hm-sshd.now
-            exit $rc
           when: hm_sshd_risky | length == 0 and 'missing' not in hm_sshd_diff.stdout
           register: hm_sshd_done
 
@@ -1164,7 +1162,7 @@
       vars:
         hm_sshd_old: "/root/sshd_config.el{{ hm_el_from }}-{{ now().strftime('%Y%m%d') }}"
         hm_sshd_kept: /etc/ssh/sshd_config.d/01-hm-el8-kept.conf
-        # the settings Ansible logs in with: a change refuses the switch
+        # the settings Ansible logs in with: kept when sshd_config sets them; a change that remains refuses the switch
         hm_sshd_login_keys: port|listenaddress|addressfamily|authorizedkeysfile|pubkeyauthentication
         # the others that decide who logs in and what a session may do: their EL8 values are kept
         hm_sshd_keep_keys: "{{ hm_sshd_keep_list | join('|') }}"
@@ -1174,13 +1172,37 @@
                             allowstreamlocalforwarding, permittunnel, gatewayports, gssapiauthentication,
                             hostbasedauthentication, usepam, maxauthtries, logingracetime, clientaliveinterval,
                             clientalivecountmax]
-        hm_sshd_keys: "{{ hm_sshd_login_keys }}|{{ hm_sshd_keep_keys }}"
+        # shared by the check and the switch: kept() prints the EL8 values the EL9 file would change
+        hm_sshd_sh: |
+          keys='{{ hm_sshd_keep_keys }}'
+          login='{{ hm_sshd_login_keys }}'
+          # login settings, ciphers, MACs, key exchange: kept only when sshd_config set them (else EL9's defaults)
+          set_here=$(grep -Eio "^[[:space:]]*($login|ciphers|macs|kexalgorithms)[[:space:]]" /etc/ssh/sshd_config |
+                     awk '{ print tolower($1) }' | sort -u | paste -sd '|' - || true)
+          [ -z "$set_here" ] || keys="$keys|$set_here"
+          # OpenSSH 8.0 (EL8) disables keyboard-interactive logins when either keyword says no; 8.7 (EL9) knows
+          # ChallengeResponseAuthentication only as an alias and prints KbdInteractiveAuthentication
+          norm() {
+            grep -Ei "^($1) " | awk '
+              $1 == "challengeresponseauthentication" { if ($2 == "no") cr = 1; next }
+              $1 == "kbdinteractiveauthentication" { k = $2; next }
+              { print }
+              END { if (k != "" || cr) print "kbdinteractiveauthentication " (cr ? "no" : k) }' | sort -u
+          }
+          logins() { grep -Ei "^($login) " | sort || true; }
+          # every EL8 value of a keyword the EL9 file changes (ListenAddress can have several)
+          kept() {
+            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | norm "$keys" > "$t/old"
+            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | norm "$keys" > "$t/new"
+            differ=$(comm -3 "$t/old" "$t/new" | awk '{ print $1 }' | sort -u | paste -sd '|' -)
+            [ -z "$differ" ] || grep -Ei "^($differ) " "$t/old" || true
+          }
         hm_sshd_risky: >-
           {{ hm_sshd_diff.stdout_lines | default([])
              | select('match', '(?i)^(old|new) (' ~ hm_sshd_login_keys ~ '|match) ')
              | list }}
         hm_sshd_crypto: >-
-          {{ hm_sshd_diff.stdout_lines | default([]) | select('match', '(?i)^new (ciphers|macs|kexalgorithms) ')
+          {{ hm_sshd_diff.stdout_lines | default([]) | select('match', '(?i)^crypto ')
              | map('split') | map(attribute=1) | unique
              | reject('in', hm_sshd_done.stdout_lines | default([]) | map('split') | map(attribute=1) | list) | list }}
 

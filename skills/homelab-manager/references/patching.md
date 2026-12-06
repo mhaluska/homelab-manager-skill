@@ -319,10 +319,12 @@ leapp/ELevate. Every option is listed in the playbook's header.
    package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e --nosignature
    --nodigest <name>`, then the EL9 build), `*.rpmnew`/`*.rpmsave` files, GPG keys to check, pip tools and the inventory group to move the host to.
    `el_cleanup=true` (the user's yes) removes the known orphans, swaps mailx for s-nail and deletes SHA-1 and EL8
-   keys. An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file
-   only when port, addresses and key settings stay the same and it has no `Match` block. The EL8 values of the
-   other login settings it would change (password logins, root login, Allow/Deny, X11 forwarding, …) are kept in
-   `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`, checked with `sshd -T` before sshd reloads. Then `health_services`, the stopped services, no
+   keys. An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
+   The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
+   …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
+   `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`. It refuses when `sshd -T` of the EL9 file with that drop-in would
+   still change the port, addresses or key settings (a drop-in read first overrides it, or the EL8 value was only a
+   default), or `sshd_config` has a `Match` block; after the switch `sshd -T` must show them before sshd reloads. Then `health_services`, the stopped services, no
    new failed units and the listening ports compared with before (a missing port is awaited up to
    `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).
