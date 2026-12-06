@@ -312,7 +312,9 @@ leapp/ELevate. Every option is listed in the playbook's header.
    transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
    EL 9, `sshd -t` and the reboot.
 3. A VM: the first run without `--check` installs ELevate and runs `leapp preupgrade`; report its inhibitors and
-   high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). Then
+   high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). `errors` mean
+   an actor failed and leapp's checks did not all run (leapp 0.21 marks them only in `leapp-report.txt`): the run
+   fails, and `leapp_upgrade=true` refuses until a pre-upgrade run without errors. Then
    `-e leapp_upgrade=true` (the user's yes): snapshot, backup, `leapp upgrade`, the reboot into the upgrade
    (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
 4. After either run (or `-e el_after_only=true` on a host already on 9, without the space and pending-update

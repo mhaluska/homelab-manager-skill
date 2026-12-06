@@ -524,6 +524,8 @@
           removed_before_the_upgrade: "{{ hm_el_hidden_rm }}"
           leapp: >-
             {{ ('installed' if hm_leapp_installed.rc | default(1) == 0 else 'not installed: the run without --check installs ELevate')
+               ~ ('; errors of the last report (its checks did not finish): ' ~ hm_leapp_errors | join(' | ')
+                  if hm_leapp_errors | default([]) else '')
                ~ ('; inhibitors of the last report: ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors | default([]) else '')
                if hm_el_method == 'leapp' and hm_el_state == 'el8' else 'n/a' }}
 
@@ -816,6 +818,17 @@
     - name: Before the upgrade itself
       when: hm_leapp_phase == 'upgrade'
       block:
+        - name: The last leapp report (its errors refuse the upgrade)
+          ansible.builtin.include_tasks: tasks/leapp-report.yml
+
+        - name: The last pre-upgrade check finished (no leapp errors)
+          ansible.builtin.assert:
+            that: hm_leapp_errors | length == 0
+            fail_msg: >-
+              The last leapp report has errors, so leapp's checks did not all run: {{ hm_leapp_errors | join(' | ') }}.
+              Fix them and run the pre-upgrade check again (without -e leapp_upgrade=true) before upgrading.
+            quiet: true
+
         - name: Failed systemd units before the upgrade
           ansible.builtin.include_tasks: tasks/failed-units.yml
           vars:
@@ -882,15 +895,20 @@
 
     - name: The leapp report
       ansible.builtin.include_tasks: tasks/leapp-report.yml
+      vars:
+        hm_leapp_log_phase: "{{ hm_leapp_phase }}"
 
     - name: Pre-upgrade report (nothing on the system was upgraded)
       ansible.builtin.debug:
         msg:
+          errors: "{{ hm_leapp_errors }}"
           inhibitors: "{{ hm_leapp_inhibitors }}"
           high_risk: "{{ hm_leapp_high }}"
           report: /var/log/leapp/leapp-report.txt
           next: >-
-            {{ 'Fix each inhibitor (or answer it: -e leapp_answers=<section.key=value>) and run again.'
+            {{ 'leapp did not finish its checks (an error stopped them, so the inhibitors may be incomplete): fix the errors and run again.'
+               if hm_leapp_errors | length > 0 else
+               'Fix each inhibitor (or answer it: -e leapp_answers=<section.key=value>) and run again.'
                if hm_leapp_inhibitors | length > 0 else
                "No inhibitors: after the user's yes, run again with -e leapp_upgrade=true." }}
       when: hm_leapp_phase == 'preupgrade'
@@ -899,6 +917,16 @@
       ansible.builtin.assert:
         that: hm_leapp_report
         fail_msg: "leapp {{ hm_leapp_phase }} wrote no report: see /var/log/hm-dist-upgrade.log on {{ inventory_hostname }}."
+
+    # an error means some of leapp's checks never ran: not a pre-upgrade that passed (GitHub issue #266)
+    - name: The pre-upgrade check finished (no leapp errors)
+      ansible.builtin.assert:
+        that: hm_leapp_errors | length == 0
+        fail_msg: >-
+          leapp preupgrade did not finish its checks: {{ hm_leapp_errors | join(' | ') }}. Fix them and run again
+          (without -e leapp_upgrade=true); see /var/log/leapp/leapp-report.txt.
+        quiet: true
+      when: hm_leapp_phase == 'preupgrade'
 
     - name: The pre-upgrade run ends here
       ansible.builtin.meta: end_host
@@ -909,9 +937,10 @@
         that:
           - "'Result=success' in hm_el_unit.stdout_lines | map('trim')"
           - hm_leapp_inhibitors | length == 0
+          - hm_leapp_errors | length == 0
         fail_msg: >-
           leapp upgrade stopped ({{ hm_el_unit.stdout_lines | default([]) | map('trim') | join(' ') }}){{
-          ': ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors else '' }}. Nothing was upgraded and the VM was
+          ': ' ~ (hm_leapp_errors + hm_leapp_inhibitors) | join(' | ') if hm_leapp_errors + hm_leapp_inhibitors else '' }}. Nothing was upgraded and the VM was
           not rebooted: see /var/log/leapp/leapp-report.txt and /var/log/hm-dist-upgrade.log.
 
     # leapp boots into its upgrade initramfs, runs the transaction there (no SSH) and boots EL9.

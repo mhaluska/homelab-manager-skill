@@ -1440,6 +1440,64 @@ esac
                 self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
         self.assertEqual(len(takes), 21)
 
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_leapp_report_errors(self):  # GitHub issue #266: an actor error read as "no inhibitors"
+        tasks = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/leapp-report.yml").read_text()
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "tasks").mkdir()
+        (d / "tasks/leapp-report.yml").write_text(tasks.replace("/var/log/leapp", str(d)))
+        (d / "t.yml").write_text(textwrap.dedent(f"""\
+            - hosts: localhost
+              gather_facts: false
+              tasks:
+                - ansible.builtin.include_tasks: tasks/leapp-report.yml
+                - ansible.builtin.copy:
+                    dest: {d}/out.json
+                    content: "{{{{ {{'errors': hm_leapp_errors, 'inhibitors': hm_leapp_inhibitors,
+                                    'high': hm_leapp_high, 'report': hm_leapp_report}} | to_json }}}}"
+            """))
+        repomap = "The repository mapping file is invalid: The obtained repomap data has unsupported version of format. Get 1.2.1 required 2.0.0"
+
+        def run(entries, txt, phase="", log=""):
+            (d / "leapp-report.json").write_text(json.dumps({"entries": entries}))
+            (d / "leapp-report.txt").write_text(txt)
+            if log:
+                (d / f"leapp-{phase}.log").write_text(log)
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml")]
+                               + (["-e", f"hm_leapp_log_phase={phase}"] if phase else []),
+                               capture_output=True, text=True, cwd=d, timeout=120, stdin=subprocess.DEVNULL,
+                               env={**os.environ, "ANSIBLE_NOCOLOR": "1"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads((d / "out.json").read_text())
+
+        # leapp 0.21: the error entries have no flags and no groups; only the text report says "(error)"
+        err = {"severity": "high", "flags": [], "title": repomap, "actor": "vendor_repositories_mapping", "tags": []}
+        txt = "".join(f"Risk Factor: high (error)\nTitle: {repomap}\nSummary: x\nKey: k\n" + "-" * 40 + "\n" for _ in (1, 2))
+        out = run([err, dict(err, actor="target_content_resolver")], txt)
+        self.assertEqual(out, {"errors": [repomap], "inhibitors": [], "high": [], "report": True})
+        # newer leapp: groups name it; an inhibitor and an ordinary high-risk entry stay what they are
+        out = run([{"severity": "high", "groups": ["error"], "title": "Actor failed"},
+                   {"severity": "high", "groups": ["inhibitor"], "title": "Missing required answers in the answer file"},
+                   {"severity": "high", "flags": [], "title": "Packages not signed by Red Hat found on the system"}],
+                  "Risk Factor: high (inhibitor)\nTitle: Missing required answers in the answer file\n" + "-" * 40 + "\n"
+                  "Risk Factor: high\nTitle: Packages not signed by Red Hat found on the system\n")
+        self.assertEqual(out["errors"], ["Actor failed"])
+        self.assertEqual(out["inhibitors"], ["Missing required answers in the answer file"])
+        self.assertEqual(out["high"], ["Packages not signed by Red Hat found on the system"])
+        # right after a run: an interrupted workflow is an error even without one in the report
+        out = run([], "", phase="preupgrade", log="INFO leapp.workflow: Workflow interrupted due to the FailPhase error policy\n")
+        self.assertEqual(out["errors"], [f"leapp interrupted its preupgrade workflow (an actor failed): see "
+                                         f"{d}/leapp-preupgrade.log"])          # /var/log/leapp in the template
+        out = run([], "")                                                    # the last report only: no log read
+        self.assertEqual(out["errors"], [])
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        vm = pb[pb.index("- name: EL release upgrade of a VM (leapp/ELevate)"):]
+        before = vm[vm.index("    - name: Before the upgrade itself"):vm.index("        - name: Snapshot\n")]
+        self.assertIn("that: hm_leapp_errors | length == 0", before)          # leapp_upgrade=true refuses
+        self.assertIn("hm_leapp_log_phase: \"{{ hm_leapp_phase }}\"", vm)
+        self.assertIn("- hm_leapp_errors | length == 0", vm[vm.index("    - name: leapp upgrade succeeded"):])
+
     def _el_pg_check(self, version, reindex, two_dbs=True, refresh_fails=False, reindex_fails=False):
         """dist-upgrade-el.yml's PostgreSQL collation step with rpm, systemctl and runuser stubbed (GitHub #266).
 

@@ -1,7 +1,11 @@
 # Read-only: the leapp report of dist-upgrade-el.yml (GitHub issue #266), /var/log/leapp/leapp-report.json, which
 # `leapp preupgrade` and `leapp upgrade` write. Sets hm_leapp_report (whether there is one), hm_leapp_inhibitors
-# (what stops the upgrade, each with leapp's hints and the command it suggests) and hm_leapp_high (high-severity
-# entries that don't stop it). Both lists are empty without a report.
+# (what stops the upgrade, each with leapp's hints and the command it suggests), hm_leapp_errors (an actor failed,
+# so leapp's checks did not all run: the upgrade must not go ahead) and hm_leapp_high (high-severity entries that
+# don't stop it). The lists are empty without a report.
+# leapp 0.21 marks an error entry only in leapp-report.txt (`Risk Factor: high (error)`), not in the JSON's groups or
+# flags (GitHub issue #266). With hm_leapp_log_phase (preupgrade|upgrade, right after leapp ran), a workflow leapp
+# interrupted in that phase is an error too.
 - name: Leapp report
   ansible.builtin.slurp:
     src: /var/log/leapp/leapp-report.json
@@ -9,12 +13,39 @@
   failed_when: false
   check_mode: false
 
-- name: Inhibitors and high-risk findings of the leapp report
+- name: Errors of the leapp report (leapp-report.txt) and an interrupted workflow
+  ansible.builtin.shell: |
+    f=/var/log/leapp/leapp-report.txt
+    if [ -f "$f" ]; then
+      awk '/^Risk Factor: .*[(]error[)]/ { e = 1; next }
+           e && /^Title: / { sub(/^Title: /, ""); print "title " $0; e = 0 }
+           /^------/ { e = 0 }' "$f" | sort -u
+    fi
+    phase=${HM_LEAPP_PHASE:-}
+    if [ -n "$phase" ] && grep -q 'Workflow interrupted due to the FailPhase error policy' "/var/log/leapp/leapp-$phase.log" 2>/dev/null; then
+      echo interrupted
+    fi
+    true
+  environment:
+    HM_LEAPP_PHASE: "{{ hm_leapp_log_phase | default('') }}"
+  register: hm_leapp_txt
+  changed_when: false
+  check_mode: false
+
+- name: Inhibitors, errors and high-risk findings of the leapp report
   ansible.builtin.set_fact:
     hm_leapp_report: "{{ hm_leapp_raw.content is defined }}"
     hm_leapp_inhibitors: "{{ hm_leapp_lines | selectattr('inhibitor') | map(attribute='text') | list }}"
-    hm_leapp_high: "{{ hm_leapp_lines | rejectattr('inhibitor') | selectattr('high') | map(attribute='text') | list }}"
+    hm_leapp_errors: >-
+      {{ (hm_leapp_lines | selectattr('error') | map(attribute='text') | list
+          + (['leapp interrupted its ' ~ hm_leapp_log_phase | default('') ~ ' workflow (an actor failed): see /var/log/leapp/leapp-'
+              ~ hm_leapp_log_phase | default('') ~ '.log'] if 'interrupted' in hm_leapp_txt.stdout_lines else [])) | unique | list }}
+    hm_leapp_high: >-
+      {{ hm_leapp_lines | rejectattr('inhibitor') | rejectattr('error') | selectattr('high')
+         | map(attribute='text') | list }}
   vars:
+    hm_leapp_error_titles: >-
+      {{ hm_leapp_txt.stdout_lines | select('match', '^title ') | map('regex_replace', '^title ', '') | list }}
     hm_leapp_entries: >-
       {{ (hm_leapp_raw.content | b64decode | from_json).entries | default([]) if hm_leapp_raw.content is defined else [] }}
     hm_leapp_lines: >-
@@ -25,6 +56,8 @@
         {%- set cmds = rem | selectattr('type', 'equalto', 'command') | map(attribute='context') | map('join', ' ') | list -%}
         {%- set _ = out.append({
               'inhibitor': 'inhibitor' in (e.groups | default([]) + e.flags | default([])),
+              'error': 'error' in (e.groups | default([]) + e.flags | default([]))
+                       or e.title | default('?') in hm_leapp_error_titles,
               'high': e.severity | default('') == 'high',
               'text': e.title | default('?') ~ ((': ' ~ hints | join(' ')) if hints else '')
                       ~ ((' — run: ' ~ cmds | join('; ')) if cmds else '')}) -%}
