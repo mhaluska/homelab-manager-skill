@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades and for the autoremove count on EL hosts: the PostgreSQL collation
+refresh really refreshes, the switch to the EL9 `sshd_config` keeps `AddressFamily`, and `check-updates.yml` counts
+only what `dnf autoremove` would remove.
+
+### Improved
+- **The EL9 `sshd_config` switch keeps your address family, listen addresses and port.** With `el_sshd_config=rpmnew`
+  an `AddressFamily inet` (or a `ListenAddress` or `Port` set in `sshd_config`) refused the switch on every host. Those
+  EL8 values now go to `01-hm-el8-kept.conf` too, and the switch is refused only when SSH would still log in
+  differently with them in place. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7463268112))
+
+### Fixed
+- **The PostgreSQL collation refresh is really done.** `-e el_pg_reindex=true` reported "collation version refreshed"
+  while psql had rejected the statements, so `datcollversion` stayed at 2.28. Now each statement runs, errors are
+  reported, and the result says "refreshed" only when no database is left with the old version.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7462463995))
+- **`autoremovable` counts what `dnf autoremove` really removes.** On EL hosts the count included packages dnf
+  protects (EL9's `grub2-tools-minimal` and what it needs). `check-updates.yml` and `patch-linux.yml` now use dnf's
+  own answer; the kept ones are listed under `autoremove_kept`. ([#282](https://github.com/mhaluska/homelab-manager-skill/issues/282))
+
 ## 0.77.6 — 2026-12-06
 
 Database servers get looked after in a Rocky Linux or AlmaLinux 8 → 9 upgrade, and playbooks no longer report
