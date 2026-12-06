@@ -938,6 +938,41 @@ esac
                                        input="y\n").stdout   # what a prompt would read, unless the script closes stdin
         return root, log, sh
 
+    def _el_rpm(self, installed, provides=()):
+        """tasks/el-upgrade.sh with an rpm stub: installed is name → version-release.arch."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        rows = "".join(f"{n}\\t{v}\\n" for n, v in installed.items())
+        (d / "rpm").write_text(f"""#!/bin/sh
+case "$*" in
+  *--whatprovides*) for a; do last=$a; done; case " {' '.join(provides)} " in *" $last "*) exit 0 ;; esac; exit 1 ;;
+  *"%{{NAME}}\\t"*) printf '{rows}' ;;
+  *"%{{NAME}} "*) printf '%s ' {' '.join(installed)} ;;
+  *"-e --test"*) exit 0 ;;
+esac
+""")
+        (d / "rpm").chmod(0o755)
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        return d, lambda *a: subprocess.run(["sh", str(script), *a], capture_output=True, text=True, check=True,
+                                            stdin=subprocess.DEVNULL, timeout=30,
+                                            env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}).stdout
+
+    def test_el_upgrade_vendor_el8_spelling(self):  # GitHub issue #266: rudder-agent 8.3.13-1.EL.8
+        d, sh = self._el_rpm({"rudder-agent": "8.3.13-1.EL.8.x86_64", "zabbix-agent2": "7.0.1-release1.el8.x86_64",
+                              "nodejs": "1:20.19.2-1.module+el8.10.0+1956+8bd5d1d4.x86_64", "bash": "5.1.8-9.el9.x86_64",
+                              "foo": "1.0-1.el80.x86_64", "kernel": "4.18.0-553.el8_10.x86_64"})
+        self.assertEqual([l.split("\t")[0] for l in sh("leftovers", "8").splitlines()],
+                         ["kernel", "nodejs", "rudder-agent", "zabbix-agent2"])          # not .el80, not el9
+
+    def test_el_upgrade_removed_by_upgrade(self):  # GitHub issue #266: leapp lists removals only in its log
+        d, sh = self._el_rpm({"bash": "5.1.8-9.el9.x86_64", "python3-slip-dbus-new": "1-1.el9.noarch"},
+                             provides=["python3-slip-dbus"])
+        (d / "list").write_text("bash-4.4.20-5.el8.x86_64\nborgbackup-1.2.8-1.el8.x86_64\npython3-llfuse-1.4.1-1.el8.x86_64\n"
+                                "python3-slip-dbus-0.6.4-13.el8.noarch\nredhat-lsb-core-4.1-47.el8.x86_64\n"
+                                "gpg-pubkey-6d745a60-60287f36.(none)\n")
+        self.assertEqual(sh("removed", str(d / "list"), "redhat-lsb-core", "leapp-*").split(),
+                         ["borgbackup", "python3-llfuse"])   # kept, provided by another package, a known orphan: not
+
     def _leappfit(self, have="", pin="-", data="1.2.1"):
         """tasks/el-upgrade.sh leappfit with rpm and dnf stubbed: each build's rpm holds its repomaputils.py."""
         builds = {"1:0.25.0-2.el8.elevate.2": "2.0.0", "1:0.24.0-1.el8.elevate.5": "1.3.0",

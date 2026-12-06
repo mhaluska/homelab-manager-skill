@@ -1069,6 +1069,15 @@
       register: hm_hidden
       changed_when: false
 
+    # what the transaction removed (leapp lists it only in its log; GitHub issue #266): the backup's package list
+    - name: Packages the upgrade removed (the backup's package list against now)
+      ansible.builtin.script: >-
+        tasks/el-upgrade.sh removed {{ (hm_backup_file.stdout | trim | regex_replace('\.tar\.gz$', '') ~ '.packages') | quote }}
+        {{ el_orphans | default(hm_el_orphans, true) | map('regex_replace', '^\+', '') | map('quote') | join(' ') }}
+      register: hm_el_removed
+      changed_when: false
+      when: hm_backup_file.stdout | trim | length > 0
+
     - name: Clean up (el_cleanup=true)
       when: el_cleanup | default(false) | bool
       block:
@@ -1395,6 +1404,9 @@
                 ~ 'rpm -e --nosignature --nodigest <name>, then install their EL9 builds')
                if hm_hidden.stdout_lines | select | list else 'none' }}
           removed: "{{ (hm_removable.stdout_lines | default([]) | select | list) + (hm_stale.stdout_lines | default([])) }}"
+          removed_by_upgrade: >-
+            {{ hm_el_removed.stdout_lines | default([]) | select | list
+               if hm_el_removed is not skipped else 'not compared: no backup of this upgrade' }}
           gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
           review_config: "{{ hm_review.stdout_lines | select | list }}"
           sshd_config: >-

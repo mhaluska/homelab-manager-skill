@@ -22,9 +22,11 @@
 #                                                  <download MB> TAB <installed size change MB>. RETIRED: comma-separated
 #                                                  TO streams past their end of support (nodejs:20); CHOOSE: streams the
 #                                                  user picked (el_module_streams, nodejs:22)
-#   el-upgrade.sh leftovers FROM                   packages still built for FROM (.el8, module+el8): <name> TAB
+#   el-upgrade.sh leftovers FROM                   packages still built for FROM (.el8, module+el8, .EL.8): <name> TAB
 #                                                  <version-release.arch> TAB <note>: hidden (SHA-1 signed header TO's rpm
 #                                                  skips), needed by <pkg>… (other installed packages need it), or empty
+#   el-upgrade.sh removed PACKAGES [PATTERN…]     packages of the backup's list (PACKAGES) gone now and not provided
+#                                                  by another package, the known orphans (PATTERN) aside
 #   el-upgrade.sh hidden                           installed packages rpm skips (SHA-1 signed headers on TO):
 #                                                  <name> TAB <version-release.arch>
 #   el-upgrade.sh removable FROM PATTERN…          installed FROM packages matching the patterns that rpm -e --test allows
@@ -76,7 +78,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removable|review|prepare|sync|leapp|leappfit …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -474,9 +476,10 @@ keys() {   # FROM
 visible() { printf ' %s ' "$(rpm -qa --qf '%{NAME} ' 2>/dev/null)"; }   # the names rpm lists (not the skipped headers)
 
 # every package built for FROM: .el8, .el8_10, module+el8.10.0+…; --nosignature: also the ones TO's rpm skips
+# a FROM build: .el8, module+el8, el8_10, and vendors' own spelling .EL.8 (rudder-agent 8.3.13-1.EL.8, GitHub #266)
 built_for() {
   rpm -qa --nosignature --nodigest --qf '%{NAME}\t%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null |
-    awk -F'\t' -v re="[.+]el$1([._+]|\$)" '$1 != "gpg-pubkey" && $2 ~ re' | sort -u
+    awk -F'\t' -v re="[.+]el[.]?$1([._+]|\$)" '$1 != "gpg-pubkey" && tolower($2) ~ re' | sort -u
 }
 
 leftovers() {   # FROM
@@ -493,6 +496,20 @@ leftovers() {   # FROM
       *) note=hidden ;;
     esac
     printf '%s\t%s\t%s\n' "$n" "$v" "$note"
+  done
+}
+
+# the packages of the backup's list (name-version-release.arch per line) that are gone, unless another package
+# provides the name now (obsoleted or renamed) or a PATTERN (the known orphans the clean-up removes) matches it
+removed() {   # PACKAGES PATTERN…
+  list=$1; shift
+  now=" $(rpm -qa --nosignature --nodigest --qf '%{NAME} ' 2>/dev/null) "
+  nevra_name < "$list" | sort -u | while read -r n; do
+    case $n in gpg-pubkey|'') continue ;; esac
+    case $now in *" $n "*) continue ;; esac
+    [ $# -gt 0 ] && [ -n "$(matching "$n" "$@")" ] && continue
+    rpm -q --whatprovides "$n" >/dev/null 2>&1 && continue
+    echo "$n"
   done
 }
 
@@ -738,6 +755,7 @@ case $mode in
   dryrun) [ $# -ge 4 ] || usage; dryrun "$@" ;;
   leftovers) [ $# -ge 1 ] || usage; leftovers "$1" ;;
   hidden) hidden ;;
+  removed) [ $# -ge 1 ] || usage; removed "$@" ;;
   removable) [ $# -ge 2 ] || usage; removable "$@" ;;
   dropset) [ $# -ge 2 ] || usage; dropset "$@" ;;
   review) [ $# -ge 1 ] || usage; review "$1" ;;
