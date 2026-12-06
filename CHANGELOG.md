@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.7 — 2026-12-06
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades and for the autoremove count on EL hosts: the PostgreSQL collation
 refresh really refreshes, the switch to the EL9 `sshd_config` keeps `AddressFamily`, and `check-updates.yml` counts
