@@ -108,6 +108,8 @@ For every request, in this order. Skip steps that don't apply, but never skip 4�
 
 Prefer idempotent operations: declarative OpenTofu and Ansible over imperative CLI calls. Use `qm`/`pct`/`pvesh` writes only when OpenTofu can't do it, and say why.
 
+The shell is **zsh** (macOS): an unquoted `$var` is not split into words and an unmatched glob fails, so a loop like `for a in "-l h1" …; do cmd $a; done` passes one argument and reports wrong results. Use arrays (`"${args[@]}"`), `bash -c '…'`, and quote globs (`'--include=*.yml'`).
+
 ## 4. Approval list
 
 Ask first, and wait for an explicit yes, before:
