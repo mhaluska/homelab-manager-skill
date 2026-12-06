@@ -326,8 +326,10 @@ leapp/ELevate. Every option is listed in the playbook's header.
    the EL9 package providing the same first), packages rpm no longer lists (SHA-1 signed headers: `rpm -e
    --nosignature --nodigest <name>`, then the EL9 build), `removed_by_upgrade` (the backup's package list against
    now: EPEL-only packages the upgrade dropped, to reinstall or replace), `*.rpmnew`/`*.rpmsave` files, GPG keys to
-   check, leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), pip tools and the inventory group to move the
-   host to. `el_cleanup=true` (the user's yes) takes leapp's names out of `exclude=`, removes the known orphans
+   check, leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
+   (leapp leaves it permissive), pip tools and the inventory group to move the host to. `el_cleanup=true` (the
+   user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix
+   first), takes leapp's names out of `exclude=`, removes the known orphans
    (leapp's packages whatever their build), swaps mailx for s-nail and deletes SHA-1 and EL8 keys and keys that sign
    no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed). An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,

@@ -973,6 +973,49 @@ esac
         self.assertEqual(sh("removed", str(d / "list"), "redhat-lsb-core", "leapp-*").split(),
                          ["borgbackup", "python3-llfuse"])   # kept, provided by another package, a known orphan: not
 
+    def test_el_upgrade_selinux_after_leapp(self):  # GitHub issue #266: leapp leaves SELinux permissive
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+
+        def run(before, now, conf, denials, *extra, report=False, ausearch=True):
+            d = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, d)
+            for p in ("etc/selinux", "bin", "tmp", "var/log/leapp"):
+                (d / p).mkdir(parents=True)
+            (d / "etc/selinux/config").write_text(f"# comment\nSELINUX={conf}\nSELINUXTYPE=targeted\n")
+            if before:
+                (d / "backup.selinux").write_text(before + "\n")
+            if report:
+                (d / "var/log/leapp/leapp-report.json").write_text('{"entries": [{"title": "SElinux will be set to permissive mode"}]}')
+            stubs = {"getenforce": f"echo {now}", "setenforce": f'echo "setenforce $*" >> {d}/log'}
+            if ausearch:
+                stubs["ausearch"] = ("echo '<no matches>' >&2; exit 1" if denials == 0 else
+                                     "".join(f"echo 'type=AVC msg=audit(1.{i}): avc: denied'; " for i in range(denials)))
+            for n, b in stubs.items():
+                (d / "bin" / n).write_text("#!/bin/sh\n" + b + "\n")
+                (d / "bin" / n).chmod(0o755)
+            r = subprocess.run(["sh", str(script), "selinux", str(d / "backup"), *extra], capture_output=True, text=True,
+                               check=True, stdin=subprocess.DEVNULL, timeout=30,
+                               env={**os.environ, "PATH": f"{d / 'bin'}:/usr/bin:/bin", "HM_EL_ROOT": str(d),
+                                    "HM_EL_TMP": str(d / "tmp")})
+            self.assertEqual(list((d / "tmp").iterdir()), [])
+            log = (d / "log").read_text() if (d / "log").exists() else ""
+            return r.stdout.strip(), (d / "etc/selinux/config").read_text(), log
+
+        self.assertEqual(run("Enforcing", "Permissive", "permissive", 0)[0], "permissive permissive permissive 0")
+        out, conf, log = run("Enforcing", "Permissive", "permissive", 0, "fix")
+        self.assertEqual((out, log), ("restored permissive permissive", "setenforce 1\n"))
+        self.assertEqual(conf, "# comment\nSELINUX=enforcing\nSELINUXTYPE=targeted\n")
+        out, conf, log = run("Enforcing", "Permissive", "permissive", 3, "fix")      # denials: left to the user
+        self.assertEqual((out, log), ("permissive permissive permissive 3", ""))
+        self.assertIn("SELINUX=permissive", conf)
+        self.assertEqual(run("Enforcing", "Permissive", "permissive", 0, "fix", ausearch=False)[0],
+                         "permissive permissive permissive ?")                   # no audit tools: not restored
+        self.assertEqual(run("Permissive", "Permissive", "permissive", 0)[0], "")   # as before
+        self.assertEqual(run("Enforcing", "Enforcing", "enforcing", 0)[0], "")
+        self.assertEqual(run("", "Permissive", "permissive", 0)[0], "")             # no record, no leapp report
+        self.assertEqual(run("", "Permissive", "permissive", 0, report=True)[0], "permissive permissive permissive 0")
+        self.assertEqual(run("Disabled", "Disabled", "disabled", 0)[0], "")         # a container
+
     def test_el_upgrade_leapp_leftovers(self):  # GitHub issue #266: what leapp leaves after a VM upgrade
         script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
         d = Path(tempfile.mkdtemp())

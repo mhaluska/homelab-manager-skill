@@ -1,6 +1,8 @@
 # Before an EL release upgrade (dist-upgrade-el.yml, GitHub issue #266): the repository, dnf, GPG key, SSH,
-# PAM/NSS, authselect, SSSD, Kerberos, sudo and network-scripts configuration to <hm_backup>.tar.gz and the
-# installed package list to <hm_backup>.packages (root only). The snapshot is the rollback; this is for comparing.
+# PAM/NSS, authselect, SSSD, Kerberos, sudo and network-scripts configuration to <hm_backup>.tar.gz, the
+# installed package list to <hm_backup>.packages, the SELinux mode to <hm_backup>.selinux and sshd's effective
+# settings (sshd -T) to <hm_backup>.sshd (root only). The snapshot is the rollback; this is for comparing: leapp sets
+# SELinux to permissive and puts sshd_config.d ahead of sshd_config (GitHub issue #266).
 - name: Back up the configuration and the installed package list
   ansible.builtin.shell: |
     set -e
@@ -12,4 +14,6 @@
     done
     tar -C / -czf {{ hm_backup }}.tar.gz $list
     rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort > {{ hm_backup }}.packages
-    chmod 600 {{ hm_backup }}.tar.gz {{ hm_backup }}.packages
+    { getenforce 2>/dev/null || echo unknown; } > {{ hm_backup }}.selinux
+    sshd -T > {{ hm_backup }}.sshd 2>/dev/null || true
+    chmod 600 {{ hm_backup }}.tar.gz {{ hm_backup }}.packages {{ hm_backup }}.selinux {{ hm_backup }}.sshd

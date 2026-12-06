@@ -35,6 +35,9 @@
 #                                                  (+PATTERN: whatever the build)
 #   el-upgrade.sh leappexclude [fix]               exclude <name>… of leapp's packages in dnf.conf's exclude=; fix
 #                                                  takes them out
+#   el-upgrade.sh selinux BACKUP [fix]             SELinux enforcing before (BACKUP.selinux) but not now: permissive
+#                                                  <now> <config> <AVC denials since boot|?>; fix, with none: enforcing
+#                                                  again, restored <now> <config>
 #   el-upgrade.sh dropset REMOVES PKG…             the SHA-1 signed packages PKG… accepted for removal, with what needs
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
@@ -83,7 +86,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit|leappexclude …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -513,6 +516,7 @@ leftovers() {   # FROM
 # provides the name now (obsoleted or renamed) or a PATTERN (the known orphans the clean-up removes) matches it
 removed() {   # PACKAGES PATTERN…
   list=$1; shift
+  [ -f "$list" ] || return 0
   now=" $(rpm -qa --nosignature --nodigest --qf '%{NAME} ' 2>/dev/null) "
   nevra_name < "$list" | sort -u | while read -r n; do
     case $n in gpg-pubkey|'') continue ;; esac
@@ -773,6 +777,37 @@ leappexclude() {   # [fix]: exclude <name>… of leapp's names there; fix takes 
   if [ "${1:-}" = fix ]; then cat "$t" > "$f"; fi
 }
 
+# leapp sets SELinux to permissive for the upgrade and leaves it so (GitHub issue #266); the mode before is in the
+# backup (BACKUP.selinux) or, for an older backup, leapp's report saying it would set permissive
+selinux() {   # BACKUP [fix]: nothing when the mode is as before; permissive <now> <config> <denials since boot|?>;
+              # fix with no denials: restored <now> <config>
+  cfg=$root/etc/selinux/config
+  command -v getenforce >/dev/null 2>&1 || return 0
+  now=$(getenforce 2>/dev/null | tr 'A-Z' 'a-z' || true)
+  conf=$(sed -n 's/^[[:space:]]*SELINUX=[[:space:]]*//p' "$cfg" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z' || true)
+  before=""
+  [ ! -f "$1.selinux" ] || before=$(tr 'A-Z' 'a-z' < "$1.selinux")
+  if [ -z "$before" ] && grep -q 'SElinux will be set to permissive mode' "$root/var/log/leapp/leapp-report.json" 2>/dev/null; then
+    before=enforcing
+  fi
+  [ "$before" = enforcing ] || return 0
+  [ "$now" = enforcing ] && [ "$conf" = enforcing ] && return 0
+  if command -v ausearch >/dev/null 2>&1; then
+    denials=$(ausearch -m AVC,USER_AVC -ts boot 2>/dev/null | grep -c '^type=' || true)
+  else
+    denials="?"
+  fi
+  if [ "${2:-}" = fix ] && [ "$denials" = 0 ]; then
+    t=$(mktemp "${HM_EL_TMP:-/tmp}/hm-el-selinux.XXXXXX")
+    trap 'rm -f "$t"' EXIT INT TERM
+    sed 's/^[[:space:]]*SELINUX=.*/SELINUX=enforcing/' "$cfg" > "$t" && cat "$t" > "$cfg"
+    [ "$now" = enforcing ] || setenforce 1
+    echo "restored $now $conf"
+  else
+    echo "permissive $now $conf $denials"
+  fi
+}
+
 modules() {
   for f in "$root"/etc/dnf/modules.d/*.module; do
     [ -f "$f" ] || continue
@@ -804,5 +839,6 @@ case $mode in
   leapp) [ $# -ge 2 ] || usage; case $1 in preupgrade|upgrade) leapp_run "$@" ;; *) usage ;; esac ;;
   leappfit) [ $# -ge 4 ] || usage; leappfit "$@" ;;
   leappexclude) leappexclude "$@" ;;
+  selinux) [ $# -ge 1 ] || usage; selinux "$@" ;;
   *) usage ;;
 esac

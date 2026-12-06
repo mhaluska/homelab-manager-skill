@@ -1017,6 +1017,7 @@
   become: true
   vars_files: [vars/patch-lists.yml]   # lxc_failed_units_ignore
   vars:
+    hm_el_backup_base: "{{ hm_backup_file.stdout | default('') | trim | regex_replace('\\.tar\\.gz$', '') }}"
     # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them.
     # "+": whatever their build (leapp's own packages, some built for EL9: leapp-deps-el9; GitHub issue #266)
     hm_el_orphans: [bind-export-libs, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
@@ -1074,11 +1075,16 @@
     # what the transaction removed (leapp lists it only in its log; GitHub issue #266): the backup's package list
     - name: Packages the upgrade removed (the backup's package list against now)
       ansible.builtin.script: >-
-        tasks/el-upgrade.sh removed {{ (hm_backup_file.stdout | trim | regex_replace('\.tar\.gz$', '') ~ '.packages') | quote }}
+        tasks/el-upgrade.sh removed {{ (hm_el_backup_base ~ '.packages') | quote }}
         {{ el_orphans | default(hm_el_orphans, true) | map('regex_replace', '^\+', '') | map('quote') | join(' ') }}
       register: hm_el_removed
       changed_when: false
       when: hm_backup_file.stdout | trim | length > 0
+
+    - name: SELinux mode against the one before the upgrade (leapp sets permissive)
+      ansible.builtin.script: tasks/el-upgrade.sh selinux {{ hm_el_backup_base | default('-', true) | quote }}
+      register: hm_el_selinux
+      changed_when: false
 
     - name: leapp's packages in dnf.conf's exclude= (leapp adds them after the upgrade)
       ansible.builtin.script: tasks/el-upgrade.sh leappexclude
@@ -1092,6 +1098,12 @@
           ansible.builtin.script: tasks/el-upgrade.sh leappexclude fix
           register: hm_leapp_exclude_fixed
           changed_when: hm_leapp_exclude_fixed.stdout | trim | length > 0
+
+        - name: SELinux enforcing again, when nothing was denied since boot
+          ansible.builtin.script: tasks/el-upgrade.sh selinux {{ hm_el_backup_base | default('-', true) | quote }} fix
+          register: hm_el_selinux_fixed
+          changed_when: hm_el_selinux_fixed.stdout is match('restored')
+          when: hm_el_selinux.stdout | trim | length > 0
 
         - name: Known orphans nothing needs any more
           ansible.builtin.script: >-
@@ -1423,6 +1435,19 @@
             {{ hm_el_removed.stdout_lines | default([]) | select | list
                if hm_el_removed is not skipped else 'not compared: no backup of this upgrade' }}
           gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
+          selinux: >-
+            {%- set w = hm_el_selinux.stdout.split() -%}
+            {%- set f = (hm_el_selinux_fixed.stdout | default('')).split() -%}
+            {%- if f[:1] == ['restored'] -%}
+            enforcing again (leapp had set {{ f[1] }}; no SELinux denials since boot)
+            {%- elif w[:1] == ['permissive'] -%}
+            {{ w[1] }} now, config {{ w[2] }}: enforcing before the upgrade (leapp sets permissive).
+            {{ ('No denials since boot: el_cleanup=true sets it back to enforcing.' if w[3] == '0' else
+                (w[3] ~ ' denials since boot (ausearch -m AVC,USER_AVC -ts boot): fix them, then el_cleanup=true sets it back.')
+                if w[3] != '?' else 'ausearch is missing (audit): check the audit log, then set enforcing by hand.') }}
+            {%- else -%}
+            as before the upgrade
+            {%- endif -%}
           dnf_exclude: >-
             {{ ("leapp's packages taken out of exclude= in /etc/dnf/dnf.conf: " ~ hm_leapp_exclude.stdout.split()[1:] | join(' '))
                if hm_leapp_exclude_fixed.stdout | default('') | trim else
