@@ -217,6 +217,8 @@ elif sys.argv[1:3] == ["label", "list"]:
     print(json.dumps([{"name": "skill-report"}, {"name": "kind:template"}, {"name": "enhancement"}]))
 elif sys.argv[1:3] == ["issue", "create"]:
     print("https://github.com/o/r/issues/12")
+elif sys.argv[1:3] == ["issue", "comment"]:
+    print(f"https://github.com/o/r/issues/{sys.argv[3]}#issuecomment-{500 + int(sys.argv[3])}")
 elif sys.argv[1:3] == ["repo", "view"]:
     print(os.environ.get("FAKE_GH_PERM", "READ"))
 """
@@ -356,6 +358,15 @@ class ReportTests(unittest.TestCase):
         text = Path(self.d, "skill_issues.md").read_text()
         self.assertIn("<!-- reported-through: ", text)
         self.assertIn("issues/12", text)
+        # GitHub #280: a comment's URL is kept (a release links it when it fixes that report); a created issue is
+        # the entry's own
+        sys.path.insert(0, str(SCRIPTS))
+        import issues
+        got = {i["id"]: i for i in issues.load(Path(self.d, "skill_issues.md"))}
+        self.assertEqual(got["SKILL-001"]["github_comments"], ["https://github.com/o/r/issues/7#issuecomment-507"])
+        self.assertNotIn("github_opened", got["SKILL-001"])
+        self.assertTrue(got["SKILL-003"]["github_opened"])
+        self.assertNotIn("github_comments", got["SKILL-003"])
 
         again = self.issues("report", "--dry-run")                   # nothing new since the marker
         self.assertIn("0 issue(s) to report", again.stdout)
@@ -669,7 +680,7 @@ class FixedIssuesTests(unittest.TestCase):
         for m in re.finditer(r"^## (\d+\.\d+\.\d+)\b.*?(?=^## |\Z)", text, re.M | re.S):
             if self.m.vtuple(m.group(1)) < (0, 50, 0):
                 continue
-            body = re.sub(r"\[#\d+\]\([^)]*/issues/\d+\)", "", m.group(0))
+            body = re.sub(r"\[#\d+\]\([^)]*/issues/\d+(#issuecomment-\d+)?\)", "", m.group(0))
             self.assertEqual(re.findall(r"(?<![\w/&])#\d{1,6}\b", body), [], f"unlinked issue in {m.group(1)}")
 
     def test_prose_mention_in_older_release_ignored(self):
@@ -694,6 +705,36 @@ class FixedIssuesTests(unittest.TestCase):
                 self.m.changelog_refs = orig_refs
         finally:
             self.m.plugin_info = orig_info
+
+    def test_umbrella_issue_credits_the_release_that_links_the_report(self):
+        """GitHub #280: reports sent as comments on one issue (#266) are credited only by the release that links
+        their comment; the entry that opened the issue by a plain link; an entry from before comment links (no
+        github_comments) keeps the plain links."""
+        u = "https://github.com/o/r/issues/266"
+        cl = self.d / "CHANGELOG.md"
+        cl.write_text("# Changelog\n\n"
+                      f"## 0.77.5 — x\n- Ports ([#266]({u}#issuecomment-30)), also {u}#issuecomment-31\n\n"
+                      f"## 0.77.4 — x\n- sshd ([#266]({u}#issuecomment-20))\n\n"
+                      f"## 0.77.2 — x\n- Streams ([#266]({u}))\n- Pip ([#266]({u}#issuecomment-10))\n")
+        orig_info, orig_refs = self.m.plugin_info, self.m.changelog_refs
+        self.m.plugin_info = lambda: {"version": "0.77.5"}
+        try:
+            refs = self.m.changelog_refs(cl)
+            self.assertEqual(refs[266], ["0.77.2"])                       # only the plain link
+            self.assertEqual((refs[("comment", 10)], refs[("comment", 20)], refs[("comment", 31)]),
+                             (["0.77.2"], ["0.77.4"], ["0.77.5"]))
+            self.m.changelog_refs = lambda: refs
+            base = {"status": "reported", "github_number": 266, "github_url": u, "plugin_version": "0.77.1"}
+            opened = {**base, "id": "A", "github_opened": True, "github_comments": [f"{u}#issuecomment-99"]}
+            pip = {**base, "id": "B", "github_comments": [f"{u}#issuecomment-10"]}
+            sshd = {**base, "id": "C", "github_comments": [f"{u}#issuecomment-20"]}
+            waiting = {**base, "id": "D", "github_comments": [f"{u}#issuecomment-40"], "plugin_version": "0.77.4"}
+            twice = {**base, "id": "E", "github_comments": [f"{u}#issuecomment-5", f"{u}#issuecomment-31"]}
+            legacy = {**base, "id": "F"}
+            got = {i["id"]: v for i, v in self.m.fixed_by_release([opened, pip, sshd, waiting, twice, legacy])}
+            self.assertEqual(got, {"A": "0.77.2", "B": "0.77.2", "C": "0.77.4", "E": "0.77.5", "F": "0.77.2"})
+        finally:
+            self.m.plugin_info, self.m.changelog_refs = orig_info, orig_refs
 
     def test_fixed_lists_hints_and_resolves(self):
         out = run("issues.py", "fixed", cwd=self.d).stdout

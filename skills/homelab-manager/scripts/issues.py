@@ -16,7 +16,8 @@ reported to the plugin's GitHub repository.
                                               # "reported through" marker so they aren't sent again
     issues.py resolve SKILL-002 [--note TEXT]
     issues.py fixed [--apply] [--github]      # reported entries the installed release fixed (its CHANGELOG links
-                                              # their GitHub issue): --apply resolves them; --github also lists
+                                              # their GitHub issue, or the comment a report was sent as): --apply
+                                              # resolves them; --github also lists
                                               # ones closed as completed on GitHub but not in this release yet,
                                               # and ones closed as not planned / duplicate (with the follow-up
                                               # issues a maintainer named) for the user to resolve or keep
@@ -804,37 +805,51 @@ def vtuple(v: str) -> tuple[int, ...]:
 
 
 ISSUE_LINK_RE = re.compile(r"\[#(\d+)\]\(|/issues/(\d+)\b")
+COMMENT_LINK_RE = re.compile(r"/issues/(\d+)#issuecomment-(\d+)\b")
+# a whole link to a comment: `[#N](…#issuecomment-C)` or the bare URL; taken out before counting issue links
+COMMENT_WHOLE_RE = re.compile(r"\[#\d+\]\([^)\s]*#issuecomment-\d+\)|\S*/issues/\d+#issuecomment-\d+\S*")
 
 
-def changelog_refs(path: Path = CHANGELOG) -> dict[int, list[str]]:
+def changelog_refs(path: Path = CHANGELOG) -> dict:
     """{GitHub issue number: every release (oldest first) whose CHANGELOG section links it} for the installed
-    plugin. Only real links count (`[#N](…)` or `…/issues/N`): a bare `#N` in prose is often an example."""
+    plugin. Only real links count (`[#N](…)` or `…/issues/N`): a bare `#N` in prose is often an example. A link
+    to a comment (`…/issues/N#issuecomment-C`, a fix of one report on an issue that collects several) counts
+    under the key ("comment", C) instead, not as a link to the whole issue (GitHub #280)."""
     try:
         text = path.read_text()
     except OSError:
         return {}
     installed = vtuple(plugin_info().get("version", ""))
-    refs: dict[int, set[str]] = {}
+    refs: dict = {}
     for m in re.finditer(r"^## (\d+\.\d+\.\d+)\b.*?(?=^## |\Z)", text, re.M | re.S):
         ver = m.group(1)
         if vtuple(ver) > installed:
             continue
-        for n in ISSUE_LINK_RE.findall(m.group(0)):
+        for c in COMMENT_LINK_RE.findall(m.group(0)):
+            refs.setdefault(("comment", int(c[1])), set()).add(ver)
+        for n in ISSUE_LINK_RE.findall(COMMENT_WHOLE_RE.sub("", m.group(0))):
             refs.setdefault(int(n[0] or n[1]), set()).add(ver)
-    return {num: sorted(vers, key=vtuple) for num, vers in refs.items()}
+    return {key: sorted(vers, key=vtuple) for key, vers in refs.items()}
 
 
 def fixed_by_release(items) -> list[tuple[dict, str]]:
-    """[(entry, version)]: reported entries whose GitHub issue a release newer than the one they were last
-    seen with links in the installed CHANGELOG — the oldest such release fixed (or built) them."""
+    """[(entry, version)]: reported entries a release newer than the one they were last seen with links in the
+    installed CHANGELOG — the oldest such release fixed (or built) them. An entry sent as a comment counts only
+    a link to that comment; one that opened its issue (or predates comment links) only links to the issue, so a
+    fix for another report on the same issue isn't credited to it (GitHub #280)."""
     refs = changelog_refs()
     out = []
     for i in items:
         n = i.get("github_number")
-        if i["status"] == "resolved" or not n or n not in refs:
+        if i["status"] == "resolved" or not n:
             continue
+        comments = [int(c.group(2)) for c in map(COMMENT_LINK_RE.search, i.get("github_comments", [])) if c]
+        vers = {v for c in comments for v in refs.get(("comment", c), [])}
+        if i.get("github_opened") or not comments:   # the issue is this report's own
+            vers |= set(refs.get(n, []))
+        vers = sorted(vers, key=vtuple)
         seen = max(vtuple(i.get("plugin_version", "")), vtuple(i.get("last_seen_version", "")))
-        newer = [v for v in refs[n] if vtuple(v) > seen]
+        newer = [v for v in vers if vtuple(v) > seen]
         if newer:
             out.append((i, newer[0]))
     return out
@@ -1068,7 +1083,7 @@ def create_issue(i, repo, cfg, title: str, body: str) -> str | None:
     m = re.search(r"https?://\S+/issues/(\d+)", r.stdout + r.stderr)
     if not m:
         return "gh succeeded but no issue URL was found in its output: " + r.stdout.strip()[:200]
-    i.update(status="reported", github_url=m.group(0), github_number=int(m.group(1)))
+    i.update(status="reported", github_url=m.group(0), github_number=int(m.group(1)), github_opened=True)
     return None
 
 
@@ -1235,8 +1250,13 @@ def cmd_report(a, cfg):
                 continue
             if not i.get("github_url"):
                 i.update(status="reported", github_url=g["url"], github_number=g["number"])
+            # the comment's URL: a release that fixes this report links it, so another release's fix on the same
+            # issue isn't taken for this one's (GitHub #280)
+            url = next((w for w in (r.stdout or "").split() if COMMENT_LINK_RE.search(w)), None)
+            if url and g["number"] == i.get("github_number"):
+                i["github_comments"] = list(dict.fromkeys(i.get("github_comments", []) + [url]))
             i["reported_at"] = started
-            print(f"{i['id']} → commented on #{g['number']} {g['url']}")
+            print(f"{i['id']} → commented on #{g['number']} {url or g['url']}")
         else:
             err = create_issue(i, repo, cfg, st["title"], st["text"])
             if err:
