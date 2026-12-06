@@ -32,7 +32,7 @@
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
 #                                                  package the upgrade keeps needs one (rpm -e --test)
-#   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc newer than the file SINCE
+#   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc written after SINCE (ctime)
 #
 # Changing (the upgrade itself, after the snapshot):
 #
@@ -558,7 +558,9 @@ dropset() {   # REMOVES PKG…
   for p in $set; do printf 'drop\t%s\n' "$p"; done
 }
 
-review() { find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) -newer "$1" 2>/dev/null | sed "s#^$root##" | sort; }
+# ctime against the reference's ctime: rpm gives an .rpmnew the package's mtime (its build date), and the fallback
+# reference /etc/os-release has one too; their ctime is when the upgrade wrote them (GitHub issue #266)
+review() { find "$root"/etc \( -name '*.rpmnew' -o -name '*.rpmsave' \) -newercc "$1" 2>/dev/null | sed "s#^$root##" | sort; }
 
 # --- the upgrade --------------------------------------------------------------------------------------------------
 prepare() {   # FROM TO VENDOR DISABLE [REMOVE [ENABLE]]

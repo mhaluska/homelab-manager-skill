@@ -1034,6 +1034,24 @@ esac
         self.assertIn("linux/centos/$releasever/", (tgt / "docker-ce.repo").read_text())
         self.assertFalse(any(l.startswith(("rpm -e python", "rpm -Uvh")) for l in log.read_text().splitlines()))
 
+    def test_el_upgrade_review(self):  # GitHub issue #266: an .rpmnew keeps the package's mtime
+        root, log, sh = self._el_fixture()
+        old = root / "etc/pam.d/crond.rpmnew"                 # left by an EL8 update before the upgrade
+        old.parent.mkdir(parents=True)
+        old.write_text("x")
+        time.sleep(1.1)
+        ref = root.parent / "backup.tar.gz"                   # written before the upgrade
+        ref.write_text("x")
+        os.utime(ref, (1600000000, 1600000000))                # /etc/os-release as the reference: a package date too
+        time.sleep(1.1)
+        for name in ("ssh/sshd_config.rpmnew", "yum.repos.d/Rocky-PowerTools.repo.rpmsave"):
+            f = root / "etc" / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+            os.utime(f, (1600000000, 1600000000))             # the package's build date: older than the backup
+        self.assertEqual(sh("review", str(ref)).split(), ["/etc/ssh/sshd_config.rpmnew",
+                                                          "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
+
     def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
         out = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs", "postgresql:16,nodejs:22")
