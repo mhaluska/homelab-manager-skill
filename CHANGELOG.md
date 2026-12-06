@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.4 — 2026-12-06
 
 Three fixes for Rocky Linux and AlmaLinux 8 → 9 container upgrades: SSH hardening survives the switch to the EL9
 `sshd_config`, the run no longer hangs on a signed repository, and a missing `tar` is caught up front.
