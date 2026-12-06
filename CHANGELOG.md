@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Database servers get looked after in a Rocky Linux or AlmaLinux 8 → 9 upgrade, and playbooks no longer report
+success when they ran on no host at all.
+
+### New
+- **MariaDB data is upgraded with the server.** When the EL upgrade moves MariaDB to a new major version, the run
+  now runs `mariadb-upgrade` on its data afterwards and says so in the report; `-e el_db_upgrade=false` skips it.
+  `--check` names the database servers it found and what the run will do for them. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7461775344))
+- **PostgreSQL collation check after the glibc change.** EL9's glibc changes the collation version, which leaves
+  text indexes to rebuild. The report lists the databases whose collation is out of date; `-e el_pg_reindex=true`
+  runs `reindexdb --all` and records the new version. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7461321898))
+
+### Improved
+- **`issues.py add` says the 120-character title limit up front.** The `--title` help names it, and when an entry is
+  refused the hook tells Claude to fix the input instead of reporting a script failure. ([#279](https://github.com/mhaluska/homelab-manager-skill/issues/279))
+
+### Fixed
+- **A port that comes back under a new process name is no longer missing.** MySQL replaced by MariaDB listens on
+  the same port as `mariadbd`; the report now lists it in `ports_renamed` instead of `ports_missing` and
+  `ports_new`. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7461321699), [#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7461775100))
+- **Playbooks fail when they would run on no host.** Started outside `ansible/` (no inventory) or with a `-e target`
+  that matches nothing, a playbook used to print "no hosts matched" and exit 0. Now it stops first and says why: no
+  inventory, a typo, or a host the playbook leaves out. ([#281](https://github.com/mhaluska/homelab-manager-skill/issues/281))
+
 ## 0.77.5 — 2026-12-06
 
 More accurate reports after a Rocky Linux or AlmaLinux 8 → 9 upgrade, and `issues.py fixed` names the release that
