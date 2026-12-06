@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+Three fixes for Rocky Linux and AlmaLinux 8 → 9 container upgrades: SSH hardening survives the switch to the EL9
+`sshd_config`, the run no longer hangs on a signed repository, and a missing `tar` is caught up front.
+
+### Fixed
+- **Switching to the EL9 `sshd_config` keeps your SSH hardening.** With `el_sshd_config=rpmnew` the EL9 defaults
+  turned password logins and X11 forwarding back on until you re-ran the hardening playbooks. Now the EL8 values of
+  every login setting the new file would change go to `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf` and are checked
+  before sshd reloads; if they don't hold, the old file comes back. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **The upgrade no longer hangs on a repository that signs its metadata.** A repository with `repo_gpgcheck=1`
+  (the PostgreSQL pgdg ones) made the prepare step wait forever for a "y/N" answer about its key, though the
+  pre-flight had passed. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+- **A missing `tar` is reported before anything changes.** Minimal container images have no `tar`, which the
+  configuration backup needs; the run used to fail there, right after the snapshot. Now `--check` reports it with
+  the `dnf install` to run. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266))
+
 ## 0.77.3 — 2026-12-06
 
 The EL upgrade pre-flight no longer stops on a vendor package that conflicts with itself.
