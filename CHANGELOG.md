@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Release upgrades now notice services they left disabled or stopped, not only failed ones.
+
+### Fixed
+- **Services the upgrade disabled or stopped are reported, and can be started again.** A unit that came back
+  disabled (coturn after an EL upgrade) is not "failed", and timers or agents have no port, so neither check saw it.
+  `dist-upgrade-el.yml`, `dist-upgrade-debian.yml` and `dist-upgrade-ubuntu.yml` now record the systemd units before
+  the upgrade and list under `units` what is disabled, stopped, renamed or gone after it; `-e restore_units=true`
+  enables and starts the ones only disabled now. `ports_missing` names the unit behind a port that no longer
+  listens. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7466341611))
+
 ## 0.77.9 — 2026-12-06
 
 Cleaner endings for Rocky Linux and AlmaLinux 8 → 9 upgrades, and a playbook run with `-l` but no target now fails
