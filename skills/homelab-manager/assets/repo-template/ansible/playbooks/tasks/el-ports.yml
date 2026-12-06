@@ -22,8 +22,10 @@
   args:
     executable: /bin/bash
   environment:
-    HM_BEFORE: "{{ hm_el_ports_before | default([]) | join('\n') if hm_el_ports_phase == 'after' else '' }}"
+    HM_BEFORE: "{{ hm_el_ports_before | default([]) | join(hm_nl) if hm_el_ports_phase == 'after' else '' }}"
     HM_WAIT: "{{ el_port_wait | default(120) | int if hm_el_ports_phase == 'after' else 0 }}"
+  vars:
+    hm_nl: "\n"   # a real newline: '\n' inside the expression would not be one (GitHub issue #234)
   register: hm_el_ports
   changed_when: false
   check_mode: false
