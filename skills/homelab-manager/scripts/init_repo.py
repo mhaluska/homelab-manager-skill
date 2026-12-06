@@ -195,7 +195,8 @@ def _blob(data: bytes) -> str:
 
 def unedited_templates(target: Path) -> list[tuple[str, str, list[str]]]:
     """Repo files that differ from the template but match a released one byte for byte (no local edits):
-    [(path, last release with that content, new template files it names that the repo lacks)] (GitHub issue #68).
+    [(path, last release with that content, new template files it names that the repo lacks, and those they name)]
+    (GitHub issue #68).
     New files an upgrade note offers (file_missing) stay opt-in."""
     if not (target / "homelab.yaml").exists() or not HISTORY.exists():
         return []
@@ -215,10 +216,17 @@ def unedited_templates(target: Path) -> list[tuple[str, str, list[str]]]:
         if have == src.read_bytes() or _blob(have) not in hist.get(rel, {}):
             continue
         since = hist[rel][_blob(have)][1]
-        text = src.read_text(errors="replace")
-        new = [c for c in rels if c not in opt_in and c not in NEVER_REPLACE and wanted(c, comps) and not (target / c).exists()
-               and not any(vt(a) <= vt(since) <= vt(b) for a, b in hist.get(c, {}).values())
-               and "/".join(c.split("/")[-2:]) in text]
+        # the new files it names, and the ones those name (tasks/units-state.yml runs tasks/units-state.sh)
+        new, texts = [], [src.read_text(errors="replace")]
+        while texts:
+            text = texts.pop()
+            for c in rels:
+                if (c not in new and c != rel and c not in opt_in and c not in NEVER_REPLACE and wanted(c, comps)
+                        and not (target / c).exists()
+                        and not any(vt(a) <= vt(since) <= vt(b) for a, b in hist.get(c, {}).values())
+                        and "/".join(c.split("/")[-2:]) in text):
+                    new.append(c)
+                    texts.append((TEMPLATE / c).read_text(errors="replace"))
         out.append((rel, since, new))
     return out
 

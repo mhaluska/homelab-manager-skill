@@ -927,6 +927,16 @@ class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68
         self.assertTrue((self.d / "ansible/playbooks/tasks/restart-check.yml").exists())
         self.assertFalse((self.d / "ansible/playbooks/patch-proxmox-node.yml").exists())
 
+    def test_new_files_the_new_files_use_are_added(self):   # 0.77.10: units-state.yml runs units-state.sh
+        self.old("v0.77.9", "ansible/playbooks/dist-upgrade-el.yml")
+        for f in ("units-state.yml", "units-state.sh"):
+            (self.d / "ansible/playbooks/tasks" / f).unlink()
+        out = self.sync().stdout
+        self.assertIn("add ansible/playbooks/tasks/units-state.yml, ansible/playbooks/tasks/units-state.sh (it uses them)",
+                      out)
+        for f in ("units-state.yml", "units-state.sh"):
+            self.assertTrue((self.d / "ansible/playbooks/tasks" / f).exists(), f)
+
     def test_missing_included_file_is_added(self):   # GitHub issue #175
         rel = "ansible/playbooks/tasks/pve-migrate.yml"
         (self.d / rel).unlink()                      # never copied, though patch-proxmox-node.yml is current
