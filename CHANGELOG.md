@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.5 — 2026-12-06
 
 More accurate reports after a Rocky Linux or AlmaLinux 8 → 9 upgrade, and `issues.py fixed` names the release that
 really fixed each of your reported skill issues.
