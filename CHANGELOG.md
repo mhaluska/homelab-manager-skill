@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+More accurate reports after a Rocky Linux or AlmaLinux 8 → 9 upgrade, and `issues.py fixed` names the release that
+really fixed each of your reported skill issues.
+
+### Fixed
+- **Config files to review are listed again after an EL upgrade.** `review_config` stayed empty because rpm dates an
+  `.rpmnew` with the package's build date. The check now uses when the file was written, so every `.rpmnew` and
+  `.rpmsave` the upgrade left is listed, and older leftovers are not. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7460721125))
+- **A slow service is no longer reported as a missing port.** After the restart the port check waits up to
+  `el_port_wait` seconds (default 120) for the ports from before to come back, so an application that takes half a
+  minute to bind its port isn't listed in `ports_missing`. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7460174455))
+- **FreeIPA's `sshd_config` Include no longer hides a missing EL9 crypto policy.** On an IPA client the EL8
+  `sshd_config` includes only `04-ipa.conf`; it was taken as including the whole `sshd_config.d`, so the
+  `el_sshd_config=rpmnew` hint never showed. `ssh-keys-only.yml` and `sshd-settings.yml` use the same, now stricter,
+  check. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7460720897))
+- **`issues.py fixed` credits the right release.** When several of your reports went to the same GitHub issue, all of
+  them were shown as fixed by the first release that linked it. Reports sent from now on are matched to the release
+  that fixes them. ([#280](https://github.com/mhaluska/homelab-manager-skill/issues/280))
+
 ## 0.77.4 — 2026-12-06
 
 Three fixes for Rocky Linux and AlmaLinux 8 → 9 container upgrades: SSH hardening survives the switch to the EL9
