@@ -160,7 +160,7 @@ something or says *"note an idea for the skill"*. Only ones that help other home
 site's to-do list goes in the reply or `docs/`); finish the task, then add it before the report.
 ```bash
 python3 $HM/scripts/issues.py add --title "…" --kind script|guard|instructions|setup|template|other|improvement|idea \
-  --key <stable-key> --body-file <details.md>     # details.md: written to the scratchpad with the file tool
+  --key <stable-key> --body-file <details.md>     # title ≤ 120 characters; details.md: written with the file tool
 ```
 - Body follows `issues.py template [--kind idea]`: problems get Summary, Steps to reproduce, Expected,
   Actual, Evidence, optional Proposed fix; ideas get Summary, Context, Proposal, optional Benefit.

@@ -1449,7 +1449,8 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("add")
-    p.add_argument("--title", required=True)
+    p.add_argument("--title", required=True, help=f"at most {TITLE_MAX} characters: what breaks, where; the details "
+                   "go in the body (a longer title is refused)")
     p.add_argument("--kind", choices=KINDS, required=True,
                    help="script: a bundled script failed · guard: hook blocked/allowed wrongly · instructions: "
                         "SKILL.md/references wrong or missing · setup · template: scaffolded files don't work · "

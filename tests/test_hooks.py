@@ -74,6 +74,17 @@ class SkillProblemHookTests(unittest.TestCase):
         msg = self.hook(self.payload("python3 $HM/scripts/drift_report.py", stderr=tb))
         self.assertIn("issues.py add --kind script --key script:drift_report:keyerror", msg)
 
+    def test_issues_refusal_is_not_a_failure(self):  # GitHub issue #279
+        refused = self.payload("python3 $HM/scripts/issues.py add --title x --kind script", event="PostToolUseFailure",
+                               stderr="Not added — the title has 133 characters, more than 120: shorten it (the "
+                                      "details go in the body).", error="Exit code 2")
+        msg = self.hook(refused)
+        self.assertIn("refused the entry, it did not fail", msg)
+        self.assertNotIn("itself failed", msg)
+        failed = self.payload("python3 $HM/scripts/issues.py report", event="PostToolUseFailure",
+                              stderr="gh issue list failed: HTTP 502", error="Exit code 1")
+        self.assertIn("issues.py itself failed", self.hook(failed))
+
     def test_unrelated_traceback_not_blamed_on_a_script(self):  # GitHub issue #8
         tb = 'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nKeyError: \'mac\'\n'
         cmd = "python3 $HM/scripts/drift_report.py --no-tofu >/dev/null; python3 -c 'import json; json.load(...)[\"mac\"]'"
