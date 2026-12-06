@@ -336,7 +336,12 @@ leapp/ELevate. Every option is listed in the playbook's header.
    …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
    `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`. It refuses when `sshd -T` of the EL9 file with that drop-in would
    still change the port, addresses or key settings (a drop-in read first overrides it, or the EL8 value was only a
-   default), or `sshd_config` has a `Match` block; after the switch `sshd -T` must show them before sshd reloads. Then `health_services`, the stopped services, no
+   default), or `sshd_config` has a `Match` block; after the switch `sshd -T` must show them before sshd reloads.
+   `sshd_changed` compares `sshd -T` with the backup's (leapp puts the EL9 `Include` before the EL8 settings, so a
+   drop-in such as `50-redhat.conf` can win: X11 forwarding back on): a setting `sshd_config` set itself is put back
+   in `01-hm-el8-kept.conf` with `el_cleanup=true` (checked with `sshd -T`, else the old state stays and the
+   result says why); EL9 defaults the EL8 file never set are only reported, and login settings are for the user to
+   check. Then `health_services`, the stopped services, no
    new failed units and the listening ports compared with before (a missing port is awaited up to
    `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).

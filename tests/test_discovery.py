@@ -1457,17 +1457,24 @@ esac""",
         self.assertTrue(helper.startswith("#!/bin/sh"))
         self.assertIn("ansible/playbooks/dist-upgrade-el.yml", (SCRIPTS / "init_repo.py").read_text())
 
-    def _el_sshd_switch(self, el8_config, dropins=None, step="switch"):
-        """Run dist-upgrade-el.yml's sshd_config check or switch on a copy of /etc/ssh with a stubbed sshd (GitHub #266)."""
+    def _el_sshd_switch(self, el8_config, dropins=None, step="switch", keys=""):
+        """Run dist-upgrade-el.yml's sshd_config check or switch on a copy of /etc/ssh with a stubbed sshd (GitHub #266).
+
+        compare / restore: after a leapp upgrade, with the backup (sshd -T and sshd_config) taken from el8_config and
+        leapp's Include put before it; keys: the settings restore puts back."""
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
         name, end = {"check": ("        - name: What the EL9 file changes (sshd -T of both)\n", "          register: hm_sshd_diff"),
                      "switch": ("        - name: Switch, keeping the EL8 values of the settings it would change\n",
-                                "          when: hm_sshd_risky")}[step]
+                                "          when: hm_sshd_risky"),
+                     "compare": ("    - name: SSH settings the upgrade changed (sshd -T before and now)\n",
+                                 "      environment:"),
+                     "restore": ("    - name: The EL8 values of those settings back (el_cleanup=true;", "      environment:")}[step]
         task = pb[pb.index(name):]
         script = textwrap.dedent(task[task.index("|\n") + 2:task.index(end)])
-        sh = pb[pb.index("        hm_sshd_sh: |\n") + len("        hm_sshd_sh: |\n"):]
-        sh = textwrap.dedent(sh[:re.search(r"\n        \w", sh).start() + 1])
-        script = script.replace("{{ hm_sshd_sh }}", sh)
+        for var in ("hm_sshd_sh", "hm_sshd_set8_sh"):
+            sh = pb[pb.index(f"    {var}: |\n") + len(f"    {var}: |\n"):]
+            sh = textwrap.dedent(sh[:re.search(r"\n    [#\w]", sh).start() + 1])
+            script = script.replace("{{ %s }}" % var, sh)
         keep = re.search(r"hm_sshd_keep_list: \[(.*?)\]", pb, re.S).group(1)
         login = re.search(r"hm_sshd_login_keys: (\S+)", pb).group(1)
         d = Path(tempfile.mkdtemp())
@@ -1478,6 +1485,7 @@ esac""",
         tmp.mkdir()
         script = script.replace("/etc/ssh", str(ssh))
         for k, v in (("hm_sshd_keep_keys", "|".join(x.strip() for x in keep.split(","))),
+                     ("hm_sshd_login_keys", login),
                      ("hm_sshd_login_keys", login),
                      ("hm_sshd_old", str(d / "sshd_config.el8")),
                      ("hm_sshd_kept", str(ssh / "sshd_config.d/01-hm-el8-kept.conf")),
@@ -1493,7 +1501,7 @@ esac""",
         # sshd -T: the first value of each keyword wins, an Include is read in place; OpenSSH's defaults for the rest,
         # the listen addresses from the address family and port when no ListenAddress is set
         (bin_ / "sshd").write_text(textwrap.dedent(r"""            #!/usr/bin/env python3
-            import glob, sys
+            import glob, os, sys
             args = sys.argv[1:]
             if args == ["-t"]:
                 sys.exit(0)
@@ -1504,6 +1512,8 @@ esac""",
                     if not w or w[0].startswith("#"):
                         continue
                     k, v = w[0].lower(), w[1].strip()
+                    if k == "challengeresponseauthentication" and os.environ.get("HM_STUB_EL9"):
+                        k = "kbdinteractiveauthentication"     # EL9's sshd: only an alias
                     if k == "include":
                         for g in sorted(glob.glob(v)):
                             read(open(g))
@@ -1527,8 +1537,16 @@ esac""",
         (bin_ / "systemctl").write_text(f"#!/bin/sh\necho \"$*\" >> {d}/systemctl\n")
         for b in bin_.iterdir():
             b.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "TMPDIR": str(tmp), "HM_BASE": str(d / "backup"),
+               "HM_KEYS": keys}
+        if step in ("compare", "restore"):   # the backup before the upgrade, then leapp's Include before the EL8 file
+            (d / "backup.sshd").write_text(subprocess.run([str(bin_ / "sshd"), "-T"], capture_output=True, text=True,
+                                                          check=True).stdout)
+            subprocess.run(["tar", "-C", str(d), "-czf", str(d / "backup.tar.gz"), "etc/ssh/sshd_config"], check=True)
+            (ssh / "sshd_config").write_text(f"Include {ssh}/sshd_config.d/*.conf\n" + el8_config)
+            env["HM_STUB_EL9"] = "1"
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
-                           env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "TMPDIR": str(tmp)})
+                           env=env)
         self.assertEqual(list(tmp.iterdir()), [])                            # temp files gone
         return r, ssh, d
 
@@ -1585,6 +1603,53 @@ esac""",
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
         self.assertIn("select('match', '(?i)^(old|new) (' ~ hm_sshd_login_keys ~ '|match) ')", pb)
         self.assertIn("select('match', '(?i)^crypto ')", pb)
+
+    def test_dist_upgrade_el_sshd_after_leapp(self):  # GitHub issue #266: leapp's Include brought X11Forwarding yes
+        el8 = f"{EL8_SSHD}X11Forwarding no\nPasswordAuthentication no\nUsePAM yes\nGSSAPIAuthentication yes\n"
+        el9_default = {"40-defaults.conf": "PermitRootLogin prohibit-password\n"}
+        r, ssh, d = self._el_sshd_switch(el8, el9_default, step="compare")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["default permitrootlogin yes → prohibit-password",   # only reported
+                                                 "setting x11forwarding no → yes"])
+        r, ssh, d = self._el_sshd_switch(el8, el9_default, step="restore", keys="x11forwarding")
+        self.assertEqual((r.returncode, r.stdout), (0, "kept x11forwarding no\n"), r.stderr)
+        kept = (ssh / "sshd_config.d/01-hm-el8-kept.conf").read_text()
+        self.assertTrue(kept.startswith("# homelab-infrastructure (dist-upgrade-el.yml): EL8 sshd values kept on EL9."))
+        self.assertEqual([l for l in kept.splitlines() if not l.startswith("#")], ["x11forwarding no"])
+        self.assertEqual((d / "systemctl").read_text(), "reload sshd\n")
+        # an earlier kept file (the rpmnew switch) keeps its other lines
+        r, ssh, d = self._el_sshd_switch(el8, {**el9_default, "01-hm-el8-kept.conf": "# old\nallowusers ansible\n"},
+                                         step="restore", keys="x11forwarding")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([l for l in (ssh / "sshd_config.d/01-hm-el8-kept.conf").read_text().splitlines()
+                          if not l.startswith("#")], ["allowusers ansible", "x11forwarding no"])
+        # a drop-in read first wins: the old state comes back and sshd is not reloaded
+        r, ssh, d = self._el_sshd_switch(el8, {"00-cloud.conf": "X11Forwarding yes\n"}, step="restore",
+                                         keys="x11forwarding")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("x11forwarding no", r.stderr)
+        self.assertFalse((ssh / "sshd_config.d/01-hm-el8-kept.conf").exists())
+        self.assertFalse((d / "systemctl").exists())
+        # keyboard-interactive: EL8 said no through ChallengeResponseAuthentication
+        r, ssh, d = self._el_sshd_switch(f"{EL8_SSHD}ChallengeResponseAuthentication no\nUsePAM yes\n"
+                                         "GSSAPIAuthentication yes\nX11Forwarding yes\n",
+                                         {"00-cloud.conf": "KbdInteractiveAuthentication yes\n"}, step="compare")
+        self.assertEqual(r.stdout.splitlines(), ["setting kbdinteractiveauthentication no → yes"])
+        r, ssh, d = self._el_sshd_switch(f"{EL8_SSHD}ChallengeResponseAuthentication no\nUsePAM yes\n"
+                                         "GSSAPIAuthentication yes\nX11Forwarding yes\n",
+                                         {"00-cloud.conf": "KbdInteractiveAuthentication yes\n"}, step="restore",
+                                         keys="kbdinteractiveauthentication")
+        self.assertEqual(r.returncode, 1)          # the cloud drop-in is read first: rolled back, reported
+        self.assertIn("kbdinteractiveauthentication no", r.stderr)
+        r, ssh, d = self._el_sshd_switch(f"{EL8_SSHD}ChallengeResponseAuthentication no\nUsePAM yes\n"
+                                         "GSSAPIAuthentication yes\nX11Forwarding yes\n",
+                                         {"50-cloud.conf": "KbdInteractiveAuthentication yes\n"}, step="restore",
+                                         keys="kbdinteractiveauthentication")
+        self.assertEqual((r.returncode, r.stdout), (0, "kept kbdinteractiveauthentication no\n"), r.stderr)
+        r, ssh, d = self._el_sshd_switch(el8, step="compare")
+        self.assertEqual(r.stdout.splitlines(), ["setting x11forwarding no → yes"])
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        self.assertIn("select('match', '^setting ')", pb[pb.index("    - name: The EL8 values of those settings back"):])
 
     def test_dist_upgrade_el_sshd_switch_rollback(self):  # GitHub issue #266
         # a drop-in read before the kept one sets the value back: the EL8 file returns and sshd is not reloaded

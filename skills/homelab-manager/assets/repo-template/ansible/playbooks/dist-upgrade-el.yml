@@ -58,7 +58,9 @@
 # keys and stale PowerTools/nsswitch copies. *.rpmnew/*.rpmsave are listed for review; an sshd_config without the
 # EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
 # stay the same and it has no Match block; the EL8 values of the other login settings it would change, such as
-# PasswordAuthentication and X11Forwarding, are kept in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf). Then the reboot, health_services and stopped services active, no new failed units, the listening
+# PasswordAuthentication and X11Forwarding, are kept in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf). sshd -T is
+# compared with the backup's: settings the EL8 sshd_config set and a drop-in now overrides go back into that file with
+# el_cleanup=true (GitHub issue #266). Then the reboot, health_services and stopped services active, no new failed units, the listening
 # ports compared (el_port_wait, default 120 s, for a service still binding its port), and the inventory group to move the host to (suggested, hosts.yml is the user's).
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
 - name: The target matches a host
@@ -1018,6 +1020,48 @@
   vars_files: [vars/patch-lists.yml]   # lxc_failed_units_ignore
   vars:
     hm_el_backup_base: "{{ hm_backup_file.stdout | default('') | trim | regex_replace('\\.tar\\.gz$', '') }}"
+    # sshd (the EL9 sshd_config switch, the settings compared with the backup's sshd -T; GitHub issue #266)
+    hm_sshd_kept: /etc/ssh/sshd_config.d/01-hm-el8-kept.conf
+    # the settings Ansible logs in with: kept when sshd_config sets them; a change that remains refuses the switch
+    hm_sshd_login_keys: port|listenaddress|addressfamily|authorizedkeysfile|pubkeyauthentication
+    # the others that decide who logs in and what a session may do: their EL8 values are kept
+    hm_sshd_keep_keys: "{{ hm_sshd_keep_list | join('|') }}"
+    hm_sshd_keep_list: [passwordauthentication, kbdinteractiveauthentication, challengeresponseauthentication,
+                        permitemptypasswords, permitrootlogin, authenticationmethods, allowusers, allowgroups,
+                        denyusers, denygroups, x11forwarding, allowtcpforwarding, allowagentforwarding,
+                        allowstreamlocalforwarding, permittunnel, gatewayports, gssapiauthentication,
+                        hostbasedauthentication, usepam, maxauthtries, logingracetime, clientaliveinterval,
+                        clientalivecountmax]
+    # shared by the check and the switch: kept() prints the EL8 values the EL9 file would change
+    hm_sshd_sh: |
+      keys='{{ hm_sshd_keep_keys }}'
+      login='{{ hm_sshd_login_keys }}'
+      # login settings, ciphers, MACs, key exchange: kept only when sshd_config set them (else EL9's defaults)
+      set_here=$(grep -Eio "^[[:space:]]*($login|ciphers|macs|kexalgorithms)[[:space:]]" /etc/ssh/sshd_config |
+                 awk '{ print tolower($1) }' | sort -u | paste -sd '|' - || true)
+      [ -z "$set_here" ] || keys="$keys|$set_here"
+      # OpenSSH 8.0 (EL8) disables keyboard-interactive logins when either keyword says no; 8.7 (EL9) knows
+      # ChallengeResponseAuthentication only as an alias and prints KbdInteractiveAuthentication
+      norm() {
+        grep -Ei "^($1) " | awk '
+          $1 == "challengeresponseauthentication" { if ($2 == "no") cr = 1; next }
+          $1 == "kbdinteractiveauthentication" { k = $2; next }
+          { print }
+          END { if (k != "" || cr) print "kbdinteractiveauthentication " (cr ? "no" : k) }' | sort -u
+      }
+      logins() { grep -Ei "^($login) " | sort || true; }
+      # every EL8 value of a keyword the EL9 file changes (ListenAddress can have several)
+      kept() {
+        sshd -T -f /etc/ssh/sshd_config 2>/dev/null | norm "$keys" > "$t/old"
+        sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | norm "$keys" > "$t/new"
+        differ=$(comm -3 "$t/old" "$t/new" | awk '{ print $1 }' | sort -u | paste -sd '|' -)
+        [ -z "$differ" ] || grep -Ei "^($differ) " "$t/old" || true
+      }
+    # the keywords the EL8 sshd_config set itself (the backup's copy; ChallengeResponse… is kbd-interactive on EL9)
+    hm_sshd_set8_sh: |
+      set8=$(tar -xzOf "$HM_BASE.tar.gz" etc/ssh/sshd_config 2>/dev/null |
+             sed -n 's/^[[:space:]]*\([A-Za-z][A-Za-z0-9]*\)[[:space:]].*/\1/p' | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ' || true)
+      case " $set8 " in *" challengeresponseauthentication "*) set8="$set8 kbdinteractiveauthentication" ;; esac
     # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them.
     # "+": whatever their build (leapp's own packages, some built for EL9: leapp-deps-el9; GitHub issue #266)
     hm_el_orphans: [bind-export-libs, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
@@ -1256,42 +1300,6 @@
                        ~ ('; the EL9 crypto policy now sets ' ~ hm_sshd_crypto | join(', ') if hm_sshd_crypto else '')) }}
       vars:
         hm_sshd_old: "/root/sshd_config.el{{ hm_el_from }}-{{ now().strftime('%Y%m%d') }}"
-        hm_sshd_kept: /etc/ssh/sshd_config.d/01-hm-el8-kept.conf
-        # the settings Ansible logs in with: kept when sshd_config sets them; a change that remains refuses the switch
-        hm_sshd_login_keys: port|listenaddress|addressfamily|authorizedkeysfile|pubkeyauthentication
-        # the others that decide who logs in and what a session may do: their EL8 values are kept
-        hm_sshd_keep_keys: "{{ hm_sshd_keep_list | join('|') }}"
-        hm_sshd_keep_list: [passwordauthentication, kbdinteractiveauthentication, challengeresponseauthentication,
-                            permitemptypasswords, permitrootlogin, authenticationmethods, allowusers, allowgroups,
-                            denyusers, denygroups, x11forwarding, allowtcpforwarding, allowagentforwarding,
-                            allowstreamlocalforwarding, permittunnel, gatewayports, gssapiauthentication,
-                            hostbasedauthentication, usepam, maxauthtries, logingracetime, clientaliveinterval,
-                            clientalivecountmax]
-        # shared by the check and the switch: kept() prints the EL8 values the EL9 file would change
-        hm_sshd_sh: |
-          keys='{{ hm_sshd_keep_keys }}'
-          login='{{ hm_sshd_login_keys }}'
-          # login settings, ciphers, MACs, key exchange: kept only when sshd_config set them (else EL9's defaults)
-          set_here=$(grep -Eio "^[[:space:]]*($login|ciphers|macs|kexalgorithms)[[:space:]]" /etc/ssh/sshd_config |
-                     awk '{ print tolower($1) }' | sort -u | paste -sd '|' - || true)
-          [ -z "$set_here" ] || keys="$keys|$set_here"
-          # OpenSSH 8.0 (EL8) disables keyboard-interactive logins when either keyword says no; 8.7 (EL9) knows
-          # ChallengeResponseAuthentication only as an alias and prints KbdInteractiveAuthentication
-          norm() {
-            grep -Ei "^($1) " | awk '
-              $1 == "challengeresponseauthentication" { if ($2 == "no") cr = 1; next }
-              $1 == "kbdinteractiveauthentication" { k = $2; next }
-              { print }
-              END { if (k != "" || cr) print "kbdinteractiveauthentication " (cr ? "no" : k) }' | sort -u
-          }
-          logins() { grep -Ei "^($login) " | sort || true; }
-          # every EL8 value of a keyword the EL9 file changes (ListenAddress can have several)
-          kept() {
-            sshd -T -f /etc/ssh/sshd_config 2>/dev/null | norm "$keys" > "$t/old"
-            sshd -T -f /etc/ssh/sshd_config.rpmnew 2>/dev/null | norm "$keys" > "$t/new"
-            differ=$(comm -3 "$t/old" "$t/new" | awk '{ print $1 }' | sort -u | paste -sd '|' -)
-            [ -z "$differ" ] || grep -Ei "^($differ) " "$t/old" || true
-          }
         hm_sshd_risky: >-
           {{ hm_sshd_diff.stdout_lines | default([])
              | select('match', '(?i)^(old|new) (' ~ hm_sshd_login_keys ~ '|match) ')
@@ -1308,6 +1316,73 @@
       ansible.builtin.raw: "true"
       changed_when: false
       when: hm_sshd_done is defined and hm_sshd_done is changed
+
+    # leapp prepends `Include /etc/ssh/sshd_config.d/*.conf` to the EL8 sshd_config, so EL9's 50-redhat.conf
+    # (X11Forwarding yes) comes before the EL8 settings (GitHub issue #266): sshd -T against the backup's. A setting
+    # the EL8 sshd_config set itself (the backup's copy) can come back with el_cleanup=true; a changed default
+    # (EL9's PermitRootLogin prohibit-password) is only reported, and so is how Ansible logs in.
+    - name: SSH settings the upgrade changed (sshd -T before and now)
+      ansible.builtin.shell: |
+        set -e
+        [ -s "$HM_BASE.sshd" ] || { echo nobefore; exit 0; }
+        t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+        {{ hm_sshd_sh }}
+        {{ hm_sshd_set8_sh }}
+        all="$keys|$login"
+        norm "$all" < "$HM_BASE.sshd" > "$t/b"
+        sshd -T 2>/dev/null | norm "$all" > "$t/n" || true
+        [ -s "$t/n" ] || { echo nosshd; exit 0; }
+        for k in $(comm -3 "$t/b" "$t/n" | awk '{ print $1 }' | sort -u); do
+          b=$(grep -Ei "^$k " "$t/b" | cut -d' ' -f2- | paste -sd ',' - || true)
+          n=$(grep -Ei "^$k " "$t/n" | cut -d' ' -f2- | paste -sd ',' - || true)
+          if printf '%s\n' "$k" | grep -Eqx "$login"; then kind=login
+          else case " $set8 " in *" $k "*) kind=setting ;; *) kind=default ;; esac; fi
+          echo "$kind $k ${b:-(none)} → ${n:-(none)}"
+        done
+      environment:
+        HM_BASE: "{{ hm_el_backup_base }}"
+      register: hm_sshd_changed
+      changed_when: false
+
+    - name: The EL8 values of those settings back (el_cleanup=true; 01-hm-el8-kept.conf, checked with sshd -T)
+      ansible.builtin.shell: |
+        set -e
+        t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+        {{ hm_sshd_sh }}
+        {{ hm_sshd_set8_sh }}
+        differ=$(printf '%s' "$HM_KEYS" | tr ' ' '|')
+        # sshd -T of EL8 prints both keywords for keyboard-interactive logins: norm() needs both
+        case "|$differ|" in *"|kbdinteractiveauthentication|"*) differ="$differ|challengeresponseauthentication" ;; esac
+        norm "$differ" < "$HM_BASE.sshd" > "$t/keep"
+        f={{ hm_sshd_kept }}
+        [ ! -f "$f" ] || cp -p "$f" "$t/kept.old"
+        mkdir -p /etc/ssh/sshd_config.d
+        { echo '# homelab-infrastructure (dist-upgrade-el.yml): EL{{ hm_el_from }} sshd values kept on EL{{ target_release }}.'
+          echo '# Read before the distribution files; change them with sshd-settings.yml or ssh-keys-only.yml.'
+          if [ -f "$t/kept.old" ]; then grep -v '^#' "$t/kept.old" | grep -Eiv "^($differ) " || true; fi
+          cat "$t/keep"; } > "$t/kept.new"
+        cat "$t/kept.new" > "$f"
+        chmod 600 "$f"
+        sshd -T 2>/dev/null | norm "$differ" > "$t/now" || true
+        if sshd -t && cmp -s "$t/keep" "$t/now"; then
+          systemctl reload sshd
+          sed 's/^/kept /' "$t/keep"
+        else
+          if [ -f "$t/kept.old" ]; then cat "$t/kept.old" > "$f"; else rm -f "$f"; fi
+          echo "sshd -t, or sshd -T without the EL{{ hm_el_from }} values: $(comm -23 "$t/keep" "$t/now" | paste -sd ',' -)" >&2
+          exit 1
+        fi
+      environment:
+        HM_BASE: "{{ hm_el_backup_base }}"
+        HM_KEYS: "{{ hm_sshd_settings | join(' ') }}"
+      register: hm_sshd_restored
+      changed_when: hm_sshd_restored.rc == 0 and hm_sshd_restored.stdout | trim | length > 0
+      failed_when: false   # sshd keeps running as before; the result says what was not put back
+      when:
+        - el_cleanup | default(false) | bool
+        - hm_sshd_settings | length > 0
+      vars:
+        hm_sshd_settings: "{{ hm_sshd_changed.stdout_lines | select('match', '^setting ') | map('split') | map(attribute=1) | list }}"
 
     - name: Start the stopped data services (no restart)
       ansible.builtin.systemd_service:
@@ -1448,6 +1523,17 @@
             {%- else -%}
             as before the upgrade
             {%- endif -%}
+          sshd_changed: >-
+            {{ ['not compared: no sshd -T in the backup'] if hm_sshd_changed.stdout | trim == 'nobefore' else
+               ['not compared: sshd -T fails now (sshd -t shows why)'] if hm_sshd_changed.stdout | trim == 'nosshd' else
+               (hm_sshd_changed.stdout_lines | select | map('regex_replace', '^setting ', '')
+                | map('regex_replace', '^default (.*)$', '\1 — EL9 default (sshd_config did not set it)')
+                | map('regex_replace', '^login (.*)$', '\1 — how Ansible logs in: check it') | list
+                + (['the EL8 values are back in ' ~ hm_sshd_kept] if hm_sshd_restored is changed else
+                   ['not put back (the old state stays): ' ~ hm_sshd_restored.stderr | default('') | trim]
+                   if hm_sshd_restored.rc | default(0) != 0 else
+                   ['el_cleanup=true puts the EL8 values back (' ~ hm_sshd_kept ~ ')']
+                   if hm_sshd_changed.stdout_lines | select('match', '^setting ') | list else [])) }}
           dnf_exclude: >-
             {{ ("leapp's packages taken out of exclude= in /etc/dnf/dnf.conf: " ~ hm_leapp_exclude.stdout.split()[1:] | join(' '))
                if hm_leapp_exclude_fixed.stdout | default('') | trim else
