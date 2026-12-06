@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Cleaner endings for Rocky Linux and AlmaLinux 8 → 9 upgrades, and a playbook run with `-l` but no target now fails
+instead of doing nothing.
+
+### Improved
+- **`el_cleanup=true` finishes the clean-up you did by hand.** It marks tools in use (`at`, `bc`, `less`, `man-db`,
+  `python3-pip`, the mail server, … — `el_keep_packages`) so autoremove keeps them, and `autoremovable` shows dnf's
+  own list for `patch-linux.yml -e autoremove=true`. The EL8 Python for Ansible goes once Ansible runs with EL9's
+  `python3`, and kernel mounts an unprivileged container can't do are masked. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7465577147))
+- **Known `.rpmnew` files are settled.** `vimrc`, `sysconfig/sshd` and, in containers, `pam.d/login` and
+  `systemd-user` take the EL9 file when the old one only had the image's edits (`pam_loginuid` stays off); the old
+  file is kept as `.rpmsave`. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7465577147))
+- **`review_config` lists every `.rpmnew` and `.rpmsave`.** It is collected after the `sshd_config` switch, so a file
+  the switch used is gone from it; files from before the upgrade are marked, and so are those no package owns any
+  more. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7465576942))
+- **A retired module stream shows all choices with their end of support.** For `nodejs:20` the pre-flight lists
+  `nodejs:22 → 2027-04-30 (oldest compatible)` up to `nodejs:26 → 2029-04-30 (longest support)`, so one choice
+  avoids a second switch after the upgrade. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7465577408))
+
+### Fixed
+- **`-l` without `-e target` fails instead of doing nothing.** The target check was skipped whenever `-l` was given,
+  so `patch-linux.yml -l host` patched nothing and exited 0. It now says the playbook needs `-e target`, and fails
+  too when `-l` leaves none of the target's hosts. ([#283](https://github.com/mhaluska/homelab-manager-skill/issues/283))
+
 ## 0.77.8 — 2026-12-06
 
 Rocky Linux and AlmaLinux 8 → 9 upgrades of VMs with leapp: leapp's own errors stop the run, the leapp build that
