@@ -25,3 +25,8 @@ lxc_failed_units_ignore: [auth-rpcgss-module.service, systemd-modules-load.servi
 hm_el_keep_packages: [at, bc, cpio, crypto-policies-scripts, ed, file, info, less, man-db, patch, pigz, python3-pip,
                       rsync, sqlite, tar, time, util-linux-user, vim-enhanced, wget, xz, zip, unzip]
 
+# units a release upgrade replaces or runs itself (shell patterns): left out of the units compared before and after
+# it (tasks/units-state.yml, GitHub issue #266); add your own in group_vars units_ignore.
+hm_units_expected: [network.service, dbus.service, dbus-daemon.service, dbus-broker.service, messagebus.service,
+                    "leapp*", "hm-dist-upgrade*", "user@*", "user-runtime-dir@*", "run-*.mount",
+                    "var-lib-docker-*.mount", "var-lib-containers-*.mount"]

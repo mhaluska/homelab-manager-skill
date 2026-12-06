@@ -1,0 +1,80 @@
+# systemd units before and after a release upgrade (GitHub issue #266), shared by dist-upgrade-el.yml,
+# dist-upgrade-debian.yml and dist-upgrade-ubuntu.yml: a unit the upgrade left disabled or stopped is not failed
+# (failed-units.yml) and may have no port (a timer, a worker, an agent). The before state is a file next to the
+# backup, so el_after_only compares too. tasks/units-state.sh does the work.
+#   units_phase: before → <hm_units_file>; taken before stop_services stops the data services
+#   units_phase: after  → hm_units: the compare lines (units-state.sh), awaiting units still starting up to
+#                         units_wait seconds (default el_port_wait, 120); restore_units=true (the user's yes) enables
+#                         and starts the units that were enabled and running before and are only disabled now
+#                         → hm_units_restored; hm_units_report for the result
+# Left out: hm_units_expected (vars/patch-lists.yml: the units an upgrade replaces or runs itself), units_ignore
+# (group_vars), in LXC guests lxc_failed_units_ignore.
+- name: systemd units before the upgrade (to {{ hm_units_file }})
+  ansible.builtin.script: tasks/units-state.sh snapshot {{ hm_units_file | quote }}
+  changed_when: false
+  when: units_phase == 'before'
+
+- name: Compare with before
+  when: units_phase == 'after'
+  block:
+    - name: systemd units the upgrade disabled, stopped, renamed or removed
+      ansible.builtin.script: >-
+        tasks/units-state.sh compare {{ hm_units_file | quote }} {{ units_wait | default(el_port_wait | default(120)) | int }}
+        {{ (hm_units_expected + (units_ignore | default([], true))
+            + (lxc_failed_units_ignore if ansible_facts.virtualization_type | default('') == 'lxc' else []))
+           | join(' ') | quote }}
+      register: hm_units
+      changed_when: false
+
+    - name: Enable and start the units that ran before and are only disabled now (restore_units=true)
+      ansible.builtin.script: tasks/units-state.sh restore {{ hm_units_restore | map('quote') | join(' ') }}
+      register: hm_units_restored
+      changed_when: hm_units_restored.stdout is search('(?m)^restored ')
+      when:
+        - restore_units | default(false) | bool
+        - hm_units_restore | length > 0
+
+    - name: The units report
+      ansible.builtin.set_fact:
+        hm_units_report: >-
+          {%- set out = {} -%}
+          {%- set l = hm_units.stdout_lines | select | list -%}
+          {%- set back = hm_units_restored.stdout_lines | default([]) | select('match', '^restored ')
+                         | map('split') | map(attribute=1) | list -%}
+          {%- if l == ['nobefore'] -%}
+            {%- set _ = out.update({'units': 'not compared: no record of the units before (' ~ hm_units_file ~ ')'}) -%}
+          {%- else -%}
+            {%- set r = {'units_disabled': [], 'units_stopped': [], 'units_starting': [], 'units_renamed': [],
+                         'units_gone': [], 'units_new': []} -%}
+            {%- for x in l | map('split') -%}
+              {%- if x[0] == 'disabled' -%}
+                {%- set _ = r.units_disabled.append(x[1] ~ ' (now ' ~ x[2] ~ ', ' ~ x[3]
+                                                    ~ (', ran before' if x[4:] else '') ~ ')') -%}
+              {%- elif x[0] == 'masked' -%}
+                {%- set _ = r.units_disabled.append(x[1] ~ ' (masked now' ~ (', ran before' if x[3:] else '') ~ ')') -%}
+              {%- elif x[0] in ['stopped', 'starting', 'gone', 'new'] -%}
+                {%- set _ = r['units_' ~ x[0]].append(x[1] ~ (' (' ~ x[2] ~ ')' if x[0] == 'stopped' else '')) -%}
+              {%- elif x[0] == 'renamed' -%}
+                {%- set _ = r.units_renamed.append(x[1] ~ ' → ' ~ x[2] ~ ' (' ~ x[3] ~ ', ' ~ x[4] ~ ')') -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set _ = out.update(r | dict2items | selectattr('value') | items2dict) -%}
+            {%- set todo = hm_units_restore | reject('in', back) | list -%}
+            {%- if back -%}
+              {%- set _ = out.update({'units_restored': back}) -%}
+            {%- endif -%}
+            {%- if todo -%}
+              {%- set _ = out.update({'units_restore': ('not back: ' if restore_units | default(false) | bool else '')
+                                       ~ 'systemctl enable --now ' ~ todo | join(' ')
+                                       ~ ('' if restore_units | default(false) | bool else ' (or -e restore_units=true)')}) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {{ out or {'units': 'as before'} }}
+        # port → unit, for the ports that no longer listen
+        hm_units_ports_gone: >-
+          {{ hm_units.stdout_lines | select('match', '^portgone ') | map('split') | list }}
+  vars:
+    # enabled and running before, disabled now (present, not masked, not renamed)
+    hm_units_restore: >-
+      {{ hm_units.stdout_lines | default([]) | select('match', '^disabled \S+ disabled \S+ wasactive$')
+         | map('split') | map(attribute=1) | list }}

@@ -4,7 +4,7 @@
 #   ansible-playbook playbooks/dist-upgrade-ubuntu.yml -e target=<host> -e target_release=<codename> --check
 #   ansible-playbook playbooks/dist-upgrade-ubuntu.yml -e target=<host> -e target_release=<codename> \
 #       -e hm_scripts=$HM/scripts [-e snapshot=false] [-e held_ok=true] [-e allow_non_lts=true]
-#       [-e reboot=false] [-e dist_upgrade_min_free_mb=3000]
+#       [-e reboot=false] [-e dist_upgrade_min_free_mb=3000] [-e restore_units=true]
 #
 # Ubuntu decides what comes next: target_release must be the release `do-release-upgrade -c` offers. With
 # Prompt=lts (/etc/update-manager/release-upgrades, set by the upgrade; allow_non_lts=true: Prompt=normal) that is
@@ -28,7 +28,8 @@
 # what it removed is compared with the package list afterwards: a removed package matching autoremove_protect
 # (the list of patch-linux.yml) fails the run before the reboot, with the snapshot to roll back to. After it:
 # the new release on disk, dpkg --audit, sshd -t (before the reboot: a broken sshd would lock Ansible out), the
-# reboot (reboot=false: none), the release now reported, health_services, and no unit failed that didn't before
+# reboot (reboot=false: none), the release now reported, the systemd units against before (units; restore_units=true
+# enables and starts the ones only disabled now; GitHub issue #266), health_services, and no unit failed that didn't before
 # (failed_units_ignore, lxc_failed_units_ignore). Removed packages, packages left for autoremove, disabled
 # sources and *.dpkg-dist files are reported, not touched. Remove the snapshot after a good run (the user's yes).
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
@@ -258,6 +259,12 @@
       register: failed_before
       changed_when: false
 
+    - name: systemd units before the upgrade (next to the backup)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: before
+        hm_units_file: "{{ hm_backup }}.units"
+
     - name: Snapshot
       ansible.builtin.command:
         argv: >-
@@ -417,6 +424,12 @@
         that: ansible_facts.distribution_release == target_release
         fail_msg: "{{ inventory_hostname }} reports {{ ansible_facts.distribution_release }}, not {{ target_release }}."
 
+    - name: systemd units against before the upgrade (restore_units=true enables the ones only disabled now)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: after
+        hm_units_file: "{{ hm_backup }}.units"
+
     - name: Required services are active
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -458,6 +471,14 @@
           rebooted: "{{ reboot | bool }}"
           snapshot: "{{ snapshot_name if snapshot | bool else 'none' }}"
           backup: "{{ hm_backup }}.tar.gz"
+          units: "{{ hm_units_report | default({'units': 'not compared'}) }}"
+          # the listening ports from before that no longer listen, with their unit (tasks/units-state.yml)
+          ports_missing: >-
+            {%- set out = [] -%}
+            {%- for g in hm_units_ports_gone | default([]) -%}
+              {%- set _ = out.append(g[1] ~ ' ' ~ g[2] ~ ' (' ~ g[3] ~ ')') -%}
+            {%- endfor -%}
+            {{ out if hm_units_ports_gone is defined and hm_units.stdout | default('') | trim != 'nobefore' else 'not compared' }}
           removed: "{{ hm_removed.stdout_lines }}"
           sources_disabled: "{{ hm_disabled.stdout_lines }}"
           review_config: "{{ hm_dist_files.stdout_lines }}"

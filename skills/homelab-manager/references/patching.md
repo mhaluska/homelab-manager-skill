@@ -232,7 +232,8 @@ when (the services on it are down during the upgrade and the reboot).
    run `sh /root/hm-dist-upgrade.sh` on the host (it finishes the interrupted dpkg run first).
    Then `dpkg --audit`, `sshd -t` before the reboot, the reboot (`reboot=false`: later), the new release,
    the sysctl values as before (a difference fails the run: a setting the release stopped reading),
-   `health_services` and no new failed units.
+   the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services` and no new failed units; `ports_missing` names the unit of a port
+   that no longer listens.
 3. Report `review_config` (the maintainer's versions of changed configuration files, `*.dpkg-dist`: merge what
    matters; `*.dpkg-bak` / `*.dpkg-old`: a changed file the release dropped or replaced, check what it set),
    `autoremovable`, the upgraded and disabled sources, and `old_build` (foreign packages no source of
@@ -266,7 +267,8 @@ offered only from its first point release (24.04.1): before that, wait, don't fo
    third-party sources (PPAs) itself and keeps local configuration. There is no reliable dry run, so the run
    compares the package list afterwards: a removed package matching `autoremove_protect` stops it before the
    reboot (install the replacement, or roll back). Then `dpkg --audit`, `sshd -t`, the reboot, the new release,
-   `health_services` and no new failed units.
+   the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services` and no new failed units; `ports_missing` names the unit of a port
+   that no longer listens.
 3. Report `removed`, `sources_disabled` (re-enable each PPA once it has a build for the new release: uncomment
    the line or drop `Enabled: no`, then `apt-get update`), `review_config` and `autoremovable`, as for Debian.
    Remove the snapshot after a good run (the user's yes).
@@ -355,8 +357,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    drop-in such as `50-redhat.conf` can win: X11 forwarding back on): a setting `sshd_config` set itself is put back
    in `01-hm-el8-kept.conf` with `el_cleanup=true` (checked with `sshd -T`, else the old state stays and the
    result says why); EL9 defaults the EL8 file never set are only reported, and login settings are for the user to
-   check. Then `health_services`, the stopped services, no
-   new failed units and the listening ports compared with before (a missing port is awaited up to
+   check. Then the stopped services started, the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services`, no
+   new failed units and the listening ports compared with before (each missing one with its unit and why) (a missing port is awaited up to
    `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).
    Databases: MariaDB's data gets `mariadb-upgrade` after the run (`el_db_upgrade=false` skips it; MySQL 8.0 does

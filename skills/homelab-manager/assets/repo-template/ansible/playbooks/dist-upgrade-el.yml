@@ -8,7 +8,7 @@
 #       [-e el_module_streams=nodejs:22,…] [-e el_allow_stream=<module>,…]
 #       [-e el_cleanup=true] [-e el_sshd_config=rpmnew] [-e snapshot=false] [-e reboot=false]
 #       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=<MB>] [-e el_port_wait=<s>]
-#       [-e el_db_upgrade=false] [-e el_pg_reindex=true]
+#       [-e el_db_upgrade=false] [-e el_pg_reindex=true] [-e restore_units=true]
 #   VMs: the same; the first run without --check installs ELevate and shows `leapp preupgrade`'s inhibitors,
 #       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp,
 #       -e leapp_upgrade_version=<epoch:version-release> pins the leapp-upgrade build (by default the newest that reads
@@ -63,7 +63,8 @@
 # stay the same and it has no Match block; the EL8 values of the other login settings it would change, such as
 # PasswordAuthentication and X11Forwarding, are kept in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf). sshd -T is
 # compared with the backup's: settings the EL8 sshd_config set and a drop-in now overrides go back into that file with
-# el_cleanup=true (GitHub issue #266). Then the reboot, health_services and stopped services active, no new failed units, the listening
+# el_cleanup=true (GitHub issue #266). Then the reboot, the systemd units against before (units; restore_units=true
+# enables and starts the ones only disabled now), health_services and stopped services active, no new failed units, the listening
 # ports compared (el_port_wait, default 120 s, for a service still binding its port), and the inventory group to move the host to (suggested, hosts.yml is the user's).
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
 - name: The target matches a host
@@ -643,6 +644,12 @@
       vars:
         hm_el_ports_phase: before
 
+    - name: systemd units before the upgrade (next to the backup; before stop_services)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: before
+        hm_units_file: "{{ hm_backup }}.units"
+
     - name: Stop the data services (stop_services) for a consistent snapshot
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -900,6 +907,12 @@
           ansible.builtin.include_tasks: tasks/el-ports.yml
           vars:
             hm_el_ports_phase: before
+
+        - name: systemd units before the upgrade (next to the backup; before stop_services)
+          ansible.builtin.include_tasks: tasks/units-state.yml
+          vars:
+            units_phase: before
+            hm_units_file: "{{ hm_backup }}.units"
 
         - name: Stop the data services (stop_services) for a consistent snapshot
           ansible.builtin.systemd_service:
@@ -1501,6 +1514,12 @@
       loop: "{{ hm_el_stop }}"
       when: not (reboot | default(true) | bool) or hm_el_state == 'done'
 
+    - name: systemd units against before the upgrade (restore_units=true enables the ones only disabled now)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: after
+        hm_units_file: "{{ hm_el_backup_base }}.units"
+
     - name: Required services are active
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -1697,7 +1716,24 @@
           pip_tools: >-
             {{ (hm_el_piptools | default([])) | map('regex_replace', '$', ' — test it; EL9 python3 is 3.9: install the '
                ~ 'python3-* packages it used from the removed python39 stack') | list }}
-          ports_missing: "{{ hm_el_ports_missing | default('not compared') }}"
+          ports_missing: >-
+            {%- set out = [] -%}
+            {%- set by = {} -%}
+            {%- for g in hm_units_ports_gone | default([]) -%}
+              {%- set _ = by.update({g[1] ~ ' ' ~ g[2]: g[3]}) -%}
+            {%- endfor -%}
+            {%- set why = {} -%}
+            {%- for x in hm_units.stdout_lines | default([]) | map('split') if x[0] in ['disabled', 'masked', 'stopped', 'starting', 'gone'] -%}
+              {%- set _ = why.update({x[1]: {'disabled': 'disabled by the upgrade', 'masked': 'masked now',
+                                             'stopped': 'not running', 'starting': 'still starting',
+                                             'gone': 'gone with its package'}[x[0]]}) -%}
+            {%- endfor -%}
+            {%- for m in hm_el_ports_missing | default([]) -%}
+              {%- set k = m.split()[:2] | join(' ') -%}
+              {%- set _ = out.append(m ~ ((' (' ~ by[k] ~ (': ' ~ why[by[k]] if by[k] in why else '') ~ ')') if k in by else '')) -%}
+            {%- endfor -%}
+            {{ out if hm_el_ports_missing is defined else 'not compared' }}
+          units: "{{ hm_units_report | default({'units': 'not compared'}) }}"
           ports_new: "{{ hm_el_ports_new | default('not compared') }}"
           ports_renamed: "{{ hm_el_ports_renamed | default([]) }}"   # the same socket, another process name
           databases: "{{ ([('mariadb: ' ~ hm_el_mariadb.stdout) if hm_el_mariadb.stdout | default('') else '']

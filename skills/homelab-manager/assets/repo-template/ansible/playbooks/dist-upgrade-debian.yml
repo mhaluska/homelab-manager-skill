@@ -5,7 +5,7 @@
 #   ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host> -e target_release=<codename> \
 #       -e hm_scripts=$HM/scripts [-e snapshot=false] [-e foreign_sources=fail|upgrade|disable|keep]
 #       [-e foreign_fallback=disable|keep] [-e allow_remove=pkg,…] [-e remove_conflicting=pkg,…] [-e held_ok=true]
-#       [-e reboot=false] [-e dist_upgrade_min_free_mb=2000] [-e debian_mirrors='http://cache.lan:3142/']
+#       [-e reboot=false] [-e dist_upgrade_min_free_mb=2000] [-e debian_mirrors='http://cache.lan:3142/'] [-e restore_units=true]
 #
 # --check (the guard lets it run without asking) is the pre-flight only, on every target, changing nothing but
 # the package lists: Debian (Ubuntu: dist-upgrade-ubuntu.yml), target_release the next
@@ -39,7 +39,8 @@
 # safe to run again) in a transient systemd unit, so an SSH restart during the upgrade doesn't stop it, with
 # needrestart suspended (log: /var/log/hm-dist-upgrade.log). After it: dpkg --audit, sshd -t (before the
 # reboot: a broken sshd would lock Ansible out), the reboot (reboot=false: none, the new kernel waits), the
-# release now reported, health_services, and no unit failed that didn't before (failed_units_ignore,
+# release now reported, the systemd units against before (units; restore_units=true enables and starts the ones
+# only disabled now; GitHub issue #266), health_services, and no unit failed that didn't before (failed_units_ignore,
 # lxc_failed_units_ignore). Packages left for autoremove and the *.dpkg-dist/-bak/-old files are reported, not touched:
 # review them, then patch-linux.yml (autoremove) cleans up. Remove the snapshot after a good run (the user's yes).
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
@@ -320,6 +321,12 @@
       register: failed_before
       changed_when: false
 
+    - name: systemd units before the upgrade (next to the backup)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: before
+        hm_units_file: "{{ hm_backup | regex_replace('\\.tar\\.gz$', '') }}.units"
+
     - name: Snapshot
       ansible.builtin.command:
         argv: >-
@@ -598,6 +605,12 @@
           {{ out }}
       when: hm_sysctl_after is not skipped
 
+    - name: systemd units against before the upgrade (restore_units=true enables the ones only disabled now)
+      ansible.builtin.include_tasks: tasks/units-state.yml
+      vars:
+        units_phase: after
+        hm_units_file: "{{ hm_backup | regex_replace('\\.tar\\.gz$', '') }}.units"
+
     - name: Required services are active
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -639,6 +652,14 @@
           rebooted: "{{ reboot | bool }}"
           snapshot: "{{ snapshot_name if snapshot | bool else 'none' }}"
           backup: "{{ hm_backup }}"
+          units: "{{ hm_units_report | default({'units': 'not compared'}) }}"
+          # the listening ports from before that no longer listen, with their unit (tasks/units-state.yml)
+          ports_missing: >-
+            {%- set out = [] -%}
+            {%- for g in hm_units_ports_gone | default([]) -%}
+              {%- set _ = out.append(g[1] ~ ' ' ~ g[2] ~ ' (' ~ g[3] ~ ')') -%}
+            {%- endfor -%}
+            {{ out if hm_units_ports_gone is defined and hm_units.stdout | default('') | trim != 'nobefore' else 'not compared' }}
           foreign_sources_disabled: "{{ hm_disabled.stdout_lines | default([])
                                         + hm_upgraded.stdout_lines | default([]) | select('match', '^disabled ') | list }}"
           pitfalls_fixed: "{{ hm_pitfalls_done.stdout_lines | default([]) }}"

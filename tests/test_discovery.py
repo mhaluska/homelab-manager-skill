@@ -1278,6 +1278,165 @@ esac""",
         self.assertEqual(sh("settle", "lxc", "fix").splitlines(), ["keep /etc/pam.d/systemd-user: its own lines "
                                                                      "session required pam_limits.so"])
 
+    def _units_state(self, *args, state, ports=(), after=None, wait="0", ignore=""):
+        """tasks/units-state.sh with systemctl, ss and ps stubbed (GitHub issue #266). state: {unit: [file state,
+        active, sub]} ("-" file state: list-units only); after: the state systemctl shows from the second
+        list-units on (a unit still starting, then started)."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        bin_ = d / "bin"
+        bin_.mkdir()
+        (d / "state.json").write_text(json.dumps({"now": state, "after": after, "aliases": {}, "calls": 0}))
+        (d / "ports").write_text("".join(f"{p} LISTEN 0 0 {a} *:* users:((\"x\",pid={pid},fd=3))\n" for p, a, pid, _ in ports))
+        (d / "pids").write_text("".join(f"{pid} {u}\n" for _, _, pid, u in ports))
+        (bin_ / "systemctl").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env python3
+            import json, sys
+            f = "{d}/state.json"
+            st = json.load(open(f))
+            a = sys.argv[1:]
+            now = st["now"]
+            if a[0] == "list-units":
+                st["calls"] += 1
+                if st["after"] and st["calls"] > 1:
+                    now = st["now"] = st["after"]
+                json.dump(st, open(f, "w"))
+                for u, (fs, act, sub) in sorted(now.items()):
+                    print(u, "loaded", act, sub, "desc")
+            elif a[0] == "list-unit-files":
+                for u, (fs, act, sub) in sorted(now.items()):
+                    if fs != "-" and "@" not in u:
+                        print(u, fs, "-")
+            elif a[0] == "is-enabled":
+                print(now[a[1]][0] if a[1] in now else "not-found")
+            elif a[0] == "is-active":
+                for u in a[1:]:
+                    print(now[u][1] if u in now else "inactive")
+            elif a[0] == "show":
+                u, prop = a[-1], a[2]
+                tgt = st["aliases"].get(u, u)
+                print(tgt if prop == "Id" else ("loaded" if tgt in now else "not-found"))
+            elif a[:2] == ["enable", "--now"]:
+                for u in a[2:]:
+                    now[u] = ["enabled", "active", "running"]
+                json.dump(st, open(f, "w"))
+            """))
+        (bin_ / "ss").write_text(f"#!/bin/sh\ncat {d}/ports\n")
+        (bin_ / "ps").write_text(f"#!/bin/sh\nawk -v p=\"$4\" '$1 == p {{ print $2 }}' {d}/pids\n")
+        for b in bin_.iterdir():
+            b.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+        sh = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/units-state.sh"
+
+        def run(*a, **kw):
+            if "aliases" in kw:
+                st = json.loads((d / "state.json").read_text())
+                st.update(kw)
+                (d / "state.json").write_text(json.dumps(st))
+            r = subprocess.run(["bash", str(sh), *a], capture_output=True, text=True, env=env, timeout=60,
+                               stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        return d, run
+
+    def test_units_state_compare(self):  # GitHub issue #266: coturn came back disabled, failed_units said "none new"
+        before = {"sshd.service": ["enabled", "active", "running"], "coturn.service": ["enabled", "active", "running"],
+                  "worker.timer": ["enabled", "active", "waiting"], "app.service": ["enabled", "active", "running"],
+                  "slow.service": ["enabled", "active", "running"], "mysqld.service": ["enabled", "active", "running"],
+                  "old-agent.service": ["enabled", "active", "running"], "cups.service": ["disabled", "inactive", "dead"],
+                  "network.service": ["enabled", "active", "exited"], "getty@tty1.service": ["-", "active", "running"],
+                  "user@0.service": ["-", "active", "running"], "docker-x.mount": ["-", "active", "mounted"],
+                  "masked.service": ["enabled", "active", "running"],
+                  "dnf-makecache.service": ["static", "active", "running"]}       # ran from its timer
+        d, run = self._units_state(state={**before, "getty@tty1.service": ["enabled", "active", "running"],
+                                          "user@0.service": ["static", "active", "running"]},
+                                   ports=[("udp", "0.0.0.0:3478", 10, "coturn.service"),
+                                          ("tcp", "0.0.0.0:22", 11, "sshd.service")])
+        run("snapshot", str(d / "b.units"))
+        snap = (d / "b.units").read_text().splitlines()
+        self.assertIn("unit getty@tty1.service enabled active running", snap)          # an instance: is-enabled
+        self.assertIn("unit docker-x.mount - active mounted", snap)
+        self.assertEqual([l for l in snap if l.startswith("port ")],
+                         ["port tcp 0.0.0.0:22 sshd.service", "port udp 0.0.0.0:3478 coturn.service"])
+        self.assertEqual(oct((d / "b.units").stat().st_mode & 0o777), "0o600")
+        now = {"sshd.service": ["enabled", "active", "running"], "coturn.service": ["disabled", "inactive", "dead"],
+               "worker.timer": ["enabled", "inactive", "dead"], "app.service": ["enabled", "failed", "failed"],
+               "slow.service": ["enabled", "activating", "start"], "mariadb.service": ["enabled", "active", "running"],
+               "cups.service": ["enabled", "active", "running"], "NetworkManager.service": ["enabled", "active", "running"],
+               "getty@tty1.service": ["enabled", "active", "running"], "user@0.service": ["static", "active", "running"],
+               "masked.service": ["masked", "inactive", "dead"]}
+        d2, run2 = self._units_state(state=now, ports=[("tcp", "0.0.0.0:22", 11, "sshd.service")],
+                                     after={**now, "slow.service": ["enabled", "active", "running"]})
+        shutil.copy(d / "b.units", d2 / "b.units")
+        out = run2("compare", str(d2 / "b.units"), "30", "network.service NetworkManager.service user@*",
+                   aliases={"mysqld.service": "mariadb.service"}).splitlines()
+        self.assertEqual(out, ["disabled coturn.service disabled inactive wasactive",
+                               "gone old-agent.service wasactive",
+                               "masked masked.service inactive wasactive",
+                               "new cups.service",
+                               "renamed mysqld.service mariadb.service enabled active",
+                               "stopped app.service failed/failed",
+                               "stopped worker.timer inactive/dead",
+                               "portgone udp 0.0.0.0:3478 coturn.service"])          # slow.service: awaited
+        # still starting at the end of the wait; no file from before
+        d3, run3 = self._units_state(state=now)
+        shutil.copy(d / "b.units", d3 / "b.units")
+        self.assertIn("starting slow.service", run3("compare", str(d3 / "b.units"), "0", "").splitlines())
+        self.assertEqual(run3("compare", str(d3 / "none.units"), "0", ""), "nobefore\n")
+        # restore: enabled and started, then checked
+        self.assertEqual(run3("restore", "coturn.service").splitlines(), ["restored coturn.service"])
+        self.assertEqual(json.loads((d3 / "state.json").read_text())["now"]["coturn.service"],
+                         ["enabled", "active", "running"])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_units_state_report(self):  # GitHub issue #266: the playbooks' units report and restore_units=true
+        before = {"coturn.service": ["enabled", "active", "running"], "agent.service": ["enabled", "active", "running"],
+                  "app.service": ["enabled", "active", "running"], "network.service": ["enabled", "active", "exited"]}
+        now = {"coturn.service": ["disabled", "inactive", "dead"], "app.service": ["enabled", "failed", "failed"],
+               "network.service": ["disabled", "inactive", "dead"]}
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        for restore in (False, True):
+            d, run = self._units_state(state=before, ports=[("udp", "0.0.0.0:3478", 10, "coturn.service")])
+            run("snapshot", str(d / "b.units"))
+            st = json.loads((d / "state.json").read_text())
+            st["now"] = now
+            (d / "state.json").write_text(json.dumps(st))
+            (d / "ports").write_text("")
+            (d / "tasks").mkdir()
+            for f in ("units-state.yml", "units-state.sh"):
+                shutil.copy(pbs / "tasks" / f, d / "tasks")
+            (d / "t.yml").write_text(textwrap.dedent(f"""\
+                - hosts: localhost
+                  gather_facts: false
+                  vars_files: [{pbs}/vars/patch-lists.yml]
+                  tasks:
+                    - ansible.builtin.include_tasks: tasks/units-state.yml
+                      vars:
+                        units_phase: after
+                        hm_units_file: {d}/b.units
+                    - ansible.builtin.copy:
+                        dest: {d}/out.json
+                        content: "{{{{ {{'report': hm_units_report, 'gone': hm_units_ports_gone}} | to_json }}}}"
+                """))
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml"),
+                                "-e", f"units_wait=0 restore_units={restore}"], capture_output=True, text=True, cwd=d,
+                               timeout=180, stdin=subprocess.DEVNULL,
+                               env={**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "ANSIBLE_NOCOLOR": "1"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = json.loads((d / "out.json").read_text())
+            rep = out["report"]
+            self.assertEqual(rep["units_disabled"], ["coturn.service (now disabled, inactive, ran before)"])
+            self.assertEqual(rep["units_stopped"], ["app.service (failed/failed)"])
+            self.assertEqual(rep["units_gone"], ["agent.service"])
+            self.assertNotIn("network.service", json.dumps(rep))                    # hm_units_expected
+            self.assertEqual(out["gone"], [["portgone", "udp", "0.0.0.0:3478", "coturn.service"]])
+            if restore:
+                self.assertEqual(rep["units_restored"], ["coturn.service"])
+                self.assertNotIn("units_restore", rep)
+            else:
+                self.assertEqual(rep["units_restore"],
+                                 "systemctl enable --now coturn.service (or -e restore_units=true)")
+
     def test_el_ports_wait(self):  # GitHub issue #266: a service still starting binds its port later
         task = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-ports.yml").read_text()
         script = textwrap.dedent(task[task.index("  ansible.builtin.shell: |\n") + 26:task.index("  args:\n")])
