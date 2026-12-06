@@ -1,10 +1,12 @@
 # Read-only: listening sockets before and after an EL release upgrade (dist-upgrade-el.yml, GitHub issue #266), as
 # "<proto> <address:port> <process>" lines: TCP, and UDP below 32768 (higher UDP ports are random each start).
 #   hm_el_ports_phase: before → hm_el_ports_before
-#   hm_el_ports_phase: after  → hm_el_ports_missing and hm_el_ports_new (reported, not failed: health_services
-#                               decides what must run); nothing compared without a before
-# after: read again every 10 s, up to el_port_wait seconds (default 120), until every socket from before is back: a
-# service may be active and still starting (a Java application binds its port ~35 s later, GitHub issue #266)
+#   hm_el_ports_phase: after  → hm_el_ports_missing, hm_el_ports_new and hm_el_ports_renamed (reported, not
+#                               failed: health_services decides what must run); nothing compared without a before
+# A socket is its protocol and address:port: the process may be renamed by the upgrade (postmaster → postgres,
+# mysqld → mariadbd) and is only reported (hm_el_ports_renamed). After the upgrade it reads again every 10 s, up to
+# el_port_wait seconds (default 120), until every socket from before listens: a service may be active and still
+# starting (a Java application binds its port ~35 s later). GitHub issue #266.
 - name: Listening sockets ({{ hm_el_ports_phase }})
   ansible.builtin.shell: |
     now() {
@@ -14,7 +16,8 @@
     end=$(( $(date +%s) + ${HM_WAIT:-0} ))
     while :; do
       cur=$(now)
-      gone=$(printf '%s\n' "$HM_BEFORE" | grep . | grep -vxF -f <(printf '%s\n' "$cur" | grep .) || true)
+      gone=$(printf '%s\n' "$HM_BEFORE" | grep . | cut -d' ' -f1,2 |
+             grep -vxF -f <(printf '%s\n' "$cur" | grep . | cut -d' ' -f1,2) || true)
       [ -z "$gone" ] || [ "$(date +%s)" -ge "$end" ] && break
       sleep 10
     done
@@ -37,6 +40,25 @@
 
 - name: Compare with before
   ansible.builtin.set_fact:
-    hm_el_ports_missing: "{{ hm_el_ports_before | difference(hm_el_ports.stdout_lines | select | list) }}"
-    hm_el_ports_new: "{{ hm_el_ports.stdout_lines | select | list | difference(hm_el_ports_before) }}"
+    hm_el_ports_missing: "{{ hm_el_ports_cmp.missing }}"
+    hm_el_ports_new: "{{ hm_el_ports_cmp.new }}"
+    hm_el_ports_renamed: "{{ hm_el_ports_cmp.renamed }}"
+  vars:
+    # {"<proto> <address:port>": "<process>"} before and now
+    hm_el_ports_cmp: >-
+      {%- set b, a = {}, {} -%}
+      {%- for src, dst in [(hm_el_ports_before, b), (hm_el_ports.stdout_lines | select | list, a)] -%}
+        {%- for l in src if l.split() | length >= 2 -%}
+          {%- set _ = dst.update({l.split()[0] ~ ' ' ~ l.split()[1]: l.split()[2] | default('')}) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- set renamed = [] -%}
+      {%- for k, v in b.items() if k in a and a[k] != v -%}
+        {%- set _ = renamed.append(k ~ ' ' ~ v ~ ' → ' ~ a[k]) -%}
+      {%- endfor -%}
+      {{ {'missing': b | dict2items | rejectattr('key', 'in', a) | map(attribute='key') | zip(b | dict2items
+                     | rejectattr('key', 'in', a) | map(attribute='value')) | map('join', ' ') | map('trim') | list,
+          'new': a | dict2items | rejectattr('key', 'in', b) | map(attribute='key') | zip(a | dict2items
+                 | rejectattr('key', 'in', b) | map(attribute='value')) | map('join', ' ') | map('trim') | list,
+          'renamed': renamed} }}
   when: hm_el_ports_phase == 'after' and hm_el_ports_before is defined

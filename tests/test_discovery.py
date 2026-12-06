@@ -1078,6 +1078,10 @@ esac
         (d / "n").write_text("0")
         self.assertEqual(run(0, "").stdout.splitlines(), ["tcp 0.0.0.0:22 sshd"])  # before: one read, no wait
         self.assertEqual((d / "n").read_text().strip(), "0")
+        (d / "n").write_text("2")
+        run(120, "tcp 0.0.0.0:22 openssh\ntcp *:4440 tomcat")        # renamed processes: back at once, no wait
+        self.assertEqual((d / "n").read_text().strip(), "2")
+        self.assertIn("'renamed': renamed", task)                     # reported, not missing
 
     def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()

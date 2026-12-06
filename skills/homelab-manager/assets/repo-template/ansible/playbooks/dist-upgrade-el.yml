@@ -1233,6 +1233,7 @@
                ~ 'python3-* packages it used from the removed python39 stack') | list }}
           ports_missing: "{{ hm_el_ports_missing | default('not compared') }}"
           ports_new: "{{ hm_el_ports_new | default('not compared') }}"
+          ports_renamed: "{{ hm_el_ports_renamed | default([]) }}"   # the same socket, another process name
           failed_units: "{{ hm_failed_units_msg | default('') or 'none new' }}"
           python: "{{ hm_el_python_note | default('') or ansible_facts.python.executable | default('') }}"
           inventory: >-
