@@ -709,7 +709,7 @@ class FixedIssuesTests(unittest.TestCase):
     def test_umbrella_issue_credits_the_release_that_links_the_report(self):
         """GitHub #280: reports sent as comments on one issue (#266) are credited only by the release that links
         their comment; the entry that opened the issue by a plain link; an entry from before comment links (no
-        github_comments) keeps the plain links."""
+        github_comments) by any link to its issue, as before."""
         u = "https://github.com/o/r/issues/266"
         cl = self.d / "CHANGELOG.md"
         cl.write_text("# Changelog\n\n"
@@ -721,7 +721,7 @@ class FixedIssuesTests(unittest.TestCase):
         try:
             refs = self.m.changelog_refs(cl)
             self.assertEqual(refs[266], ["0.77.2"])                       # only the plain link
-            self.assertEqual((refs[("comment", 10)], refs[("comment", 20)], refs[("comment", 31)]),
+            self.assertEqual((refs[("comment", 266, 10)], refs[("comment", 266, 20)], refs[("comment", 266, 31)]),
                              (["0.77.2"], ["0.77.4"], ["0.77.5"]))
             self.m.changelog_refs = lambda: refs
             base = {"status": "reported", "github_number": 266, "github_url": u, "plugin_version": "0.77.1"}
@@ -730,9 +730,11 @@ class FixedIssuesTests(unittest.TestCase):
             sshd = {**base, "id": "C", "github_comments": [f"{u}#issuecomment-20"]}
             waiting = {**base, "id": "D", "github_comments": [f"{u}#issuecomment-40"], "plugin_version": "0.77.4"}
             twice = {**base, "id": "E", "github_comments": [f"{u}#issuecomment-5", f"{u}#issuecomment-31"]}
-            legacy = {**base, "id": "F"}
-            got = {i["id"]: v for i, v in self.m.fixed_by_release([opened, pip, sshd, waiting, twice, legacy])}
-            self.assertEqual(got, {"A": "0.77.2", "B": "0.77.2", "C": "0.77.4", "E": "0.77.5", "F": "0.77.2"})
+            legacy = {**base, "id": "F"}                                    # before #280: any link, as before
+            late = {**base, "id": "G", "plugin_version": "0.77.4"}           # a legacy report seen with 0.77.4
+            got = {i["id"]: v for i, v in self.m.fixed_by_release([opened, pip, sshd, waiting, twice, legacy, late])}
+            self.assertEqual(got, {"A": "0.77.2", "B": "0.77.2", "C": "0.77.4", "E": "0.77.5", "F": "0.77.2",
+                                   "G": "0.77.5"})
         finally:
             self.m.plugin_info, self.m.changelog_refs = orig_info, orig_refs
 

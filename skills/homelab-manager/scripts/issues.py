@@ -814,7 +814,7 @@ def changelog_refs(path: Path = CHANGELOG) -> dict:
     """{GitHub issue number: every release (oldest first) whose CHANGELOG section links it} for the installed
     plugin. Only real links count (`[#N](…)` or `…/issues/N`): a bare `#N` in prose is often an example. A link
     to a comment (`…/issues/N#issuecomment-C`, a fix of one report on an issue that collects several) counts
-    under the key ("comment", C) instead, not as a link to the whole issue (GitHub #280)."""
+    under the key ("comment", N, C) instead, not as a link to the whole issue (GitHub #280)."""
     try:
         text = path.read_text()
     except OSError:
@@ -826,7 +826,7 @@ def changelog_refs(path: Path = CHANGELOG) -> dict:
         if vtuple(ver) > installed:
             continue
         for c in COMMENT_LINK_RE.findall(m.group(0)):
-            refs.setdefault(("comment", int(c[1])), set()).add(ver)
+            refs.setdefault(("comment", int(c[0]), int(c[1])), set()).add(ver)
         for n in ISSUE_LINK_RE.findall(COMMENT_WHOLE_RE.sub("", m.group(0))):
             refs.setdefault(int(n[0] or n[1]), set()).add(ver)
     return {key: sorted(vers, key=vtuple) for key, vers in refs.items()}
@@ -835,8 +835,9 @@ def changelog_refs(path: Path = CHANGELOG) -> dict:
 def fixed_by_release(items) -> list[tuple[dict, str]]:
     """[(entry, version)]: reported entries a release newer than the one they were last seen with links in the
     installed CHANGELOG — the oldest such release fixed (or built) them. An entry sent as a comment counts only
-    a link to that comment; one that opened its issue (or predates comment links) only links to the issue, so a
-    fix for another report on the same issue isn't credited to it (GitHub #280)."""
+    a link to that comment, one that opened its issue also links to the issue, so a fix for another report on the
+    same issue isn't credited to it (GitHub #280). An entry from before comment URLs were kept counts every link
+    to its issue, comments too, as before."""
     refs = changelog_refs()
     out = []
     for i in items:
@@ -844,9 +845,11 @@ def fixed_by_release(items) -> list[tuple[dict, str]]:
         if i["status"] == "resolved" or not n:
             continue
         comments = [int(c.group(2)) for c in map(COMMENT_LINK_RE.search, i.get("github_comments", [])) if c]
-        vers = {v for c in comments for v in refs.get(("comment", c), [])}
+        vers = {v for k, r in refs.items() if isinstance(k, tuple) and k[1] == n and k[2] in comments for v in r}
         if i.get("github_opened") or not comments:   # the issue is this report's own
             vers |= set(refs.get(n, []))
+        if not comments and not i.get("github_opened"):   # from before #280: any link to the issue
+            vers |= {v for k, r in refs.items() if isinstance(k, tuple) and k[1] == n for v in r}
         vers = sorted(vers, key=vtuple)
         seen = max(vtuple(i.get("plugin_version", "")), vtuple(i.get("last_seen_version", "")))
         newer = [v for v in vers if vtuple(v) > seen]
