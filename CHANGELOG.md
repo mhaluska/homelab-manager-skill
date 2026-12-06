@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.9 — 2026-12-06
 
 Cleaner endings for Rocky Linux and AlmaLinux 8 → 9 upgrades, and a playbook run with `-l` but no target now fails
 instead of doing nothing.
