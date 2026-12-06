@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.3 — 2026-12-06
 
 The EL upgrade pre-flight no longer stops on a vendor package that conflicts with itself.
 
