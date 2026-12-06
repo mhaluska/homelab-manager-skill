@@ -15,7 +15,7 @@
   gather_facts: false
   become: false
   tasks:
-    - name: Inventory parsed, target given and matching
+    - name: Inventory parsed, target given and matching  # noqa: run-once[task] (the default linear strategy)
       run_once: true
       ansible.builtin.assert:
         that:
