@@ -1386,8 +1386,11 @@ esac
                 self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
         self.assertEqual(len(takes), 21)
 
-    def _el_pg_check(self, version, reindex):
-        """dist-upgrade-el.yml's PostgreSQL collation step with rpm, systemctl and runuser stubbed (GitHub #266)."""
+    def _el_pg_check(self, version, reindex, two_dbs=True, refresh_fails=False, reindex_fails=False):
+        """dist-upgrade-el.yml's PostgreSQL collation step with rpm, systemctl and runuser stubbed (GitHub #266).
+
+        The psql stub reads the refresh statements as psql does: lines until a ';' make one statement, so a missing
+        ';' joins them into one that fails; only applied statements clear the stale list."""
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
         task = pb[pb.index("    - name: PostgreSQL collation version after the glibc change\n"):]
         script = textwrap.dedent(task[task.index("|\n") + 2:task.index("      register: hm_el_pg")])
@@ -1395,29 +1398,80 @@ esac
         self.assertNotIn("{{", script)
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
+        dbs = "postgres app" if two_dbs else "app"
+        stmts = ", ".join(f"'ALTER DATABASE \"{db}\" REFRESH COLLATION VERSION{{end}}'" for db in dbs.split())
+        psql = f"""#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+log = open("{d}/log", "a")
+log.write(" ".join(args) + "\\n")
+if "-c" not in args:                                   # statements from stdin, ';' ends each one
+    if "ON_ERROR_STOP=1" not in args:
+        sys.exit("stub: no ON_ERROR_STOP")
+    buf, done = "", []
+    for line in sys.stdin.read().splitlines():
+        buf += line + " "
+        if line.rstrip().endswith(";"):
+            done.append(buf.strip()); buf = ""
+    if buf.strip():
+        done.append(buf.strip())
+    for st in done:
+        log.write("SQL " + st + "\\n")
+        if st.count("ALTER DATABASE") != 1 or {refresh_fails}:
+            print('ERROR:  syntax error at or near "ALTER"', file=sys.stderr); sys.exit(3)
+        print("NOTICE:  changing version from 2.28 to 2.34", file=sys.stderr)
+    open("{d}/refreshed", "w").close()
+    sys.exit(0)
+q = args[args.index("-c") + 1]
+import os
+if "server_version_num" in q:
+    print({version})
+elif "format(" in q:
+    end = ";" if "VERSION;" in q else ""
+    for s in [{stmts}]:
+        print(s.format(end=end))
+elif "datcollversion" in q and not os.path.exists("{d}/refreshed"):
+    print("\\n".join("{dbs}".split()))
+"""
         stubs = {"rpm": "echo postgresql-server-15.10-1.module+el9", "systemctl": "echo postgresql.service loaded active",
-                 # runuser -u postgres -- <cmd> …: psql answers the version and the stale databases; all calls logged
-                 "runuser": f"""shift 3; echo "$*" >> {d}/log
-case "$*" in *server_version_num*) echo {version} ;; *"format("*) echo 'ALTER DATABASE "app" REFRESH COLLATION VERSION' ;;
-  *datcollversion*) printf 'postgres\\napp\\n' ;; *-XAq*) cat >> {d}/log ;; esac"""}
+                 "runuser": 'shift 3; exec "$@"',
+                 "reindexdb": f'echo "reindexdb $*" >> {d}/log; '
+                              + ('echo "reindexdb: error: connection failed" >&2; exit 1' if reindex_fails else "exit 0")}
         for name, body in stubs.items():
             (d / name).write_text("#!/bin/sh\n" + body + "\n")
             (d / name).chmod(0o755)
+        (d / "psql").write_text(psql)
+        (d / "psql").chmod(0o755)
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            timeout=30, env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip(), (d / "log").read_text() if (d / "log").exists() else ""
 
     def test_dist_upgrade_el_postgresql_collation(self):  # GitHub issue #266
         out, log = self._el_pg_check(150010, False)
         self.assertTrue(out.startswith("built with the old collation version: postgres app — reindexdb --all"), out)
         self.assertNotIn("reindexdb", log)                                   # only reads without the yes
+        self.assertNotIn("SQL ", log)
         out, log = self._el_pg_check(150010, True)
         self.assertEqual(out, "reindexed every database; collation version refreshed: postgres app")
         self.assertIn("reindexdb --all -q", log)
-        self.assertIn('ALTER DATABASE "app" REFRESH COLLATION VERSION', log)  # quoted by format('%I')
+        self.assertIn('SQL ALTER DATABASE "app" REFRESH COLLATION VERSION;', log)  # quoted by format('%I'), one each
+        self.assertIn('SQL ALTER DATABASE "postgres" REFRESH COLLATION VERSION;', log)
+        out, log = self._el_pg_check(150010, True, two_dbs=False)
+        self.assertEqual(out, "reindexed every database; collation version refreshed: app")
+        out, log = self._el_pg_check(150010, True, refresh_fails=True)      # never claims what didn't happen
+        self.assertEqual(out, "reindexed every database, but the collation version is still the old one: postgres app"
+                              ' — psql: ERROR:  syntax error at or near "ALTER"')
+        out, log = self._el_pg_check(150010, True, reindex_fails=True)
+        self.assertEqual(out, "reindexdb --all failed, nothing refreshed: reindexdb: error: connection failed")
+        self.assertNotIn("SQL ", log)
         out, log = self._el_pg_check(130020, False)
         self.assertIn("does not record the collation version", out)
         self.assertNotIn("reindexdb", log)
+        out, log = self._el_pg_check(130020, True)
+        self.assertEqual(out, "reindexed every database")
+        out, log = self._el_pg_check(130020, True, reindex_fails=True)
+        self.assertTrue(out.startswith("reindexdb --all failed"), out)
 
     def test_dist_upgrade_el_mariadb_upgrade(self):  # GitHub issue #266: the new server's system tables
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()

@@ -1242,19 +1242,29 @@
         q() { runuser -u postgres -- psql -XAt -d postgres -c "$1"; }
         v=$(q 'show server_version_num') || { echo "psql as postgres failed: check the collation versions by hand"; exit 0; }
         stale="select datname from pg_database where datallowconn and datcollversion is distinct from pg_database_collation_actual_version(oid)"
+        reindex() {
+          err=$(runuser -u postgres -- reindexdb --all -q 2>&1) && return 0
+          echo "reindexdb --all failed, nothing refreshed: $(printf '%s\n' "$err" | tail -n 1)"; exit 0
+        }
         if [ "$v" -lt 150000 ]; then
-          [ "{{ el_pg_reindex | default(false) | bool }}" = True ] && runuser -u postgres -- reindexdb --all -q &&
-            { echo "reindexed every database"; exit 0; }
+          [ "{{ el_pg_reindex | default(false) | bool }}" = True ] && { reindex; echo "reindexed every database"; exit 0; }
           echo "PostgreSQL $v does not record the collation version: run reindexdb --all (or -e el_pg_reindex=true)"
           exit 0
         fi
         dbs=$(q "$stale" | tr '\n' ' ')
         [ -n "${dbs% }" ] || { echo "collation versions current"; exit 0; }
         if [ "{{ el_pg_reindex | default(false) | bool }}" = True ]; then
-          runuser -u postgres -- reindexdb --all -q
-          q "select format('ALTER DATABASE %I REFRESH COLLATION VERSION', datname) from ($stale) s" |
-            runuser -u postgres -- psql -XAq -d postgres >/dev/null
-          echo "reindexed every database; collation version refreshed: ${dbs% }"
+          reindex
+          # one statement per line, each ending in ';' (without it psql joins them into one: GitHub issue #266)
+          err=$(set -o pipefail
+                q "select format('ALTER DATABASE %I REFRESH COLLATION VERSION;', datname) from ($stale) s" |
+                  runuser -u postgres -- psql -XAq -v ON_ERROR_STOP=1 -d postgres 2>&1 >/dev/null) || true
+          left=$(q "$stale" | tr '\n' ' ')
+          if [ -z "${left% }" ]; then
+            echo "reindexed every database; collation version refreshed: ${dbs% }"
+          else
+            echo "reindexed every database, but the collation version is still the old one: ${left% } — psql: $(printf '%s\n' "$err" | grep -v '^NOTICE' | tail -n 1)"
+          fi
         else
           echo "built with the old collation version: ${dbs% } — reindexdb --all, then ALTER DATABASE … REFRESH COLLATION VERSION (or -e el_pg_reindex=true)"
         fi
