@@ -1040,8 +1040,9 @@
       register: hm_review
       changed_when: false
 
+    # the whole directory (`sshd_config.d/*.conf`), not ipa-client's single 04-ipa.conf (GitHub issue #266)
     - name: Does sshd_config include sshd_config.d (the EL9 crypto policy drop-in)?
-      ansible.builtin.command: grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+      ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+(.*[[:space:]])?(/etc/ssh/)?sshd_config\.d/\*(\.conf)?([[:space:]]|$)' /etc/ssh/sshd_config
       register: hm_sshd_include
       changed_when: false
       failed_when: false

@@ -1035,6 +1035,24 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("ansible/playbooks/security-audit.yml", init_repo.COMPONENTS["ansible"][2])
         self.assertIn("ansible/playbooks/sshd-settings.yml", init_repo.COMPONENTS["ansible"][2])   # GitHub issue #227
 
+    def test_sshd_include_check(self):  # GitHub issue #266: ipa-client's single-file Include is not the directory
+        pbs = TEMPLATE / "ansible/playbooks"
+        found = set()
+        for f in ("tasks/sshd-dropin.yml", "dist-upgrade-el.yml"):
+            m = re.search(r"grep -qiE '(\^\[\[:space:\]\]\*Include.*?)' /etc/ssh/sshd_config", (pbs / f).read_text())
+            self.assertIsNotNone(m, f)
+            found.add(m.group(1))
+        self.assertEqual(len(found), 1)                                    # one check in both places
+        pattern = found.pop()
+        for line, included in (("Include /etc/ssh/sshd_config.d/*.conf", True),         # EL9, Debian, Ubuntu
+                               ("  include sshd_config.d/*", True),
+                               ("Include /etc/ssh/sshd_config.d/04-ipa.conf /etc/ssh/sshd_config.d/*.conf", True),
+                               ("Include /etc/ssh/sshd_config.d/04-ipa.conf", False),     # ipa-client on EL8
+                               ("#Include /etc/ssh/sshd_config.d/*.conf", False),
+                               ("Include /etc/ssh/sshd_config.d/*.conf.bak", False)):
+            r = subprocess.run(["grep", "-qiE", pattern], input=line + "\n", text=True)
+            self.assertEqual(r.returncode == 0, included, line)
+
     def test_sshd_playbooks_share_the_safe_path(self):  # GitHub issue #227
         pbs = TEMPLATE / "ansible/playbooks"
         task = (pbs / "tasks/sshd-dropin.yml").read_text()
