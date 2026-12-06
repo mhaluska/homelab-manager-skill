@@ -1052,6 +1052,33 @@ esac
         self.assertEqual(sh("review", str(ref)).split(), ["/etc/ssh/sshd_config.rpmnew",
                                                           "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
 
+    def test_el_ports_wait(self):  # GitHub issue #266: a service still starting binds its port later
+        task = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-ports.yml").read_text()
+        script = textwrap.dedent(task[task.index("  ansible.builtin.shell: |\n") + 26:task.index("  args:\n")])
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "n").write_text("0")
+        stubs = {   # ss: the Java port appears on the third read; sleep counts; date: 10 s per sleep
+            "ss": f"""n=$(cat {d}/n); echo 'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
+[ "$n" -ge 2 ] && echo 'tcp LISTEN 0 100 *:4440 *:* users:(("java",pid=2,fd=9))'; true""",
+            "sleep": f"echo $(( $(cat {d}/n) + 1 )) > {d}/n",
+            "date": f"echo $(( 1000 + $(cat {d}/n) * 10 ))",
+        }
+        for name, body in stubs.items():
+            (d / name).write_text("#!/bin/sh\n" + body + "\n")
+            (d / name).chmod(0o755)
+        before = "tcp 0.0.0.0:22 sshd\ntcp *:4440 java"
+        run = lambda wait, prev=before: subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, check=True,
+            env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "HM_BEFORE": prev, "HM_WAIT": str(wait)})
+        self.assertEqual(run(120).stdout.splitlines(), ["tcp *:4440 java", "tcp 0.0.0.0:22 sshd"])
+        self.assertEqual((d / "n").read_text().strip(), "2")                  # stopped as soon as it was back
+        (d / "n").write_text("0")
+        self.assertEqual(run(10).stdout.splitlines(), ["tcp 0.0.0.0:22 sshd"])  # el_port_wait over: reported missing
+        (d / "n").write_text("0")
+        self.assertEqual(run(0, "").stdout.splitlines(), ["tcp 0.0.0.0:22 sshd"])  # before: one read, no wait
+        self.assertEqual((d / "n").read_text().strip(), "0")
+
     def test_el_upgrade_prepare_and_sync(self):  # GitHub issue #266: the changing parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
         out = sh("prepare", "8", "9", "rocky", "plain,rpmfusion-free-updates", "x264-libs", "postgresql:16,nodejs:22")

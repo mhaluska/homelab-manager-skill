@@ -56,7 +56,7 @@
 # EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
 # stay the same and it has no Match block; the EL8 values of the other login settings it would change, such as
 # PasswordAuthentication and X11Forwarding, are kept in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf). Then the reboot, health_services and stopped services active, no new failed units, the listening
-# ports compared, and the inventory group to move the host to (suggested, hosts.yml is the user's).
+# ports compared (el_port_wait, default 120 s, for a service still binding its port), and the inventory group to move the host to (suggested, hosts.yml is the user's).
 - name: Pre-flight for an EL release upgrade (changes nothing but the dnf metadata cache)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
   gather_facts: true

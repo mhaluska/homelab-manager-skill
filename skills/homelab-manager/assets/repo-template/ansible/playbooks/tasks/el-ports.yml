@@ -3,10 +3,27 @@
 #   hm_el_ports_phase: before → hm_el_ports_before
 #   hm_el_ports_phase: after  → hm_el_ports_missing and hm_el_ports_new (reported, not failed: health_services
 #                               decides what must run); nothing compared without a before
+# after: read again every 10 s, up to el_port_wait seconds (default 120), until every socket from before is back: a
+# service may be active and still starting (a Java application binds its port ~35 s later, GitHub issue #266)
 - name: Listening sockets ({{ hm_el_ports_phase }})
-  ansible.builtin.shell: >-
-    ss -Htlnup 2>/dev/null | awk '{ p = $5; sub(/.*:/, "", p); if ($1 == "udp" && p + 0 >= 32768) next;
-    u = $7; sub(/^users:\(\("/, "", u); sub(/".*/, "", u); print $1, $5, u }' | sort -u
+  ansible.builtin.shell: |
+    now() {
+      ss -Htlnup 2>/dev/null | awk '{ p = $5; sub(/.*:/, "", p); if ($1 == "udp" && p + 0 >= 32768) next;
+      u = $7; sub(/^users:\(\("/, "", u); sub(/".*/, "", u); print $1, $5, u }' | sort -u
+    }
+    end=$(( $(date +%s) + ${HM_WAIT:-0} ))
+    while :; do
+      cur=$(now)
+      gone=$(printf '%s\n' "$HM_BEFORE" | grep . | grep -vxF -f <(printf '%s\n' "$cur" | grep .) || true)
+      [ -z "$gone" ] || [ "$(date +%s)" -ge "$end" ] && break
+      sleep 10
+    done
+    printf '%s\n' "$cur"
+  args:
+    executable: /bin/bash
+  environment:
+    HM_BEFORE: "{{ hm_el_ports_before | default([]) | join('\n') if hm_el_ports_phase == 'after' else '' }}"
+    HM_WAIT: "{{ el_port_wait | default(120) | int if hm_el_ports_phase == 'after' else 0 }}"
   register: hm_el_ports
   changed_when: false
   check_mode: false

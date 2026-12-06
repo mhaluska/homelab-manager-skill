@@ -323,7 +323,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    only when port, addresses and key settings stay the same and it has no `Match` block. The EL8 values of the
    other login settings it would change (password logins, root login, Allow/Deny, X11 forwarding, …) are kept in
    `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`, checked with `sshd -T` before sshd reloads. Then `health_services`, the stopped services, no
-   new failed units and the listening ports compared with before. Move the host's inventory group yourself (with
+   new failed units and the listening ports compared with before (a missing port is awaited up to
+   `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).
 Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). The backup
 archive helps only to compare configuration files.
