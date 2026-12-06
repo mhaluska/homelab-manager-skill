@@ -1686,6 +1686,48 @@ esac""",
         self.assertEqual(len(takes), 21)
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_target_check_with_limit(self):  # GitHub issue #283: -l skipped the check, the run did nothing, exit 0
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "tasks").mkdir()
+        shutil.copy(SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/target-check.yml", d / "tasks")
+        (d / "hosts").write_text("[linux]\nh1 ansible_connection=local\nh2 ansible_connection=local\n"
+                                 "[windows]\nw1 ansible_host=192.0.2.1\n")
+        (d / "pb.yml").write_text(textwrap.dedent("""\
+            - name: The target matches a host
+              import_playbook: tasks/target-check.yml
+              vars:
+                hm_target_exclude: ":!windows:!appliances:!qnap"
+                hm_target_required: true
+            - name: Work
+              hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
+              gather_facts: false
+              tasks:
+                - ansible.builtin.debug:
+                    msg: "worked on {{ inventory_hostname }}"
+            """))
+
+        def run(*args):
+            r = subprocess.run(["ansible-playbook", "-i", "hosts", "pb.yml", *args], capture_output=True, text=True,
+                               cwd=d, timeout=120, stdin=subprocess.DEVNULL, env={**os.environ, "ANSIBLE_NOCOLOR": "1"})
+            return r.returncode, r.stdout + r.stderr
+
+        for args, msg in ((["-l", "h1"], "needs -e target=<host or group>; -l only narrows a target."),
+                          (["-l", "h1", "-e", "target=h2"], "-l h1 leaves none of the hosts -e target=h2 matches."),
+                          (["-l", "w1", "-e", "target=linux"], "-l w1 leaves none of the hosts -e target=linux matches."),
+                          ([], "This playbook needs -e target=<host or group>."),
+                          (["-e", "target=w1"], "but this playbook leaves out windows, appliances, qnap.")):
+            rc, out = run(*args)
+            self.assertNotEqual(rc, 0, (args, out))
+            self.assertIn(msg, out, args)
+            self.assertNotIn("worked on", out, args)
+        for args, hosts in ((["-l", "h1", "-e", "target=linux"], ["h1"]), (["-e", "target=h2"], ["h2"]),
+                            (["-l", "h1,h2", "-e", "target=h2"], ["h2"])):
+            rc, out = run(*args)
+            self.assertEqual(rc, 0, (args, out))
+            self.assertEqual(re.findall(r"worked on (\w+)", out), hosts, args)
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
     def test_leapp_report_errors(self):  # GitHub issue #266: an actor error read as "no inhibitors"
         tasks = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/leapp-report.yml").read_text()
         d = Path(tempfile.mkdtemp())

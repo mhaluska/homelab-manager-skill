@@ -2,7 +2,8 @@
 
 Run from `ansible/` (it holds `ansible.cfg`). SSH via the Mac's agent; no passwords in Git. A playbook that takes
 `-e target` fails at once when no inventory was parsed (started elsewhere) or the target matches no host it runs on
-(`tasks/target-check.yml`); before, that was a clean-looking "no hosts matched" run.
+(`tasks/target-check.yml`); before, that was a clean-looking "no hosts matched" run. `-l` only narrows a target:
+the playbook still needs `-e target`, and a limit that leaves none of the target's hosts fails too.
 Install collections once: `ansible-galaxy collection install -r requirements.yml -p collections`.
 `requirements.yml` pins each collection below its next major version. Raising a bound is its own change: read
 that release's breaking changes, then `--syntax-check` and a `--check` run of the playbooks that use it.

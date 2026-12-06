@@ -8,29 +8,38 @@
 #       hm_target_required: true                           # the playbook does nothing without -e target
 # A playbook whose default is a group (linux, routeros, qnap, …) may find that group empty: discovery runs it on
 # sites without such hosts, so only a given target has to match.
+# -l filters this play too (GitHub issue #283): it runs once on whatever host the limit leaves (an assert only: no
+# connection, no facts), and fails when the limit leaves none of the target's hosts.
 - name: The target matches a host
-  hosts: localhost
+  hosts: localhost:all
   gather_facts: false
   become: false
   tasks:
     - name: Inventory parsed, target given and matching
+      run_once: true
       ansible.builtin.assert:
         that:
           - groups['all'] | length > 0
           - target is defined or not hm_target_required | default(false) | bool
           - target is not defined or hm_target_hosts | length > 0
+          - target is not defined or ansible_limit is not defined or hm_target_limited | length > 0
         fail_msg: >-
           {{ "No inventory was parsed: run ansible-playbook from the repository's ansible/ directory (its
           ansible.cfg names the inventory), or pass -i." if groups['all'] | length == 0
-          else 'This playbook needs -e target=<host or group>.' if target is not defined
+          else ('This playbook needs -e target=<host or group>' ~ ('; -l only narrows a target' if ansible_limit
+                is defined else '') ~ '.') if target is not defined
           else ("-e target=" ~ target ~ " matches no host in the inventory (a typo?).") if hm_target_any | length == 0
           else ("-e target=" ~ target ~ " matches " ~ hm_target_any | join(', ') | truncate(200) ~ ', but this playbook '
                 ~ ('runs only on ' ~ hm_x[2:] | replace(':&', ', ') if hm_x.startswith(':&')
-                   else 'leaves out ' ~ hm_x[2:] | replace(':!', ', ')) ~ '.') }}
+                   else 'leaves out ' ~ hm_x[2:] | replace(':!', ', ')) ~ '.') if hm_target_hosts | length == 0
+          else ('-l ' ~ ansible_limit | default('') ~ ' leaves none of the hosts -e target=' ~ target ~ ' matches.') }}
         quiet: true
       vars:
         hm_x: "{{ hm_target_exclude | default('') }}"
         hm_target_any: "{{ query('inventory_hostnames', target | replace(',', ':')) if target is defined else [] }}"
         hm_target_hosts: >-
           {{ query('inventory_hostnames', (target | replace(',', ':')) ~ hm_x)
+             if target is defined else [] }}
+        hm_target_limited: >-
+          {{ query('inventory_hostnames', (target | replace(',', ':')) ~ hm_x ~ ':&' ~ ansible_limit | default('all'))
              if target is defined else [] }}
