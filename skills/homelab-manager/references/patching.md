@@ -333,7 +333,19 @@ leapp/ELevate. Every option is listed in the playbook's header.
    user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix
    first), takes leapp's names out of `exclude=`, removes the known orphans
    (leapp's packages whatever their build), swaps mailx for s-nail and deletes SHA-1 and EL8 keys and keys that sign
-   no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed). An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
+   no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed).
+   It also settles the known `.rpmnew` files (`rpmnew_settled`; rpm leaves one only when the EL8 file had local
+   edits, in a container usually the image's): `vimrc` (EL9's, keeping `set background=`), `sysconfig/sshd` when it
+   sets nothing but what EL9's sshd ignores, and in a container `pam.d/login`/`systemd-user` when their other lines
+   are all in the EL9 file (EL9's, `pam_loginuid` commented out as before); the old file stays as `.rpmsave`,
+   anything else stays in `review_config`. It marks the tools in use (`el_keep_packages`, default
+   `hm_el_keep_packages` in `vars/patch-lists.yml`, and the MTA behind `/usr/sbin/sendmail`) as user-installed;
+   `autoremovable` is then dnf's own list, removed with `patch-linux.yml -e autoremove=true` after a look. The EL8
+   Python for Ansible (`python3.12`/`python3.11`, `old_python`) is removed once Ansible runs with EL9's `python3`
+   and no package, pip install or script uses it; while the inventory still points at it, the result says to change
+   `ansible_python_interpreter` and run `el_after_only=true el_cleanup=true` again. In an unprivileged container,
+   failed `sys-kernel-{config,debug,tracing}.mount` units are masked (`lxc_mounts`).
+   An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
    …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
    `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`. It refuses when `sshd -T` of the EL9 file with that drop-in would

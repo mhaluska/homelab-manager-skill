@@ -55,7 +55,10 @@
 # of their packages before and after, packages still built for EL8 (.el8, module+el8) reported, each with what
 # else needs it (not removable alone) or hidden (a SHA-1 signed header EL9's rpm skips); el_cleanup=true removes the known
 # orphans (el_orphans, with clean_requirements_on_remove=False), swaps mailx for s-nail, deletes SHA-1 and EL8 GPG
-# keys and stale PowerTools/nsswitch copies. *.rpmnew/*.rpmsave are listed for review; an sshd_config without the
+# keys and stale PowerTools/nsswitch copies, settles the known .rpmnew files (vimrc, sysconfig/sshd, LXC pam.d), marks
+# the tools in use (el_keep_packages) so autoremove keeps them, removes the EL8 Python for Ansible once nothing uses
+# it, and masks the kernel mounts an unprivileged container can't do. Every *.rpmnew/*.rpmsave is listed for
+# review (older ones marked); an sshd_config without the
 # EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
 # stay the same and it has no Match block; the EL8 values of the other login settings it would change, such as
 # PasswordAuthentication and X11Forwarding, are kept in /etc/ssh/sshd_config.d/01-hm-el8-kept.conf). sshd -T is
@@ -1163,6 +1166,44 @@
       register: hm_leapp_exclude
       changed_when: false
 
+    - name: Known .rpmnew files (what el_cleanup=true settles)
+      ansible.builtin.script: tasks/el-upgrade.sh settle {{ 'lxc' if hm_el_method == 'distro-sync' else 'vm' }}
+      register: hm_settle
+      changed_when: false
+
+    # python3.12 / 3.11 from AppStream was the EL8 interpreter for Ansible (references/ansible.md); EL9's python3
+    # (3.9) does: once Ansible uses it, the old one goes when nothing else does (GitHub issue #266)
+    - name: The EL{{ hm_el_from }} Python for Ansible (python3.12, python3.11) still needed?
+      ansible.builtin.shell: |
+        for p in python3.12 python3.11; do
+          rpm -q --quiet "$p" || continue
+          v=${p#python}
+          if [ "$(readlink -f "$HM_PY")" = "$(readlink -f "/usr/bin/$p")" ]; then echo "interpreter $p"; continue; fi
+          need=$(dnf -q repoquery --installed --whatrequires "$p" --qf '%{name}\n' 2>/dev/null | grep -vx "$p" | sort -u |
+                 paste -sd ',' - || true)
+          pip=$(find /usr/local/lib/python$v /usr/local/lib64/python$v -mindepth 2 -maxdepth 2 2>/dev/null | head -n 1)
+          sb=$(find /usr/local/bin /usr/local/sbin /opt -maxdepth 3 -type f -size -1M 2>/dev/null |
+               xargs -r grep -lE "^#!.*python$v" 2>/dev/null | head -n 1 || true)
+          if [ -n "$need" ]; then echo "used $p needed by $need"
+          elif [ -n "$pip" ]; then echo "used $p pip packages in ${pip%/*}"
+          elif [ -n "$sb" ]; then echo "used $p by $sb"
+          else echo "unused $p"; fi
+        done
+      environment:
+        HM_PY: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+      register: hm_el_oldpy
+      changed_when: false
+
+    # an unprivileged container can't mount these; they fail on every boot and leave systemd "degraded"
+    - name: Kernel mounts that fail in an unprivileged container
+      ansible.builtin.shell: |
+        awk 'NR == 1 && !($1 == 0 && $2 == 0) { u = 1 } END { exit !u }' /proc/self/uid_map || exit 0
+        systemctl --failed --no-legend --plain 2>/dev/null | awk '{ print $1 }' |
+          grep -xE 'sys-kernel-(config|debug|tracing)[.]mount' || true
+      register: hm_lxc_mounts
+      changed_when: false
+      when: hm_el_method == 'distro-sync'
+
     - name: Clean up (el_cleanup=true)
       when: el_cleanup | default(false) | bool
       block:
@@ -1222,6 +1263,44 @@
           register: hm_stale
           changed_when: hm_stale.stdout | length > 0
 
+        - name: Known .rpmnew files settled (the EL9 file in place, the old one kept as .rpmsave)
+          ansible.builtin.script: tasks/el-upgrade.sh settle {{ 'lxc' if hm_el_method == 'distro-sync' else 'vm' }} fix
+          register: hm_settled
+          changed_when: hm_settled.stdout is search('(?m)^took ')
+          when: hm_settle.stdout is search('(?m)^take ')
+
+        - name: Tools in use kept from autoremove (dnf mark install, the installed ones not marked yet)
+          ansible.builtin.shell: |
+            set -e
+            mta="" s=$(readlink -f /usr/sbin/sendmail 2>/dev/null || true)
+            [ -z "$s" ] || mta=$(rpm -qf --qf '%{NAME}\n' "$s" 2>/dev/null) || mta=""
+            user=$(dnf -q repoquery --userinstalled --qf '%{name}\n' 2>/dev/null | sort -u)
+            for p in $HM_KEEP $mta; do
+              rpm -q --quiet "$p" || continue
+              printf '%s\n' "$user" | grep -qxF "$p" && continue
+              dnf -q -y mark install "$p" >/dev/null
+              echo "$p"
+            done
+          environment:
+            HM_KEEP: "{{ el_keep_packages | default(hm_el_keep_packages, true) | join(' ') }}"
+          register: hm_el_marked
+          changed_when: hm_el_marked.stdout | trim | length > 0
+
+        - name: The EL{{ hm_el_from }} Python for Ansible removed (nothing uses it; Ansible runs with EL9's python3)
+          ansible.builtin.command:
+            argv: "{{ ['dnf', '-y', 'remove'] + hm_el_oldpy.stdout_lines | select('match', '^unused ') | map('split') | map(attribute=1) | list }}"
+          register: hm_el_oldpy_removed
+          when: hm_el_oldpy.stdout is search('(?m)^unused ')
+
+        - name: Kernel mounts masked (an unprivileged container can't mount them)
+          ansible.builtin.shell: |
+            systemctl mask $HM_UNITS
+            systemctl reset-failed $HM_UNITS
+          environment:
+            HM_UNITS: "{{ hm_lxc_mounts.stdout_lines | select | join(' ') }}"
+          register: hm_lxc_masked
+          when: hm_lxc_mounts.stdout | default('') | trim | length > 0
+
         - name: Packages still built for EL{{ hm_el_from }} after the clean-up
           ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
           register: hm_leftovers_after
@@ -1231,6 +1310,9 @@
       ansible.builtin.script: tasks/el-upgrade.sh keys {{ hm_el_from }}
       register: hm_keys_after
       changed_when: false
+
+    - name: What autoremove would remove now (dnf's own answer)
+      ansible.builtin.include_tasks: tasks/dnf-autoremove.yml
 
     # the whole directory (`sshd_config.d/*.conf`), not ipa-client's single 04-ipa.conf (GitHub issue #266)
     - name: Does sshd_config include sshd_config.d (the EL9 crypto policy drop-in)?
@@ -1568,7 +1650,46 @@
                ("exclude= in /etc/dnf/dnf.conf has leapp's packages " ~ hm_leapp_exclude.stdout.split()[1:] | join(' ')
                 ~ ': el_cleanup=true takes them out (and removes the packages)')
                if hm_leapp_exclude.stdout | trim else 'no leapp packages excluded' }}
-          review_config: "{{ hm_review.stdout_lines | select | list }}"
+          review_config: >-
+            {{ hm_review.stdout_lines | select
+               | reject('in', hm_settled.stdout_lines | default([]) | select('match', '^took ')
+                              | map('split') | map(attribute=1) | map('regex_replace', '$', '.rpmsave') | list)
+               | list }}
+          rpmnew_settled: >-
+            {{ (hm_settled if hm_settled is not skipped else hm_settle).stdout_lines | select
+               | map('regex_replace', '^take (.*)$', '\1 — el_cleanup=true puts the EL9 file in place')
+               | map('regex_replace', '^(took|keep) ', '') | list }}
+          autoremovable: >-
+            {%- set rm = hm_dnf_autoremove.stdout_lines | default([]) | select('match', '^remove ')
+                         | map('regex_replace', '^remove ', '') | list -%}
+            {{ ((rm | length) ~ ': ' ~ rm | join(' ') ~ ' — after a look, patch-linux.yml -e target='
+                ~ inventory_hostname ~ ' -e autoremove=true -e autoremove_max=' ~ rm | length
+                ~ (' (el_cleanup=true first marks the tools in use: el_keep_packages)'
+                   if not el_cleanup | default(false) | bool else ''))
+               if rm else 'none' }}
+          kept_from_autoremove: "{{ hm_el_marked.stdout_lines | default([]) | select | list }}"
+          old_python: >-
+            {%- set out = [] -%}
+            {%- for l in hm_el_oldpy.stdout_lines | select -%}
+              {%- set w = l.split(' ', 2) -%}
+              {%- if w[0] == 'interpreter' -%}
+                {%- set _ = out.append(w[1] ~ ': Ansible still runs with it; set ansible_python_interpreter: '
+                                       ~ '/usr/bin/python3 for the EL9 group (or drop the line), then el_after_only=true '
+                                       ~ 'el_cleanup=true removes it when nothing else uses it') -%}
+              {%- elif w[0] == 'used' -%}
+                {%- set _ = out.append(w[1] ~ ': kept, ' ~ w[2]) -%}
+              {%- elif hm_el_oldpy_removed is changed -%}
+                {%- set _ = out.append(w[1] ~ ': removed (nothing used it)') -%}
+              {%- else -%}
+                {%- set _ = out.append(w[1] ~ ': nothing uses it: el_cleanup=true removes it') -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ out }}
+          lxc_mounts: >-
+            {{ ('masked (an unprivileged container cannot mount them): ' if hm_lxc_masked is changed
+                else 'failed, an unprivileged container cannot mount them: el_cleanup=true masks ')
+               ~ hm_lxc_mounts.stdout_lines | select | join(', ')
+               if hm_lxc_mounts.stdout | default('') | trim else 'none' }}
           sshd_config: >-
             {{ 'includes sshd_config.d' if hm_sshd_include.rc == 0 else (hm_sshd_switched | default(
                'the EL8 file, without Include /etc/ssh/sshd_config.d/*.conf: the EL9 crypto policy drop-in is not '

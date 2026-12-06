@@ -18,3 +18,10 @@ hm_release_expected_removals:
 lxc_failed_units_ignore: [auth-rpcgss-module.service, systemd-modules-load.service, systemd-binfmt.service,
                           proc-sys-fs-binfmt_misc.mount, sys-kernel-config.mount, sys-kernel-debug.mount,
                           sys-kernel-tracing.mount, systemd-journald-audit.socket]
+
+# tools an EL upgrade leaves without dnf's user-installed mark, so autoremove would take them (GitHub issue #266):
+# dist-upgrade-el.yml el_cleanup=true marks the installed ones (and the MTA behind /usr/sbin/sendmail). Override
+# with el_keep_packages.
+hm_el_keep_packages: [at, bc, cpio, crypto-policies-scripts, ed, file, info, less, man-db, patch, pigz, python3-pip,
+                      rsync, sqlite, tar, time, util-linux-user, vim-enhanced, wget, xz, zip, unzip]
+

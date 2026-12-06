@@ -53,7 +53,8 @@ the mark keeps a python3.12 that another package pulled in from being autoremove
 `ansible_python_interpreter: /usr/bin/python3.12` in `group_vars/el8.yml`. check-updates.yml and patch-linux.yml
 never autoremove the package of the interpreter Ansible uses (GitHub issue #229); if a manual `dnf autoremove`
 took it, `ansible <host> -b -m raw -a 'dnf -y install python3.12'` brings it back. `dnf` and `package_facts` keep
-working (they re-run under the system Python for its bindings). Same for other old releases (Ubuntu 18.04,
+working (they re-run under the system Python for its bindings). After the EL9 upgrade EL9's python3 (3.9) is enough: point the
+EL9 group at `/usr/bin/python3`; `dist-upgrade-el.yml -e el_after_only=true -e el_cleanup=true` then removes python3.12. Same for other old releases (Ubuntu 18.04,
 Debian 10). `check_env.py` flags hosts in EL8-named groups without an interpreter set.
 
 ## Running playbooks
