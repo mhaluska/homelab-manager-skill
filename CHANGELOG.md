@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.11 — 2026-12-06
 
 A fix for updating existing repositories to 0.77.10.
 
