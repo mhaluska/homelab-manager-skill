@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.6 — 2026-12-06
 
 Database servers get looked after in a Rocky Linux or AlmaLinux 8 → 9 upgrade, and playbooks no longer report
 success when they ran on no host at all.
