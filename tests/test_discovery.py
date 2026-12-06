@@ -938,6 +938,68 @@ esac
                                        input="y\n").stdout   # what a prompt would read, unless the script closes stdin
         return root, log, sh
 
+    def _leappfit(self, have="", pin="-", data="1.2.1"):
+        """tasks/el-upgrade.sh leappfit with rpm and dnf stubbed: each build's rpm holds its repomaputils.py."""
+        builds = {"1:0.25.0-2.el8.elevate.2": "2.0.0", "1:0.24.0-1.el8.elevate.5": "1.3.0",
+                  "1:0.23.0-1.el8.elevate.1.1": "1.3.0", "1:0.22.0-3.el8.elevate.1": "1.2.1",
+                  "1:0.21.0-5.el8.elevate.4": "1.2.1"}
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        root, bin_, rpms = d / "root", d / "bin", d / "rpms"
+        for p in (root / "etc/leapp/files", bin_, rpms, d / "tmp"):
+            p.mkdir(parents=True)
+        lib = "/usr/share/leapp-repository/repositories/system_upgrade/common/libraries/repomaputils.py"
+        for evr, fmt in builds.items():
+            (rpms / evr).write_text(f"class RepoMapData(object):\n    VERSION_FORMAT = '{fmt}'\n")
+        if have:
+            (root / lib.lstrip("/")).parent.mkdir(parents=True)
+            (root / lib.lstrip("/")).write_text((rpms / have).read_text())
+        stubs = {
+            "rpm": f"""case "$*" in
+  *-ql*) echo {lib} ;;
+  *-q*) if [ -n "{have}" ]; then echo "{have}" | sed 's/^1:/1:/'; else echo "package leapp-upgrade-el8toel9 is not installed"; exit 1; fi ;;
+esac""",
+            "dnf": f"""echo "dnf $*" >> {d}/log
+case "$*" in
+  *"install leapp-data-rocky"*) echo '{{"version_format": "{data}", "mapping": []}}' > {root}/etc/leapp/files/repomap.json ;;
+  *repoquery*) printf '%s\\n' {" ".join(builds)} 0:0.16.0-6.el8_6.elevate.20 ;;
+  *download*) for a; do last=$a; done; dest=$(echo "$*" | sed 's/.*--destdir \\([^ ]*\\).*/\\1/')
+              evr=${{last#leapp-upgrade-el8toel9-}}; [ -f "{rpms}/$evr" ] && cp "{rpms}/$evr" "$dest/x.rpm" ;;
+esac""",
+            "rpm2cpio": 'cat "$1"',
+            "cpio": "cat",
+        }
+        for name, body in stubs.items():
+            (bin_ / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_ / name).chmod(0o755)
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        r = subprocess.run(["sh", str(script), "leappfit", "8", "9", "rocky", pin], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=30,
+                           env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HM_EL_ROOT": str(root),
+                                "HM_EL_TMP": str(d / "tmp")})
+        self.assertEqual(list((d / "tmp").iterdir()), [])                  # the downloads are gone
+        log = (d / "log").read_text().splitlines()
+        return r.returncode, r.stdout.strip(), [l for l in log if " download " not in l and "repoquery" not in l]
+
+    def test_el_upgrade_leapp_build_reads_the_data(self):  # GitHub issue #266: 0.25.0 wants 2.0.0, the data has 1.2.1
+        rc, out, log = self._leappfit()
+        self.assertEqual((rc, out), (0, "installed 1:0.22.0-3.el8.elevate.1 1.2.1"))   # the newest that reads 1.2.1
+        self.assertEqual(log, ["dnf -y install leapp-data-rocky", "dnf -y install leapp-upgrade-el8toel9-1:0.22.0-3.el8."
+                               "elevate.1 leapp-upgrade-el8toel9-deps-1:0.22.0-3.el8.elevate.1"])
+        rc, out, log = self._leappfit(have="1:0.25.0-2.el8.elevate.2")    # installed by an earlier run: downgraded
+        self.assertEqual(out, "installed 1:0.22.0-3.el8.elevate.1 1.2.1")
+        self.assertTrue(log[-1].startswith("dnf -y downgrade leapp-upgrade-el8toel9-1:0.22.0-3"), log)
+        rc, out, log = self._leappfit(have="1:0.25.0-2.el8.elevate.2", data="2.0.0")   # newer data: nothing to do
+        self.assertEqual((rc, out, log), (0, "kept 1:0.25.0-2.el8.elevate.2 2.0.0", ["dnf -y install leapp-data-rocky"]))
+        rc, out, log = self._leappfit(data="3.0.0")
+        self.assertEqual(rc, 3)
+        self.assertTrue(out.startswith("nomatch 3.0.0 1:0.25.0-2.el8.elevate.2=2.0.0 1:0.24.0-1.el8.elevate.5=1.3.0"), out)
+        self.assertTrue(out.endswith(" 0.16.0-6.el8_6.elevate.20=?"), out)   # epoch 0 dropped; no rpm to read
+        rc, out, log = self._leappfit(pin="1:0.21.0-5.el8.elevate.4")    # leapp_upgrade_version
+        self.assertEqual(out, "installed 1:0.21.0-5.el8.elevate.4 1.2.1")
+        rc, out, log = self._leappfit(pin="1:0.25.0-2.el8.elevate.2")    # a pin that can't read the data
+        self.assertEqual((rc, out), (3, "nomatch 1.2.1 1:0.25.0-2.el8.elevate.2=2.0.0"))
+
     def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
         self.assertEqual(sh("modules").split(), ["container-tools:rhel8", "mariadb:10.5", "nginx:1.24", "nodejs:18",

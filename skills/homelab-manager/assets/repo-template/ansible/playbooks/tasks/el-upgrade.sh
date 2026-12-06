@@ -47,6 +47,9 @@
 #   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then the
 #                                                  compat packages PKG… and rpm --rebuilddb; output to LOG (truncated)
 #   el-upgrade.sh leapp preupgrade|upgrade LOG     leapp in the transient unit (VMs: ELevate), output to LOG
+#   el-upgrade.sh leappfit FROM TO VENDOR EVR|-    leapp-data-VENDOR and the newest leapp-upgrade-elFROMtoelTO build
+#                                                  whose repomap format is the data's (or EVR): installed|kept <evr>
+#                                                  <format>, or nomatch <format> <evr>=<format|?>… (exit 3), nodata
 #
 # stream lines (GitHub issue #266): stream TAB <name> TAB <FROM stream> TAB <action> TAB <to> TAB <TO streams, comma,
 # or -> TAB <proposal or -> TAB <package> TAB <its version> TAB <change>. action: keep (the same stream on TO, still
@@ -73,7 +76,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removable|review|prepare|sync|leapp …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removable|review|prepare|sync|leapp|leappfit …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -663,6 +666,56 @@ leapp_run() {   # preupgrade|upgrade LOG
   echo "homelab-manager: leapp $1 finished $(date '+%F %T')"
 }
 
+# --- leapp (VMs): a leapp-upgrade build that reads the vendor's data ------------------------------------------------
+# leapp-repository reads /etc/leapp/files/repomap.json only when its version_format equals RepoMapData.VERSION_FORMAT
+# (repomaputils.py); ELevate's newest leapp-upgrade can be ahead of the vendor's leapp-data (0.25.0 wants 2.0.0,
+# leapp-data-rocky 0.9-10 has 1.2.1), and leapp preupgrade then stops at the repository mapping (GitHub issue #266).
+leapp_format() { sed -n "s/^[[:space:]]*VERSION_FORMAT[[:space:]]*=[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" | head -n 1; }
+leappfit() {   # FROM TO VENDOR EVR|-
+  pkg=leapp-upgrade-el$1toel$2
+  dnf -y install "leapp-data-$3" >&2
+  map=$root/etc/leapp/files/repomap.json
+  data=$(sed -n 's/.*"version_format"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$map" 2>/dev/null | head -n 1 || true)
+  [ -n "$data" ] || { echo "nodata $map"; return 3; }
+  have=$(rpm -q --qf '%{EPOCH}:%{VERSION}-%{RELEASE}\n' "$pkg" 2>/dev/null | grep -v 'not installed' |
+         sed 's/^(none)://' | head -n 1 || true)
+  if [ "$4" != - ]; then
+    cands=$4
+  else   # the newest first; most releases are a step or two apart
+    cands=$(dnf -q repoquery --qf '%{epoch}:%{version}-%{release}' "$pkg" 2>/dev/null | sed 's/^0://' | sort -urV |
+            head -n 12 || true)
+  fi
+  t=$(mktemp -d "${HM_EL_TMP:-/tmp}/hm-el-leapp.XXXXXX")
+  trap 'rm -rf "$t"' EXIT INT TERM
+  tried="" pick=""
+  for evr in $cands; do
+    fmt=""
+    if [ "$evr" = "$have" ]; then
+      f=$(rpm -ql "$pkg" 2>/dev/null | grep '/system_upgrade/common/libraries/repomaputils\.py$' | head -n 1 || true)
+      [ -z "$f" ] || fmt=$(leapp_format < "$root$f" || true)
+    else
+      rm -f "$t"/*.rpm
+      dnf -q download --destdir "$t" "$pkg-$evr" >&2 || true
+      for r in "$t"/*.rpm; do
+        [ -f "$r" ] || continue
+        fmt=$(rpm2cpio "$r" | cpio -i --quiet --to-stdout '*/system_upgrade/common/libraries/repomaputils.py' 2>/dev/null |
+              leapp_format || true)
+      done
+    fi
+    tried="$tried $evr=${fmt:-?}"
+    # a pinned build (leapp_upgrade_version) whose format can't be read is taken as it is
+    if [ "$fmt" = "$data" ] || { [ "$4" != - ] && [ -z "$fmt" ]; }; then pick=$evr; break; fi
+  done
+  [ -n "$pick" ] || { echo "nomatch $data$tried"; return 3; }
+  if [ "$pick" = "$have" ]; then echo "kept $pick $data"; return 0; fi
+  if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$pick" "$have" | sort -V | head -n 1)" = "$pick" ]; then
+    dnf -y downgrade "$pkg-$pick" "$pkg-deps-$pick" >&2
+  else
+    dnf -y install "$pkg-$pick" "$pkg-deps-$pick" >&2
+  fi
+  echo "installed $pick $data"
+}
+
 modules() {
   for f in "$root"/etc/dnf/modules.d/*.module; do
     [ -f "$f" ] || continue
@@ -691,5 +744,6 @@ case $mode in
   prepare) [ $# -ge 4 ] || usage; prepare "$@" ;;
   sync) [ $# -ge 2 ] || usage; sync "$@" ;;
   leapp) [ $# -ge 2 ] || usage; case $1 in preupgrade|upgrade) leapp_run "$@" ;; *) usage ;; esac ;;
+  leappfit) [ $# -ge 4 ] || usage; leappfit "$@" ;;
   *) usage ;;
 esac

@@ -311,7 +311,9 @@ leapp/ELevate. Every option is listed in the playbook's header.
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
    transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
    EL 9, `sshd -t` and the reboot.
-3. A VM: the first run without `--check` installs ELevate and runs `leapp preupgrade`; report its inhibitors and
+3. A VM: the first run without `--check` installs ELevate (the newest `leapp-upgrade` build that reads the
+   vendor's `leapp-data`: their repository-mapping formats must be equal; `-e leapp_upgrade_version=<evr>` pins
+   one) and runs `leapp preupgrade`; report its inhibitors and
    high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). `errors` mean
    an actor failed and leapp's checks did not all run (leapp 0.21 marks them only in `leapp-report.txt`): the run
    fails, and `leapp_upgrade=true` refuses until a pre-upgrade run without errors. Then

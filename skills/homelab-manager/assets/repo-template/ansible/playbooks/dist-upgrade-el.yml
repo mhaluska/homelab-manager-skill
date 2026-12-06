@@ -10,7 +10,9 @@
 #       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=<MB>] [-e el_port_wait=<s>]
 #       [-e el_db_upgrade=false] [-e el_pg_reindex=true]
 #   VMs: the same; the first run without --check installs ELevate and shows `leapp preupgrade`'s inhibitors,
-#       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp
+#       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp,
+#       -e leapp_upgrade_version=<epoch:version-release> pins the leapp-upgrade build (by default the newest that reads
+#       the vendor's leapp-data)
 #   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks)
 #
 # --check (the guard lets it run without asking) is the pre-flight only, changing nothing on the host but the dnf
@@ -803,10 +805,37 @@
       args:
         creates: /etc/yum.repos.d/ELevate.repo
 
-    - name: leapp and the {{ hm_el_vendor }} upgrade data
-      ansible.builtin.command: dnf -y install leapp-upgrade leapp-data-{{ hm_el_vendor }}
+    # the newest leapp-upgrade build that reads the vendor data's repomap format, or -e leapp_upgrade_version=<evr>
+    # (GitHub issue #266: ELevate's newest leapp-upgrade wanted a format leapp-data-rocky did not have yet)
+    - name: leapp and the {{ hm_el_vendor }} upgrade data (a leapp build that reads this data)
+      ansible.builtin.script: >-
+        tasks/el-upgrade.sh leappfit {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }}
+        {{ leapp_upgrade_version | default('-', true) | quote }}
       register: hm_leapp_pkgs
-      changed_when: "'Nothing to do' not in hm_leapp_pkgs.stdout"
+      changed_when: hm_leapp_pkgs.stdout is search('^installed ', multiline=True)
+      failed_when: false
+
+    - name: A leapp build reads the data
+      ansible.builtin.assert:
+        that: hm_leapp_pkgs.rc == 0
+        fail_msg: >-
+          {%- set w = (hm_leapp_pkgs.stdout_lines | default([]) | last | default('')).split() -%}
+          {%- if w[:1] == ['nomatch'] -%}
+          No leapp-upgrade build reads leapp-data-{{ hm_el_vendor }}'s repository mapping (format {{ w[1] }}): tried
+          {{ w[2:] | join(', ') }} ('?': its format could not be read). Wait for a newer leapp-data, or pin a build with
+          -e leapp_upgrade_version=<epoch:version-release>.
+          {%- elif w[:1] == ['nodata'] -%}
+          leapp-data-{{ hm_el_vendor }} left no {{ w[1] }}: see the task's output.
+          {%- else -%}
+          Installing leapp failed: {{ (hm_leapp_pkgs.stderr | default('') | trim).splitlines()[-3:] | join(' ') }}
+          {%- endif -%}
+        quiet: true
+
+    - name: The leapp build
+      ansible.builtin.set_fact:
+        hm_leapp_build: >-
+          {%- set w = hm_leapp_pkgs.stdout_lines | last | split -%}
+          leapp-upgrade {{ w[1] }} (repository mapping format {{ w[2] }})
 
     - name: Answers for leapp (leapp_answers)
       ansible.builtin.command:
@@ -901,6 +930,7 @@
     - name: Pre-upgrade report (nothing on the system was upgraded)
       ansible.builtin.debug:
         msg:
+          leapp: "{{ hm_leapp_build }}"
           errors: "{{ hm_leapp_errors }}"
           inhibitors: "{{ hm_leapp_inhibitors }}"
           high_risk: "{{ hm_leapp_high }}"
