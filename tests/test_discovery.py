@@ -1225,6 +1225,95 @@ esac
         self.assertTrue(helper.startswith("#!/bin/sh"))
         self.assertIn("ansible/playbooks/dist-upgrade-el.yml", (SCRIPTS / "init_repo.py").read_text())
 
+    def _el_sshd_switch(self, el8_config, dropins=None):
+        """Run dist-upgrade-el.yml's sshd_config switch on a copy of /etc/ssh with a stubbed sshd (GitHub #266)."""
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        task = pb[pb.index("        - name: Switch, keeping the EL8 values of the settings it would change\n"):]
+        script = textwrap.dedent(task[task.index("|\n") + 2:task.index("          when: hm_sshd_risky")])
+        keep = re.search(r"hm_sshd_keep_list: \[(.*?)\]", pb, re.S).group(1)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        ssh, bin_ = d / "etc/ssh", d / "bin"
+        (ssh / "sshd_config.d").mkdir(parents=True)
+        bin_.mkdir()
+        script = script.replace("/etc/ssh", str(ssh)).replace("/root/", f"{d}/")
+        for k, v in (("hm_sshd_keep_keys", "|".join(x.strip() for x in keep.split(","))),
+                     ("hm_sshd_old", str(d / "sshd_config.el8")),
+                     ("hm_sshd_kept", str(ssh / "sshd_config.d/01-hm-el8-kept.conf")),
+                     ("hm_el_from", "8"), ("target_release", "9")):
+            script = script.replace("{{ %s }}" % k, v)
+        self.assertNotIn("{{", script)
+        (ssh / "sshd_config").write_text(el8_config)
+        (ssh / "sshd_config.rpmnew").write_text(   # EL9's file: the drop-ins first, no password setting of its own
+            f"Include {ssh}/sshd_config.d/*.conf\nAuthorizedKeysFile .ssh/authorized_keys\nKbdInteractiveAuthentication no\n")
+        (ssh / "sshd_config.d/50-redhat.conf").write_text("X11Forwarding yes\nUsePAM yes\nGSSAPIAuthentication yes\n")
+        for name, text in (dropins or {}).items():
+            (ssh / "sshd_config.d" / name).write_text(text)
+        # sshd -T: the first value of each keyword wins, an Include is read in place; OpenSSH's defaults for the rest
+        (bin_ / "sshd").write_text(textwrap.dedent(r"""            #!/usr/bin/env python3
+            import glob, sys
+            args = sys.argv[1:]
+            if args == ["-t"]:
+                sys.exit(0)
+            seen, multi = {}, {"allowusers", "allowgroups", "denyusers", "denygroups"}
+            def read(path):
+                for line in open(path):
+                    w = line.split(None, 1)
+                    if not w or w[0].startswith("#"):
+                        continue
+                    k, v = w[0].lower(), w[1].strip()
+                    if k == "include":
+                        for g in sorted(glob.glob(v)):
+                            read(g)
+                    elif k in multi:
+                        seen.setdefault(k, []).extend(v.split())
+                    else:
+                        seen.setdefault(k, v)
+            read(args[args.index("-f") + 1] if "-f" in args else "%s/sshd_config")
+            for k, v in {"passwordauthentication": "yes", "x11forwarding": "no", "permitrootlogin": "yes",
+                         "kbdinteractiveauthentication": "yes", "pubkeyauthentication": "yes"}.items():
+                seen.setdefault(k, v)
+            for k, v in sorted(seen.items()):
+                for x in (v if isinstance(v, list) else [v.lower() if k != "ciphers" else v]):
+                    print(k, x)
+            """ % ssh))
+        (bin_ / "systemctl").write_text(f"#!/bin/sh\necho \"$*\" >> {d}/systemctl\n")
+        for b in bin_.iterdir():
+            b.chmod(0o755)
+        r = subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"},
+                           capture_output=True, text=True)
+        return r, ssh, d
+
+    def test_dist_upgrade_el_sshd_switch(self):  # GitHub issue #266: the switch had turned password logins back on
+        r, ssh, d = self._el_sshd_switch(
+            "PasswordAuthentication no\nX11Forwarding no\nChallengeResponseAuthentication no\nAllowUsers ansible admin\n"
+            "Ciphers aes256-gcm@openssh.com\nUsePAM yes\nGSSAPIAuthentication yes\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        kept = [l for l in (ssh / "sshd_config.d/01-hm-el8-kept.conf").read_text().splitlines() if not l.startswith("#")]
+        self.assertEqual(kept, ["allowusers admin", "allowusers ansible", "ciphers aes256-gcm@openssh.com",  # set here
+                                "passwordauthentication no", "x11forwarding no"])  # kbd-interactive, PAM: the same on EL9
+        self.assertEqual(r.stdout.splitlines(), ["kept " + l for l in kept])
+        self.assertIn("Include", (ssh / "sshd_config").read_text())          # the EL9 file
+        self.assertFalse((ssh / "sshd_config.rpmnew").exists())
+        self.assertIn("PasswordAuthentication no", (d / "sshd_config.el8").read_text())
+        self.assertEqual((d / "systemctl").read_text(), "reload sshd\n")
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith("hm-sshd")], [])   # temp files gone
+        # EL8's default file (X11 on, keyboard-interactive off through the old keyword): nothing to keep, no drop-in
+        r, ssh, d = self._el_sshd_switch("X11Forwarding yes\nChallengeResponseAuthentication no\nUsePAM yes\n"
+                                         "GSSAPIAuthentication yes\n")
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertFalse((ssh / "sshd_config.d/01-hm-el8-kept.conf").exists())
+
+    def test_dist_upgrade_el_sshd_switch_rollback(self):  # GitHub issue #266
+        # a drop-in read before the kept one sets the value back: the EL8 file returns and sshd is not reloaded
+        r, ssh, d = self._el_sshd_switch("PasswordAuthentication no\n", {"00-cloud.conf": "PasswordAuthentication yes\n"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("passwordauthentication no", r.stderr)
+        self.assertEqual((ssh / "sshd_config").read_text(), "PasswordAuthentication no\n")
+        self.assertFalse((ssh / "sshd_config.d/01-hm-el8-kept.conf").exists())
+        self.assertTrue((ssh / "sshd_config.rpmnew").exists())
+        self.assertFalse((d / "systemctl").exists())
+
     def test_routeros_restrict_playbook(self):  # GitHub issue #80
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/routeros-restrict-management.yml").read_text()
         order = [pb.index(t) for t in ("- name: Read the state\n", "- name: Safe to apply", "- name: Applying needs the user's yes",
