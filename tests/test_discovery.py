@@ -835,7 +835,10 @@ case "$1" in
       esac ;;
   -Uvh) printf '[crb]\nname=CRB\nenabled=0\n' > "$HM_EL_ROOT/etc/yum.repos.d/rocky.repo" ;;
   -U) printf '\tfile /usr/lib/python3.9/site-packages/six.py from install of python3-six-1.15.0-9.el9.noarch conflicts with file from package python39-six-1.11.0-3.module+el8.4.0+595.noarch\n'
-      printf '\tfile /usr/sbin/x from install of x-nft-1-1.el9.x86_64 conflicts with file from package gone-pkg-2-1.el8.x86_64\n' ;;
+      printf '\tfile /usr/sbin/x from install of x-nft-1-1.el9.x86_64 conflicts with file from package gone-pkg-2-1.el8.x86_64\n'
+      # a vendor build without a dist tag, built again for EL9: a reinstall, not a conflict (GitHub issue #266)
+      printf '\tfile /usr/bin/bsondump from install of mongodb-database-tools-100.20.1-1.x86_64 conflicts with file from package mongodb-database-tools-100.20.1-1.x86_64\n'
+      printf '\tfile /usr/bin/t from install of tools-2-1.x86_64 conflicts with file from package tools-1-1.x86_64\n' ;;
   -q) case "$2" in
         iptables-ebtables) [ -f "$D/ebtables-gone" ] && exit 1; exit 0 ;;
         --requires) [ "$3" = kerio ] && printf 'libcrypt.so.1()(64bit)\nlibc.so.6()(64bit)\nlibssl.so.1.1()(64bit)\n'; exit 0 ;;
@@ -970,7 +973,8 @@ esac
         self.assertEqual([l for l in lines if not l.startswith(("stream\t", "space\t"))],
                          ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
                           "foreign\tgone-pkg\trpmfusion-free-updates\tthird", "hidden\tx264-libs\t158b3811",
-                          "download\tok", "conflict\tpython39-six\tpython3-six"])
+                          "download\tok", "conflict\tpython39-six\tpython3-six",
+                          "conflict\ttools\ttools"])   # mongodb-database-tools against its own build: a reinstall
         # the space the run needs (GitHub issue #266): the 2 MB download, and 3 MB new minus the 2 MB the removed
         # packages free
         space = [l.split("\t") for l in lines if l.startswith("space\t")]

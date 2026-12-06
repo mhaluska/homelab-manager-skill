@@ -382,9 +382,12 @@ dryrun() {   # FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
                     ($1 in new) || ($1 in gone) { old += $2 }
                     END { d = (add - old) / 1048576; printf "%d", (d < 0 ? d - 0.5 : d + 0.5) }' \
          "$tmp/removed" "$tmp/newsize" "$tmp/oldsize")"
+  # a package against its own name-version-release.arch is a reinstall, not a conflict: a vendor without a dist
+  # tag builds it again for TO (mongodb-database-tools-100.20.1-1.x86_64), dnf replaces the installed copy, while
+  # rpm -U --replacepkgs here checks the files of both (GitHub issue #266)
   grep 'conflicts with file from package' "$tmp/test" | awk '{
       for (i = 2; i < NF; i++) if ($i == "of" && $(i - 1) == "install") new = $(i + 1)
-      print $NF "\t" new }' | while IFS="$(printf '\t')" read -r old new; do
+      if ($NF != new) print $NF "\t" new }' | while IFS="$(printf '\t')" read -r old new; do
     name=$(echo "$old" | nevra_name)
     grep -qxF "$name" "$tmp/removed" || printf 'conflict\t%s\t%s\n' "$name" "$(echo "$new" | nevra_name)"
   done | sort -u
