@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+A fix for updating existing repositories to 0.77.10.
+
+### Fixed
+- **Updating a repository adds every new file the updated playbooks need.** `init_repo.py --sync-managed` added
+  `tasks/units-state.yml` with 0.77.10's upgrade playbooks but not `tasks/units-state.sh`, which it runs, so the
+  next release upgrade would stop there. The sync now follows new files to the files they use.
+
 ## 0.77.10 — 2026-12-06
 
 Release upgrades now notice services they left disabled or stopped, not only failed ones.
