@@ -1386,6 +1386,62 @@ esac
                 self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
         self.assertEqual(len(takes), 21)
 
+    def _el_pg_check(self, version, reindex):
+        """dist-upgrade-el.yml's PostgreSQL collation step with rpm, systemctl and runuser stubbed (GitHub #266)."""
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        task = pb[pb.index("    - name: PostgreSQL collation version after the glibc change\n"):]
+        script = textwrap.dedent(task[task.index("|\n") + 2:task.index("      register: hm_el_pg")])
+        script = script.replace("{{ el_pg_reindex | default(false) | bool }}", str(reindex))
+        self.assertNotIn("{{", script)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        stubs = {"rpm": "echo postgresql-server-15.10-1.module+el9", "systemctl": "echo postgresql.service loaded active",
+                 # runuser -u postgres -- <cmd> …: psql answers the version and the stale databases; all calls logged
+                 "runuser": f"""shift 3; echo "$*" >> {d}/log
+case "$*" in *server_version_num*) echo {version} ;; *"format("*) echo 'ALTER DATABASE "app" REFRESH COLLATION VERSION' ;;
+  *datcollversion*) printf 'postgres\\napp\\n' ;; *-XAq*) cat >> {d}/log ;; esac"""}
+        for name, body in stubs.items():
+            (d / name).write_text("#!/bin/sh\n" + body + "\n")
+            (d / name).chmod(0o755)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=30, env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"})
+        return r.stdout.strip(), (d / "log").read_text() if (d / "log").exists() else ""
+
+    def test_dist_upgrade_el_postgresql_collation(self):  # GitHub issue #266
+        out, log = self._el_pg_check(150010, False)
+        self.assertTrue(out.startswith("built with the old collation version: postgres app — reindexdb --all"), out)
+        self.assertNotIn("reindexdb", log)                                   # only reads without the yes
+        out, log = self._el_pg_check(150010, True)
+        self.assertEqual(out, "reindexed every database; collation version refreshed: postgres app")
+        self.assertIn("reindexdb --all -q", log)
+        self.assertIn('ALTER DATABASE "app" REFRESH COLLATION VERSION', log)  # quoted by format('%I')
+        out, log = self._el_pg_check(130020, False)
+        self.assertIn("does not record the collation version", out)
+        self.assertNotIn("reindexdb", log)
+
+    def test_dist_upgrade_el_mariadb_upgrade(self):  # GitHub issue #266: the new server's system tables
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        task = pb[pb.index("    - name: MariaDB data upgraded to the new server"):]
+        script = textwrap.dedent(task[task.index("|\n") + 2:task.index("      args:\n")])
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for name in ("rpm", "systemctl"):
+            (d / name).write_text("#!/bin/sh\nexit 0\n")
+        cases = {"This installation of MariaDB is already upgraded to 10.5.29-MariaDB.\nThere is no need to run "
+                 "mariadb-upgrade again for 10.5.29-MariaDB.": (0, "already upgraded"),
+                 "Phase 7/7: Running 'FLUSH PRIVILEGES'\nOK": (0, "upgraded: OK"),
+                 "Got error: 1045: Access denied for user 'root'@'localhost'": (1, "mariadb-upgrade failed (run it")}
+        for out, (rc, want) in cases.items():
+            (d / "mariadb-upgrade").write_text(f"#!/bin/sh\ncat <<'EOF'\n{out}\nEOF\nexit {rc}\n")
+            for b in d.iterdir():
+                b.chmod(0o755)
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=30, env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"})
+            self.assertEqual(r.returncode, 0)
+            self.assertTrue(r.stdout.startswith(want), r.stdout)
+        self.assertIn("changed_when: hm_el_mariadb.stdout is match('upgraded:')", task)
+        self.assertIn("when: el_db_upgrade | default(true) | bool", task[:task.index("\n\n")])
+
     def test_routeros_restrict_playbook(self):  # GitHub issue #80
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/routeros-restrict-management.yml").read_text()
         order = [pb.index(t) for t in ("- name: Read the state\n", "- name: Safe to apply", "- name: Applying needs the user's yes",

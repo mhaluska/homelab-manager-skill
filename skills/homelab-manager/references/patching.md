@@ -326,6 +326,12 @@ leapp/ELevate. Every option is listed in the playbook's header.
    new failed units and the listening ports compared with before (a missing port is awaited up to
    `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).
+   Databases: MariaDB's data gets `mariadb-upgrade` after the run (`el_db_upgrade=false` skips it; MySQL 8.0 does
+   it itself). PostgreSQL's text indexes follow glibc's collation, which EL9 changes: the report lists databases
+   built with the old version (PG 15+); `el_pg_reindex=true` (the user's yes: it locks each index while it
+   rebuilds) runs `reindexdb --all` and refreshes their collation version. A PostgreSQL major change needs
+   `postgresql-setup --upgrade` by hand. The same collation change comes with a Debian or Ubuntu release upgrade
+   (a newer glibc): after it, check PostgreSQL for `collation version mismatch` and reindex.
 Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). The backup
 archive helps only to compare configuration files.
 

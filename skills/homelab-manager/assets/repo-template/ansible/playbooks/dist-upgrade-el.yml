@@ -7,7 +7,8 @@
 #       [-e stop_services=mariadb,postfix] [-e el_disable_repos=<repo id>,…] [-e el_allow_remove=<pkg>,…]
 #       [-e el_module_streams=nodejs:22,…] [-e el_allow_stream=<module>,…]
 #       [-e el_cleanup=true] [-e el_sshd_config=rpmnew] [-e snapshot=false] [-e reboot=false]
-#       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=<MB>]
+#       [-e el_conflict_test=false] [-e dist_upgrade_min_free_mb=<MB>] [-e el_port_wait=<s>]
+#       [-e el_db_upgrade=false] [-e el_pg_reindex=true]
 #   VMs: the same; the first run without --check installs ELevate and shows `leapp preupgrade`'s inhibitors,
 #       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp
 #   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks)
@@ -170,6 +171,16 @@
       register: hm_locks
       changed_when: false
       check_mode: false
+
+    # PostgreSQL's text indexes follow glibc's collation (2.28 → 2.34), MariaDB's system tables its version: the
+    # Ready message says what the run and the user do about them (GitHub issue #266)
+    - name: Database servers
+      ansible.builtin.shell: >-
+        rpm -qa --qf '%{NAME} %{VERSION}\n' 'postgresql*-server' mariadb-server mysql-server 2>/dev/null | sort; true
+      register: hm_el_db
+      changed_when: false
+      check_mode: false
+      when: hm_el_state != 'done'
 
     # tasks/el-backup.yml runs after the snapshot: a minimal container image has no tar (GitHub issue #266)
     - name: Tools the backup needs (tar, gzip)
@@ -404,8 +415,13 @@
                                        ~ ('downgrade ' if s[9] == 'down' else 'move ') ~ s[7] ~ ' ' ~ s[8] ~ ' to ' ~ s[4]
                                        ~ ((' (EL9 streams: ' ~ s[5] | replace(',', ', ') ~ ')') if s[5] != '-' else '')
                                        ~ '.' ~ (pick ~ ', or accept it' if pick else ' Accept it') ~ ' after a review: '
-                                       ~ '-e el_allow_stream=' ~ s[1] ~ ' (check what uses it; a database also needs its '
-                                       ~ 'data upgraded)') -%}
+                                       ~ '-e el_allow_stream=' ~ s[1] ~ ' ('
+                                       ~ ('its data directory does not start on the new major: after the run, '
+                                          ~ '`postgresql-setup --upgrade` by hand (pg_upgrade), with a dump first'
+                                          if s[1] == 'postgresql'
+                                          else 'the run then runs mariadb-upgrade on its data' if s[1] == 'mariadb'
+                                          else 'MySQL upgrades its data when it starts' if s[1] == 'mysql'
+                                          else 'check what uses it') ~ ')') -%}
               {%- endif -%}
             {%- endfor -%}
             {%- set unknown = hm_el_choose | map('regex_replace', ':.*', '') | reject('in', hm_el_streams | map(attribute=1) | list) | list -%}
@@ -546,7 +562,14 @@
           {{ inventory_hostname }}: {{ ('on ' ~ target_release ~ ', the steps after the upgrade') if hm_el_state == 'done'
           else 'EL8 → ' ~ target_release }} ready ({{ hm_el_method }}){{
           ', resumes after the swap' if hm_el_state == 'swapped' else '' }}{{
-          ' (check mode: nothing changed)' if ansible_check_mode else '' }}.
+          ' (check mode: nothing changed)' if ansible_check_mode else '' }}.{{
+          (' PostgreSQL: the new glibc changes its collation version, so text indexes need rebuilding after the run:'
+           ~ ' the report lists the databases; -e el_pg_reindex=true runs reindexdb --all (it locks each index while'
+           ~ ' it rebuilds; the time grows with their size).') if hm_el_db.stdout | default('') is search('postgresql[^ ]*-server ')
+          else '' }}{{
+          (' MariaDB: the run runs mariadb-upgrade on its data after the upgrade (-e el_db_upgrade=false skips it).')
+          if hm_el_db.stdout | default('') is search('mariadb-server ') and el_db_upgrade | default(true) | bool
+          else '' }}
 
 - name: EL release upgrade of an LXC container (dnf distro-sync)
   hosts: "{{ target | default('__no_target__') | replace(',', ':') }}:!windows:!appliances:!qnap"
@@ -1186,6 +1209,58 @@
       failed_when: svc.status.ActiveState | default('') != "active"
       loop: "{{ ((health_services | default([])) + hm_el_stop) | unique }}"
 
+    # MariaDB's system tables stay at the old version until mariadb-upgrade runs (it records what it did and skips
+    # data already upgraded); it needs root's socket login or /root/.my.cnf, else the report says to run it by hand.
+    # MySQL 8.0 upgrades its data itself when it starts. GitHub issue #266.
+    - name: MariaDB data upgraded to the new server (mariadb-upgrade; el_db_upgrade=false skips it)
+      ansible.builtin.shell: |
+        set -o pipefail
+        rpm -q mariadb-server >/dev/null 2>&1 || exit 0
+        systemctl is-active --quiet mariadb || { echo "mariadb is not running: run mariadb-upgrade once it is"; exit 0; }
+        u=mariadb-upgrade; command -v "$u" >/dev/null || u=mysql_upgrade
+        if out=$("$u" 2>&1); then
+          case $out in *"already upgraded"*) echo "already upgraded" ;; *) echo "upgraded: $(printf '%s\n' "$out" | tail -n 1)" ;; esac
+        else
+          echo "mariadb-upgrade failed (run it by hand, with root's credentials): $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"
+        fi
+      args:
+        executable: /bin/bash
+      register: hm_el_mariadb
+      changed_when: hm_el_mariadb.stdout is match('upgraded:')
+      when: el_db_upgrade | default(true) | bool
+
+    # PostgreSQL's text indexes are sorted by glibc's collation, which the upgrade changes: PG 15+ knows which
+    # databases were built with the old version; el_pg_reindex=true rebuilds every index and records the new
+    # version (locks each index while it rebuilds). GitHub issue #266.
+    - name: PostgreSQL collation version after the glibc change
+      ansible.builtin.shell: |
+        rpm -qa 'postgresql*-server' | grep -q . || exit 0
+        systemctl list-units --type=service --state=active --no-legend 'postgresql*' | grep -q . ||
+          { echo "postgresql is not running: check the collation versions once it is"; exit 0; }
+        bin=$(ls -d /usr/pgsql-*/bin 2>/dev/null | sort -V | tail -n 1)
+        export PATH="$PATH${bin:+:$bin}"
+        q() { runuser -u postgres -- psql -XAt -d postgres -c "$1"; }
+        v=$(q 'show server_version_num') || { echo "psql as postgres failed: check the collation versions by hand"; exit 0; }
+        stale="select datname from pg_database where datallowconn and datcollversion is distinct from pg_database_collation_actual_version(oid)"
+        if [ "$v" -lt 150000 ]; then
+          [ "{{ el_pg_reindex | default(false) | bool }}" = True ] && runuser -u postgres -- reindexdb --all -q &&
+            { echo "reindexed every database"; exit 0; }
+          echo "PostgreSQL $v does not record the collation version: run reindexdb --all (or -e el_pg_reindex=true)"
+          exit 0
+        fi
+        dbs=$(q "$stale" | tr '\n' ' ')
+        [ -n "${dbs% }" ] || { echo "collation versions current"; exit 0; }
+        if [ "{{ el_pg_reindex | default(false) | bool }}" = True ]; then
+          runuser -u postgres -- reindexdb --all -q
+          q "select format('ALTER DATABASE %I REFRESH COLLATION VERSION', datname) from ($stale) s" |
+            runuser -u postgres -- psql -XAq -d postgres >/dev/null
+          echo "reindexed every database; collation version refreshed: ${dbs% }"
+        else
+          echo "built with the old collation version: ${dbs% } — reindexdb --all, then ALTER DATABASE … REFRESH COLLATION VERSION (or -e el_pg_reindex=true)"
+        fi
+      register: hm_el_pg
+      changed_when: hm_el_pg.stdout is match('reindexed')
+
     - name: Failed systemd units after the upgrade
       ansible.builtin.include_tasks: tasks/failed-units.yml
       vars:
@@ -1241,6 +1316,8 @@
           ports_missing: "{{ hm_el_ports_missing | default('not compared') }}"
           ports_new: "{{ hm_el_ports_new | default('not compared') }}"
           ports_renamed: "{{ hm_el_ports_renamed | default([]) }}"   # the same socket, another process name
+          databases: "{{ ([('mariadb: ' ~ hm_el_mariadb.stdout) if hm_el_mariadb.stdout | default('') else '']
+                          + [('postgresql: ' ~ hm_el_pg.stdout) if hm_el_pg.stdout | default('') else '']) | select | list }}"
           failed_units: "{{ hm_failed_units_msg | default('') or 'none new' }}"
           python: "{{ hm_el_python_note | default('') or ansible_facts.python.executable | default('') }}"
           inventory: >-
