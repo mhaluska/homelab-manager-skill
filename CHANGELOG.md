@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.77.8 — 2026-12-06
 
 Rocky Linux and AlmaLinux 8 → 9 upgrades of VMs with leapp: leapp's own errors stop the run, the leapp build that
 fits the vendor's data is installed, and what leapp leaves behind is reported and, with `el_cleanup=true`, tidied up.
