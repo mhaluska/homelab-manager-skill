@@ -94,7 +94,10 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    `-e snapshot=true`: a guest that already has that day's `prepatch-YYYYMMDD` snapshot keeps it.
    Before patching, review check-updates' `autoremove_protected` (and `autoremove_packages`): show the user
    any host that has some, and leave it to them (a package to mark manual with `apt-mark manual` /
-   `dnf mark install`, or a removal they want). A cleanup by hand never removes the interpreter Ansible uses. check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
+   `dnf mark install`, or a removal they want). A cleanup by hand never removes the interpreter Ansible uses.
+   On RHEL the lists are what `dnf autoremove` removes; `autoremove_kept` has what dnf reports unneeded but keeps
+   (its `protected_packages`, such as EL9's `grub2-tools-minimal`, and what they need): nothing to do, or
+   `dnf mark install` to take them off the list. check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
    user wants the configuration of removed Debian packages gone as well.
 4. Approval (the guard asks for any patch run outside `--check`).
 5. Run: `ansible-playbook playbooks/patch-linux.yml -e target=<group> [-e security_only=true]`.

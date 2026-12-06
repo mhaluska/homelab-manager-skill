@@ -546,10 +546,7 @@
       when: autoremove | bool and ansible_facts.os_family == "Debian"
 
     - name: What autoremove would remove (RHEL family)
-      ansible.builtin.command: dnf -q repoquery --unneeded   # name-[epoch:]version-release.arch (dnf 4 and 5)
-      register: hm_autoremove_rh
-      changed_when: false
-      check_mode: false
+      ansible.builtin.include_tasks: tasks/dnf-autoremove.yml
       when: autoremove | bool and ansible_facts.os_family == "RedHat"
 
     - name: Package of Ansible's Python, never autoremoved (GitHub issue #229)
@@ -570,7 +567,8 @@
           {%- endif -%}
         hm_removable: >-
           {{ ((hm_autoremove_deb.stdout_lines | default([]))
-              + (hm_autoremove_rh.stdout_lines | default([]) | map('regex_replace', '^(.+)-(\d+:)?[^-]+-[^-]+$', '\1')))
+              + (hm_dnf_autoremove.stdout_lines | default([]) | select('match', '^remove ')
+                 | map('regex_replace', '^remove ', '')))
              | map('trim') | select | unique | list }}
         hm_protected: >-
           {%- set out = [] -%}

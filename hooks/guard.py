@@ -2405,7 +2405,7 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 # tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
 # its new hash here (the test failure prints it).
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
-    "de403a7162af6aee6e9be54edda45d7c46b39520e0d81e908bac4aa2a87fc518": "playbooks/check-updates.yml",
+    "9bb036799ff3dfd152771bdacd51b597e294e40784aaa2abebb89d41ce39264c": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
     "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
     "97e00978fe958434792b866258852d3cf1bf225f3d703433d9ac660a2a49e9af": "playbooks/patch-windows.yml",
@@ -2418,6 +2418,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "4ce2f7a231700ee923563f2911408703f937fee7f83e1de86bf38231edb9d9a5": "playbooks/routeros-upgrade.yml",
     "e52b6fc73fd755c3f64274adbbf2b7afbe9978e08f9eec4f591bcad9852970ad": "playbooks/security-audit.yml",
     "647b5de8db6e83985cccaa327224eb1712394bebcbdd90758f25327ae77057f8": "playbooks/ssh-keys-only.yml",
+    "f4f96e7efda6b03d5a0ad658d3442a67d88389bbbedd4ba2cdc7d86653ed459d": "playbooks/tasks/dnf-autoremove.yml",
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",

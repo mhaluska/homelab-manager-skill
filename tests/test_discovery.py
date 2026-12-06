@@ -1613,6 +1613,73 @@ elif "datcollversion" in q and not os.path.exists("{d}/refreshed"):
         for name in ("dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml", "dist-upgrade-el.yml"):  # an upgrade replaces it
             self.assertNotIn("python-package.yml", (pbs / name).read_text())
 
+    def _dnf_autoremove(self, autoremove_out, unneeded, rc=1):
+        """tasks/dnf-autoremove.yml's script with a stubbed dnf (GitHub issue #282)."""
+        t = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/dnf-autoremove.yml").read_text()
+        script = textwrap.dedent(t[t.index("|\n") + 2:t.index("  args:\n")])
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "out").write_text(autoremove_out)
+        (d / "dnf").write_text(f"""#!/bin/sh
+case "$*" in *repoquery*) printf '{"".join(n + chr(92) + "n" + chr(92) + "n" for n in unneeded)}' ;;
+  *autoremove*) cat {d}/out; exit {rc} ;; esac
+""")
+        (d / "dnf").chmod(0o755)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+                           env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        return ([l[7:] for l in lines if l.startswith("remove ")], [l[5:] for l in lines if l.startswith("kept ")])
+
+    def test_dnf_autoremove_counts_what_dnf_removes(self):  # GitHub issue #282: protected packages were counted
+        unneeded = ["brotli", "gettext", "gettext-libs", "grub2-common", "grub2-tools-minimal",
+                    "python3-jwt+crypto", "systemd-boot-unsigned-very-long-package-name"]
+        dnf4 = """Last metadata expiration check: 3:45:27 ago on Sun Dec  6 16:35:20 2026.
+Unneeded protected package: grub2-tools-minimal-1:2.06-134.el9.rocky.0.2.x86_64 (and its dependencies) cannot be removed, either mark it as user-installed or change protected_packages configuration option.
+Dependencies resolved.
+================================================================================
+ Package                 Arch     Version                    Repository    Size
+================================================================================
+Removing:
+ brotli                  x86_64   1.0.9-10.el9_8.1           @appstream   753 k
+ python3-jwt+crypto      noarch   2.4.0-1.el9                @epel        5.4 k
+ systemd-boot-unsigned-very-long-package-name
+                         x86_64   252-79.el9_9.1.rocky.0.1   @appstream   520 k
+
+Transaction Summary
+================================================================================
+Remove  3 Packages
+
+Freed space: 1.3 M
+Operation aborted.
+"""
+        removing, kept = self._dnf_autoremove(dnf4, unneeded)
+        self.assertEqual(removing, ["brotli", "python3-jwt+crypto", "systemd-boot-unsigned-very-long-package-name"])
+        self.assertEqual(kept, ["gettext", "gettext-libs", "grub2-common", "grub2-tools-minimal"])
+        dnf5 = """Package                  Arch    Version             Repository      Size
+Removing unused dependencies:
+ brotli                  x86_64  1.1.0-5.fc41        fedora     31.6 KiB
+
+Transaction Summary:
+ Removing:           1 package
+
+Operation aborted by the user.
+"""
+        removing, kept = self._dnf_autoremove(dnf5, ["brotli"])
+        self.assertEqual((removing, kept), (["brotli"], []))
+        removing, kept = self._dnf_autoremove("Dependencies resolved.\nNothing to do.\nComplete!\n",
+                                              ["grub2-tools-minimal"], rc=0)
+        self.assertEqual((removing, kept), ([], ["grub2-tools-minimal"]))
+        # dnf failed (a locked database, a broken repository): what repoquery lists, as before
+        removing, kept = self._dnf_autoremove("Error: Failed to download metadata for repo 'x'\n", ["brotli", "xz"])
+        self.assertEqual((removing, kept), (["brotli", "xz"], []))
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        for pb in ("check-updates.yml", "patch-linux.yml"):
+            text = (pbs / pb).read_text()
+            self.assertIn("ansible.builtin.include_tasks: tasks/dnf-autoremove.yml", text, pb)
+            self.assertNotIn("repoquery --unneeded", text, pb)
+        self.assertIn("autoremove_kept:", (pbs / "check-updates.yml").read_text())
+
     def test_check_updates_target_scopes_every_play(self):  # GitHub issue #92
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/check-updates.yml").read_text()
         hosts = dict(re.findall(r'^- name: (.+)\n  hosts: "(.+)"$', pb, re.M))

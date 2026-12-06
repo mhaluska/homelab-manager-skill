@@ -4,7 +4,8 @@
 # (each host has its own collected_at). A host that fails or can't be reached gets an entry with `error`
 # (and `last_ok_at`, when its last good result was), so a gap is visible instead of silently missing.
 # Safe to run any time. A subset: -e target=<group|host> (or -l <host>: the result is still written).
-# autoremove_packages lists what patch-linux.yml's autoremove would remove; autoremove_protected the ones
+# autoremove_packages lists what patch-linux.yml's autoremove would remove (autoremove_kept: unneeded, but dnf keeps
+# them, GitHub issue #282); autoremove_protected the ones
 # matching autoremove_protect or providing Ansible's Python (tasks/python-package.yml, GitHub issue #229;
 # patch-linux.yml skips autoremove on such a host: review them first).
 # Windows hosts (-e windows_target=…): a search only. QNAP NAS (-e qnap_target=…): firmware and app versions.
@@ -88,10 +89,7 @@
           when: ansible_facts.os_family == "Debian"
 
         - name: RHEL family — packages autoremove would remove
-          ansible.builtin.command: dnf -q repoquery --unneeded
-          register: rh_left
-          changed_when: false
-          failed_when: false
+          ansible.builtin.include_tasks: tasks/dnf-autoremove.yml
           when: ansible_facts.os_family == "RedHat"
 
         - name: Package of Ansible's Python, never autoremoved (GitHub issue #229)
@@ -126,6 +124,9 @@
               autoremovable: "{{ hm_removable | length }}"
               autoremove_packages: "{{ hm_removable }}"
               autoremove_protected: "{{ hm_protected }}"
+              # unneeded, but dnf autoremove keeps them (protected_packages and what they need; GitHub issue #282)
+              autoremove_kept: "{{ hm_dnf_autoremove.stdout_lines | default([]) | select('match', '^kept ')
+                                   | map('regex_replace', '^kept ', '') | list }}"
               config_leftovers: "{{ (deb_left.stdout | default(0) | int) if ansible_facts.os_family == 'Debian' else 0 }}"
               # MB free per mount point; low_space: below what patch-linux.yml needs (it refuses to start)
               free_mb: "{{ hm_free }}"
@@ -147,7 +148,8 @@
               {{ out }}
             hm_removable: >-
               {{ ((deb_autoremove.stdout_lines | default([]))
-                  + (rh_left.stdout_lines | default([]) | map('regex_replace', '^(.+)-(\d+:)?[^-]+-[^-]+$', '\1')))
+                  + (hm_dnf_autoremove.stdout_lines | default([]) | select('match', '^remove ')
+                     | map('regex_replace', '^remove ', '')))
                  | map('trim') | select | unique | list }}
             hm_protected: >-
               {%- set out = [] -%}

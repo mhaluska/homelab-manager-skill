@@ -1,0 +1,26 @@
+# Read-only: what `dnf autoremove` would remove (GitHub issue #282). `dnf repoquery --unneeded` also lists what
+# autoremove keeps: protected_packages (EL9's grub2-tools-minimal, /etc/dnf/protected.d) and what they need.
+#   - name: What autoremove would remove (RHEL family)
+#     ansible.builtin.include_tasks: tasks/dnf-autoremove.yml
+#   → hm_dnf_autoremove.stdout_lines: "remove <name>" per package autoremove would remove, "kept <name>" per package
+#     only repoquery lists (`dnf mark install <name>` takes it off both lists)
+- name: RHEL family — what dnf autoremove would remove
+  ansible.builtin.shell: |
+    set -o pipefail
+    unneeded=$(dnf -q repoquery --unneeded --qf '%{name}\n' | sed '/^$/d' | sort -u)
+    # --assumeno resolves and stops ("Operation aborted.", exit 1). The names are the first column of the Removing
+    # sections; a name too long for its column is wrapped, its details start on the next line, further in.
+    out=$(LC_ALL=C dnf --assumeno autoremove 2>&1) || true
+    removing=$(printf '%s\n' "$out" |
+               awk '/^Removing/ { on = 1; next } on && !/^ / { on = 0 } on && /^ [^ ]/ { print $1 }' | sort -u)
+    if [ -z "$removing" ] && ! printf '%s\n' "$out" | grep -q '^Nothing to do'; then
+      removing=$unneeded   # the answer of dnf not understood: what repoquery lists, as before
+    fi
+    printf '%s\n' "$removing" | sed '/^$/d; s/^/remove /'
+    comm -23 <(printf '%s\n' "$unneeded") <(printf '%s\n' "$removing") | sed '/^$/d; s/^/kept /'
+  args:
+    executable: /bin/bash
+  register: hm_dnf_autoremove
+  changed_when: false
+  check_mode: false
+  when: ansible_facts.os_family == "RedHat"
