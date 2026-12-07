@@ -1108,7 +1108,7 @@
       case " $set8 " in *" challengeresponseauthentication "*) set8="$set8 kbdinteractiveauthentication" ;; esac
     # EL8 packages EL9 has no use for, seen after every upgrade; removed with el_cleanup=true when nothing needs them.
     # "+": whatever their build (leapp's own packages, some built for EL9: leapp-deps-el9; GitHub issue #266)
-    hm_el_orphans: [bind-export-libs, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
+    hm_el_orphans: [bind-export-libs, libcgroup, libcroco, mozjs60, python36, python2-*-wheel, redhat-lsb-core,
                     redhat-lsb-submod-security, spax, "+leapp", "+leapp-*", "+python3-leapp", "+snactor",
                     "+elevate-release"]
   tasks:
