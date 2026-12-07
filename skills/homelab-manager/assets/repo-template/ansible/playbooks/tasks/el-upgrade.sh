@@ -94,18 +94,19 @@ usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|le
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
 
-# the hard-coded release in a URL: path segments /el/8/, /el/updates/8/, /rhel/8/, /centos/8/, /RHEL_8/, /el8/ …,
+# the hard-coded release in a URL: path segments /el/8/, /el/updates/8/, /rhel/8/, /centos/8/, /rocky/8/, /almalinux/8/,
+# /RHEL_8/, /el8/, /OL8/ …,
 # or a query value ending in it: ?repo=free-el-updates-released-8&…, ?release=8 (RPM Fusion's mirrorlist, GitHub #266)
 hard_re() {
-  echo "/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/([a-z]+/)?$1(/|\$)|/(el|EL|rhel|RHEL)_$1(/|\$)|/(el|rhel|centos)$1(/|\$)|[?&][A-Za-z_]+=([^&#]*[-_]|[^&#]*(el|EL))?$1(&|\$)"
+  echo "/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat|rocky|Rocky|almalinux|AlmaLinux|alma)/([a-z]+/)?$1(/|\$)|/(el|EL|rhel|RHEL)_$1(/|\$)|/(el|rhel|centos|OL|ol)$1(/|\$)|[?&][A-Za-z_]+=([^&#]*[-_]|[^&#]*(el|EL))?$1(&|\$)"
 }
 
 rewrite_file() {   # FROM TO FILE: hard-coded releases on URL lines move to TO (a query value only on mirrorlist/metalink)
   sed -E \
     -e "/^[[:space:]]*(baseurl|mirrorlist|metalink|gpgkey)[[:space:]]*=|^[[:space:]]+[a-z]+:\\//{
-          s#/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat)/([a-z]+/)?$1(/|\$)#/\\1/\\2$2\\3#g
+          s#/(el|EL|rhel|RHEL|centos|CentOS|redhat|RedHat|rocky|Rocky|almalinux|AlmaLinux|alma)/([a-z]+/)?$1(/|\$)#/\\1/\\2$2\\3#g
           s#/(el|EL|rhel|RHEL)_$1(/|\$)#/\\1_$2\\2#g
-          s#/(el|rhel|centos)$1(/|\$)#/\\1$2\\2#g
+          s#/(el|rhel|centos|OL|ol)$1(/|\$)#/\\1$2\\2#g
         }" \
     -e "/^[[:space:]]*(mirrorlist|metalink)[[:space:]]*=/s#([?&][A-Za-z_]+=([^&#]*[-_]|[^&#]*(el|EL))?)$1(&|\$)#\\1$2\\4#g" "$3"
 }

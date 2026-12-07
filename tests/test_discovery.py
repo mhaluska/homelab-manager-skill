@@ -760,6 +760,9 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
             "[zabbix]\nname=Zabbix\nbaseurl=https://repo.zabbix.com/zabbix/7.0/rhel/8/$basearch/\nenabled=1\n"
             "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX\n\n"
             "[zabbix-non-supported]\nbaseurl=https://repo.zabbix.com/non-supported/rhel/8/$basearch/\nenabled=1\n")
+        (repos / "zabbix-third-party.repo").write_text(   # GitHub issue #266: the distribution's name in the path
+            "[zabbix-third-party]\nbaseurl=https://repo.zabbix.com/third-party/2024-10/rocky/8/$basearch/\nenabled=1\n\n"
+            "[zabbix-sources]\nbaseurl=https://repo.zabbix.com/zabbix/7.2/release/rocky/8/SRPMS/\nenabled=0\n")
         (repos / "docker-ce.repo").write_text(
             "[docker-ce-stable]\nbaseurl=https://download.docker.com/linux/centos/$releasever/$basearch/stable\n"
             "enabled=1\n")
@@ -1125,7 +1128,8 @@ esac""",
         self.assertEqual(repos, {"baseos": "os", "powertools": "powertools", "epel": "epel", "zabbix": "hardcoded",
                                  "zabbix-non-supported": "hardcoded", "docker-ce-stable": "releasever",
                                  "erlang": "hardcoded", "old": "hardcoded", "plain": "plain",
-                                 "rpmfusion-free-updates": "hardcoded"})                 # ?repo=…-released-8
+                                 "rpmfusion-free-updates": "hardcoded",                  # ?repo=…-released-8
+                                 "zabbix-third-party": "hardcoded"})                     # /rocky/8/
         self.assertEqual(sh("conflicts"), "python39\tpython39 python39-six\tremovable\nebtables\tiptables-ebtables\n")
         self.assertEqual(sh("vendor"), "kerio\tlibcrypt.so.1\tlibxcrypt-compat\nkerio\tlibssl.so.1.1\tcompat-openssl11\n")
         self.assertEqual(sh("piptools"), "/usr/local/bin/certbot\t/usr/bin/python3.9\n")
@@ -1202,7 +1206,8 @@ esac""",
         self.assertIn("[hm-epel]", own)
         self.assertEqual(sorted(p.name for p in tgt.iterdir()),
                          ["docker-ce.repo", "hm-el-target.repo", "rpmfusion-free-updates.repo", "vendor.repo",
-                          "zabbix.repo"])                                                 # no EL8 vendor files
+                          "zabbix-third-party.repo", "zabbix.repo"])                      # no EL8 vendor files
+        self.assertIn("/third-party/2024-10/rocky/9/$basearch/", (tgt / "zabbix-third-party.repo").read_text())
         fusion = (tgt / "rpmfusion-free-updates.repo").read_text()
         self.assertIn("mirrorlist?repo=free-el-updates-released-9&arch=$basearch\n", fusion)
         self.assertIn("mirrorlist?repo=free-el-updates-released-debug-9&arch=$basearch\n", fusion)
@@ -1482,7 +1487,8 @@ esac""",
             ("disabled", "/etc/yum.repos.d/rpmfusion-free-updates.repo"),   # disabled only: not reported as rewritten
             ("disabled", "/etc/yum.repos.d/vendor.repo"),
             ("rewritten", "/etc/yum.repos.d/rpmfusion-free-updates.repo"),  # the stub's swap leaves the EL8 file
-            ("rewritten", "/etc/yum.repos.d/vendor.repo"), ("rewritten", "/etc/yum.repos.d/zabbix.repo")])
+            ("rewritten", "/etc/yum.repos.d/vendor.repo"), ("rewritten", "/etc/yum.repos.d/zabbix-third-party.repo"),
+            ("rewritten", "/etc/yum.repos.d/zabbix.repo")])
         self.assertEqual(done[-1][0], "enabled")
         self.assertIn(["removed", "x264-libs"], done)                     # an accepted SHA-1 signed package
         self.assertIn("rpmfusion-free-release-9-1.noarch.rpm", done[5][1])  # RPM Fusion swapped with the release
@@ -1500,6 +1506,8 @@ esac""",
         repos = root / "etc/yum.repos.d"
         self.assertIn("/rhel/9/", (repos / "zabbix.repo").read_text())
         self.assertIn("/rhel/8/", (repos / "zabbix.repo.hm-el8").read_text())                # the original kept
+        third = (repos / "zabbix-third-party.repo").read_text()   # the disabled section too, for when it is enabled
+        self.assertEqual((third.count("/rocky/9/"), third.count("/rocky/8/")), (2, 0))
         self.assertIn("[plain]\nbaseurl=https://repo.example/noarch/\n#hm-disabled\nenabled=0\n", (repos / "vendor.repo").read_text())
         self.assertEqual((repos / "rocky.repo").read_text(), "[crb]\nname=CRB\nenabled=1\n")
         self.assertEqual((repos / "docker-ce.repo").read_text().count("$releasever"), 1)    # untouched

@@ -27,7 +27,7 @@
 # that is a downgrade or an upgrade while EL9 offers streams to choose from (el_allow_stream=<name> accepts it);
 # network-scripts (EL9 has none) removed only when NetworkManager runs the network and the legacy network service
 # is off; the repositories (PowerTools becomes CRB;
-# third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8, RHEL_8 or mirrorlist ?repo=…-8 is
+# third-party ones with $releasever work as they are, a hard-coded el/8, rhel/8, rocky/8, RHEL_8 or mirrorlist ?repo=…-8 is
 # rewritten, RPM Fusion's release packages are swapped, one with no EL9 build: el_disable_repos), the known file
 # conflicts (the python39 stack, removed when nothing else needs it; iptables-ebtables), packages needing a library
 # EL9 dropped (compat package installed), pip tools in /usr/local/bin, SHA-1 and EL8 GPG keys, then a dry run
