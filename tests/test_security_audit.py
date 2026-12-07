@@ -346,6 +346,26 @@ class SupportTests(unittest.TestCase):  # GitHub issue #269
         self.assertIn("4 installed package(s) of the EL8 module stream `nodejs:20` (npm, nodejs-full-i18n, "
                       "nodejs-docs, …) get no updates since 2026-04-30", text["el-stream-retired-nodejs-20"])
 
+    def test_el9_default_packages_offered(self):  # GitHub issue #286: nginx 1.20 is supported longer than 1.24
+        facts = self.facts("Rocky Linux 9.6 (Blue Onyx)", "rocky", "9.6", "rhel centos fedora", [
+            "stream|nginx:1.24|3|nginx nginx-core nginx-filesystem", "stream|nodejs:22|2|nodejs npm",
+            "stream|php:8.1|4|php php-fpm php-cli php-common"])
+        found = sa.host_findings(facts, self.today)
+        text = {k: t for k, _, t in found if k.startswith("el-")}
+        self.assertEqual(set(text), {"el-stream-retiring-nginx-1.24", "el-stream-retiring-nodejs-22",
+                                     "el-stream-retired-php-8.1"})                  # the keys as before
+        self.assertTrue(text["el-stream-retiring-nginx-1.24"].endswith(
+            "plan the move to a newer stream; or the EL9 default nginx 1.20 (plain packages, no module; supported until "
+            "2032-05-31, the longest supported): `dnf module reset nginx` then `dnf distro-sync 'nginx*'`, a downgrade "
+            "from 1.24: check the configuration and what uses it"), text["el-stream-retiring-nginx-1.24"])
+        self.assertNotIn("default", text["el-stream-retiring-nodejs-22"])           # nodejs 16 ended in 2024
+        self.assertIn("or the EL9 default php 8.0 (plain packages, no module; supported until 2032-05-31, the longest "
+                      "supported)", text["el-stream-retired-php-8.1"])
+        data = sa.support_dates()
+        self.assertTrue(sa.el_default_option(data, "9", "postgresql:12", dt.date(2026, 5, 31), self.today).endswith(
+            "`dnf module reset postgresql` then `dnf distro-sync 'postgresql*'`"))   # an upgrade: no warning
+        self.assertEqual(sa.el_default_option(data, "8", "nginx:1.24", dt.date(2027, 5, 31), self.today), "")
+
     def test_os_releases(self):
         f = keys(sa.host_findings(self.facts("Debian GNU/Linux 12 (bookworm)", "debian", "12"), self.today))
         self.assertEqual(f, {"os-standard-ended-debian-12": "low"})

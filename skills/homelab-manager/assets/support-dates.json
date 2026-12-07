@@ -5,7 +5,7 @@
     "debian": "https://wiki.debian.org/LTS",
     "ubuntu": "https://ubuntu.com/about/release-cycle"
   },
-  "notes": "Dates are the last day of support (a month: its last day). Streams with full-life support, rolling and dependent streams are left out: they are never judged. EL rebuilds (Rocky, AlmaLinux, Oracle) follow RHEL's dates. os: standard = end of regular security support; end = end of all free support (Debian LTS, Ubuntu ESM with a free Ubuntu Pro account).",
+  "notes": "Dates are the last day of support (a month: its last day). Streams with full-life support, rolling and dependent streams are left out: they are never judged. EL rebuilds (Rocky, AlmaLinux, Oracle) follow RHEL's dates. os: standard = end of regular security support; end = end of all free support (Debian LTS, Ubuntu ESM with a free Ubuntu Pro account). el_defaults: per EL major with modules (EL9), the version of a module's plain (non-modular) packages after `dnf module reset`, with its last day of support (RHEL 9.0's Application Streams: full life = the OS end, else their own date).",
   "os": {
     "el": {
       "7": {"standard": "2024-06-30", "end": "2024-06-30"},
@@ -88,6 +88,13 @@
       "java-25-openjdk-headless": "2030-12-31",
       "dotnet-runtime-6.0": "2024-11-30", "dotnet-runtime-7.0": "2024-05-31", "dotnet-runtime-8.0": "2026-11-30",
       "dotnet-runtime-9.0": "2026-11-30", "dotnet-runtime-10.0": "2028-11-30"
+    }
+  },
+  "el_defaults": {
+    "9": {
+      "mariadb": ["10.5", "2032-05-31"], "nginx": ["1.20", "2032-05-31"], "nodejs": ["16", "2024-04-30"],
+      "perl": ["5.32", "2032-05-31"], "php": ["8.0", "2032-05-31"], "postgresql": ["13", "2032-05-31"],
+      "redis": ["6", "2032-05-31"], "ruby": ["3.0", "2032-05-31"]
     }
   }
 }

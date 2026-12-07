@@ -493,6 +493,30 @@ def os_release(facts: dict) -> tuple[str, str]:
     return "", ""
 
 
+def _vtuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+def el_default_option(data: dict, ver: str, stream: str, until: dt.date, today: dt.date) -> str:
+    """The module's plain (non-modular) packages as one more choice (GitHub issue #286): offered when supported longer
+    than the enabled stream, marked when no stream lasts longer and when it is an older version (a downgrade)."""
+    name, _, cur = stream.partition(":")
+    dflt = ((data.get("el_defaults") or {}).get(ver) or {}).get(name)
+    if not dflt:
+        return ""
+    v, end = dflt[0], dt.date.fromisoformat(dflt[1])
+    if end <= until or end <= today:
+        return ""
+    others = [dt.date.fromisoformat(d) for s, d in ((data.get("el_streams") or {}).get(ver) or {}).items()
+              if s.partition(":")[0] == name]
+    marks = ["the longest supported"] if all(end > d for d in others) else []
+    down = _vtuple(v) < _vtuple(cur)
+    return (f"; or the EL{ver} default {name} {v} (plain packages, no module; supported until {end}"
+            + (", " + ", ".join(marks) if marks else "") + f"): `dnf module reset {name}` then "
+            f"`dnf distro-sync '{name}*'`" + (f", a downgrade from {cur}: check the configuration and what uses it"
+                                               if down else ""))
+
+
 def support_findings(facts: dict, today: dt.date, data: dict | None = None) -> list[tuple[str, str, str]]:
     """The OS release past (or near) its end of support, and installed packages of retired EL Application Streams
     (module streams such as php:7.3, and runtimes by package name): they get no updates, so "0 pending updates" does
@@ -530,10 +554,12 @@ def support_findings(facts: dict, today: dt.date, data: dict | None = None) -> l
             out.append((f"el-stream-retired-{key_part(stream)}", sev,
                         f"{what} get no updates since {until} (Red Hat Application Streams life cycle): move to a "
                         "supported stream (`dnf module switch-to`), or remove them if nothing uses them"
-                        + (" (often only leftovers need Python 2)" if sev == "low" else "")))
+                        + (" (often only leftovers need Python 2)" if sev == "low" else "")
+                        + el_default_option(data, ver, stream, until, today)))
         elif (until - today).days <= SUPPORT_SOON_DAYS:
             out.append((f"el-stream-retiring-{key_part(stream)}", "info",
-                        f"{what}: support ends {until}: plan the move to a newer stream"))
+                        f"{what}: support ends {until}: plan the move to a newer stream"
+                        + el_default_option(data, ver, stream, until, today)))
     pkgs = (data.get("el_packages") or {}).get(ver) or {}
     for pkg in sorted(set(mods.get("packages") or [])):
         if pkg not in pkgs:
