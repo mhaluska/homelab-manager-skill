@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.78.0 — 2026-12-07
 
 Playbooks now run from the repository root, containers stop reporting the same failed units after every boot, and
 Rocky Linux and AlmaLinux 8 → 9 upgrades leave less behind.
