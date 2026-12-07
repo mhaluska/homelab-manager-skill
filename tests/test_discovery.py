@@ -1735,7 +1735,7 @@ esac""",
             args = sys.argv[1:]
             if args == ["-t"]:
                 sys.exit(0)
-            seen, multi = {}, {"allowusers", "allowgroups", "denyusers", "denygroups", "listenaddress"}
+            seen, multi = {}, {"allowusers", "allowgroups", "denyusers", "denygroups", "listenaddress", "acceptenv"}
             def read(lines):
                 for line in lines:
                     w = line.split(None, 1)
@@ -1761,7 +1761,7 @@ esac""",
                                      for a in seen.get("listenaddress") or
                                      {"inet": ["0.0.0.0"], "inet6": ["[::]"], "any": ["[::]", "0.0.0.0"]}[fam]]
             for k, v in sorted(seen.items()):
-                for x in (v if isinstance(v, list) else [v.lower() if k != "ciphers" else v]):
+                for x in (v if isinstance(v, list) else [v.lower() if k not in ("ciphers", "subsystem") else v]):
                     print(k, x)
             """ % ssh))
         (bin_ / "systemctl").write_text(f"#!/bin/sh\necho \"$*\" >> {d}/systemctl\n")
@@ -1880,6 +1880,23 @@ esac""",
         self.assertEqual(r.stdout.splitlines(), ["setting x11forwarding no → yes"])
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
         self.assertIn("select('match', '^setting ')", pb[pb.index("    - name: The EL8 values of those settings back"):])
+
+    def test_dist_upgrade_el_sshd_accept_env(self):  # GitHub issue #266: the rpmnew switch dropped EL8's AcceptEnv
+        el8 = (f"{EL8_SSHD}AcceptEnv LANG LC_CTYPE\nAcceptEnv XMODIFIERS\nPasswordAuthentication no\n"
+               "Subsystem sftp /usr/libexec/openssh/sftp-server\n")
+        r, ssh, d = self._el_sshd_switch(el8)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        kept = [l for l in (ssh / "sshd_config.d/01-hm-el8-kept.conf").read_text().splitlines() if not l.startswith("#")]
+        self.assertEqual([l for l in kept if l.startswith("acceptenv")],     # one line per value, the case kept
+                         ["acceptenv LANG", "acceptenv LC_CTYPE", "acceptenv XMODIFIERS"])
+        self.assertNotIn("subsystem", " ".join(kept))                     # EL9 defines sftp itself
+        # after leapp: a drop-in read first changes a keyword outside the kept ones: reported as "other"
+        r, ssh, d = self._el_sshd_switch(el8, {"00-cloud.conf": "Subsystem sftp internal-sftp\n"}, step="compare")
+        self.assertEqual(r.stdout.splitlines(), [   # 50-redhat.conf's values: EL9 defaults; then the other keyword
+            "default gssapiauthentication (none) → yes", "default usepam (none) → yes", "default x11forwarding no → yes",
+            "other subsystem sftp /usr/libexec/openssh/sftp-server → sftp internal-sftp"])
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        self.assertIn("'^other (.*)$', '\\1 — sshd_config set it; not carried over: check it'", pb)
 
     def test_dist_upgrade_el_sshd_switch_rollback(self):  # GitHub issue #266
         # a drop-in read before the kept one sets the value back: the EL8 file returns and sshd is not reloaded

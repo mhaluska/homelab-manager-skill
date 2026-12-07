@@ -352,7 +352,7 @@ leapp/ELevate. Every option is listed in the playbook's header.
    failed `sys-kernel-{config,debug,tracing}.mount` units are masked (`lxc_mounts`).
    An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
-   …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
+   the locale variables of `AcceptEnv`, …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
    `/etc/ssh/sshd_config.d/01-hm-el8-kept.conf`. It refuses when `sshd -T` of the EL9 file with that drop-in would
    still change the port, addresses or key settings (a drop-in read first overrides it, or the EL8 value was only a
    default), or `sshd_config` has a `Match` block; after the switch `sshd -T` must show them before sshd reloads.
@@ -360,7 +360,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    drop-in such as `50-redhat.conf` can win: X11 forwarding back on): a setting `sshd_config` set itself is put back
    in `01-hm-el8-kept.conf` with `el_cleanup=true` (checked with `sshd -T`, else the old state stays and the
    result says why); EL9 defaults the EL8 file never set are only reported, and login settings are for the user to
-   check. Then the stopped services started, the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services`, no
+   check. Any other keyword the EL8 file set that changed or is gone (`Subsystem`: EL9 defines `sftp` itself) is
+   reported, not carried over. Then the stopped services started, the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services`, no
    new failed units and the listening ports compared with before (each missing one with its unit and why) (a missing port is awaited up to
    `el_port_wait` seconds, default 120, as a service may still be starting). Move the host's inventory group yourself (with
    the user), and remove the snapshot after a good run (the user's yes).

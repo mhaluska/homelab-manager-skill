@@ -1075,7 +1075,7 @@
                         denyusers, denygroups, x11forwarding, allowtcpforwarding, allowagentforwarding,
                         allowstreamlocalforwarding, permittunnel, gatewayports, gssapiauthentication,
                         hostbasedauthentication, usepam, maxauthtries, logingracetime, clientaliveinterval,
-                        clientalivecountmax]
+                        clientalivecountmax, acceptenv, setenv]   # the locale variables EL8's file accepted (#266)
     # shared by the check and the switch: kept() prints the EL8 values the EL9 file would change
     hm_sshd_sh: |
       keys='{{ hm_sshd_keep_keys }}'
@@ -1470,6 +1470,18 @@
           else case " $set8 " in *" $k "*) kind=setting ;; *) kind=default ;; esac; fi
           echo "$kind $k ${b:-(none)} → ${n:-(none)}"
         done
+        # any other keyword the EL8 sshd_config set itself whose value changed or is gone: reported, not carried over
+        # (Subsystem: EL9 defines sftp itself, a second definition stops sshd)
+        other=$(for k in $set8; do printf '%s\n' "$k" | grep -Eqx "$all|include|match" || printf '%s|' "$k"; done)
+        if [ -n "$other" ]; then
+          grep -Ei "^(${other%|}) " "$HM_BASE.sshd" | sort -u > "$t/ob" || true
+          sshd -T 2>/dev/null | grep -Ei "^(${other%|}) " | sort -u > "$t/on" || true
+          for k in $(comm -3 "$t/ob" "$t/on" | awk '{ print $1 }' | sort -u); do
+            b=$(grep -Ei "^$k " "$t/ob" | cut -d' ' -f2- | paste -sd ',' - || true)
+            n=$(grep -Ei "^$k " "$t/on" | cut -d' ' -f2- | paste -sd ',' - || true)
+            echo "other $k ${b:-(none)} → ${n:-(none)}"
+          done
+        fi
       environment:
         HM_BASE: "{{ hm_el_backup_base }}"
       register: hm_sshd_changed
@@ -1670,7 +1682,8 @@
                ['not compared: sshd -T fails now (sshd -t shows why)'] if hm_sshd_changed.stdout | trim == 'nosshd' else
                (hm_sshd_changed.stdout_lines | select | map('regex_replace', '^setting ', '')
                 | map('regex_replace', '^default (.*)$', '\1 — EL9 default (sshd_config did not set it)')
-                | map('regex_replace', '^login (.*)$', '\1 — how Ansible logs in: check it') | list
+                | map('regex_replace', '^login (.*)$', '\1 — how Ansible logs in: check it')
+                | map('regex_replace', '^other (.*)$', '\1 — sshd_config set it; not carried over: check it') | list
                 + (['the EL8 values are back in ' ~ hm_sshd_kept] if hm_sshd_restored is changed else
                    ['not put back (the old state stays): ' ~ hm_sshd_restored.stderr | default('') | trim]
                    if hm_sshd_restored.rc | default(0) != 0 else
