@@ -86,6 +86,9 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    replaced by `autoremove_protect` in group_vars), the package of Ansible's own Python (found on each host:
    EL8's `python3.12`) or more than `autoremove_max` (20) packages:
    a removed `freeipa-client` leaves SSSD autoremovable, and removing it locks out an IPA `ansible_user`.
+   `-devel`/`-dev`/`-headers`/`-doc` packages never count as protected. The skip message ends with
+   `-e autoremove_allow=<names>` (exact names, this run only): after the user has looked at them (e.g.
+   `dbus-glib`, `systemd-boot-unsigned` left by an EL upgrade), run again with it; Ansible's Python is never allowed.
    Free space: before anything is snapshotted or patched the run checks every target for `patch_min_free_mb`
    (500) free on `/` and `/var` and `patch_min_free_boot_mb` (100) on a separate `/boot`, and refuses with the
    list (a full disk mid-batch leaves the batch's other hosts updated but not rebooted or checked).

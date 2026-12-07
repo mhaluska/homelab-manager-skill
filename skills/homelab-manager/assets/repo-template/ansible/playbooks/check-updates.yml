@@ -7,7 +7,8 @@
 # autoremove_packages lists what patch-linux.yml's autoremove would remove (autoremove_kept: unneeded, but dnf keeps
 # them, GitHub issue #282); autoremove_protected the ones
 # matching autoremove_protect or providing Ansible's Python (tasks/python-package.yml, GitHub issue #229;
-# patch-linux.yml skips autoremove on such a host: review them first).
+# patch-linux.yml skips autoremove on such a host: review them first, then -e autoremove_allow=<names>;
+# -devel/-dev/-headers/-doc packages never count, GitHub issue #266).
 # Windows hosts (-e windows_target=…): a search only. QNAP NAS (-e qnap_target=…): firmware and app versions.
 # With -e target=X every play keeps to X (GitHub issue #92): the Linux play skips windows/appliances/qnap hosts in X,
 # the Windows and QNAP plays run only on X's windows/qnap hosts unless windows_target/qnap_target are given.
@@ -152,8 +153,13 @@
                      | map('regex_replace', '^remove ', '')))
                  | map('trim') | select | unique | list }}
             hm_protected: >-
+              {#- autoremove_allow: exact names the user looked at (one run); a -devel/-dev/-headers/-doc package never
+                  counts (it can't break a login or the network); Ansible's Python always does (GitHub issue #266) -#}
+              {%- set allow = autoremove_allow | default([], true) -%}
+              {%- set allow = (allow.split(',') if allow is string else allow) | map('trim') | list -%}
               {%- set out = [] -%}
-              {%- for pkg in hm_removable -%}
+              {%- for pkg in hm_removable if pkg == hm_python_package | default('')
+                   or (pkg not in allow and pkg is not match('.*-(devel|dev|headers|doc|docs)$')) -%}
                 {%- for pat in hm_protect_patterns
                     if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
                   {%- set _ = out.append(pkg) -%}

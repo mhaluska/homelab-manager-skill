@@ -2241,6 +2241,41 @@ elif "datcollversion" in q and not os.path.exists("{d}/refreshed"):
         for name in ("dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml", "dist-upgrade-el.yml"):  # an upgrade replaces it
             self.assertNotIn("python-package.yml", (pbs / name).read_text())
 
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_autoremove_allow(self):  # GitHub issue #266: unused leftovers matching autoremove_protect by name
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        pb = (pbs / "patch-linux.yml").read_text()
+        protected = pb[pb.index("        hm_protected: >-\n"):pb.index("      when: autoremove | bool\n\n    - name: Autoremove skipped")]
+        why = pb[pb.index("        hm_skip_why: >-\n"):pb.index("        hm_removable: >-\n")]
+        cu = (pbs / "check-updates.yml").read_text()     # the same rule in the read-only report
+        self.assertIn(textwrap.indent(textwrap.dedent(protected), " " * 12), cu)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "t.yml").write_text(textwrap.dedent("""\
+            - hosts: localhost
+              gather_facts: false
+              vars:
+                hm_protect_patterns: [krb5-*, dbus*, systemd*, sssd*, python3.12]
+                hm_python_package: python3.12
+                hm_removable: [krb5-devel, libkrb5-dev, dbus-glib, systemd-boot-unsigned, sssd-common, python3.12, libfoo]
+              tasks:
+                - debug:
+                    msg: "[{{ hm_skip_why | default('', true) }}]"
+                  vars:
+            """) + textwrap.indent(why + protected, "  "))
+        def run(*extra):
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml"), *extra],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return re.search(r'"msg": "\[(.*)\]"', r.stdout).group(1)
+        self.assertEqual(run(), "would remove protected packages dbus-glib, systemd-boot-unsigned, sssd-common, python3.12;"
+                                " once checked: -e autoremove_allow=dbus-glib,systemd-boot-unsigned,sssd-common")
+        self.assertEqual(run("-e", "autoremove_allow=dbus-glib,systemd-boot-unsigned,sssd-common,python3.12"),
+                         "would remove protected packages python3.12")      # never Ansible's own Python
+        self.assertEqual(run("-e", '{"autoremove_allow": ["dbus-glib", "systemd-boot-unsigned", "sssd-common"],'
+                                   ' "hm_python_package": "none"}'), "would remove protected packages python3.12;"
+                         " once checked: -e autoremove_allow=python3.12")
+
     def _dnf_autoremove(self, autoremove_out, unneeded, rc=1):
         """tasks/dnf-autoremove.yml's script with a stubbed dnf (GitHub issue #282)."""
         t = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/dnf-autoremove.yml").read_text()

@@ -51,7 +51,9 @@
 # don't pile up. It is simulated first and skipped on a host (reported, not failed) when it would remove a
 # package matching autoremove_protect (authentication, NSS/PAM, sudo, SSH, systemd, networking: e.g. the
 # SSSD stack left behind by a removed freeipa-client), the package of Ansible's Python (EL8's python3.12: GitHub
-# issue #229) or more than autoremove_max (default 20) packages;
+# issue #229) or more than autoremove_max (default 20) packages. -devel/-dev/-headers/-doc packages never count as
+# protected; -e autoremove_allow=a,b (exact names, this run only) accepts the ones the skip message lists after a
+# look (GitHub issue #266);
 # set either in group_vars. purge=true also removes the configuration left behind by removed Debian packages (`rc` in
 # dpkg -l); off by default, those files may still be wanted.
 #
@@ -561,7 +563,8 @@
       vars:
         hm_skip_why: >-
           {%- if hm_protected | length > 0 -%}
-            would remove protected packages {{ hm_protected | join(', ') }}
+            {%- set ok = hm_protected | reject('equalto', hm_python_package | default('')) | list -%}
+            would remove protected packages {{ hm_protected | join(', ') }}{{ ('; once checked: -e autoremove_allow=' ~ ok | join(',')) if ok else '' }}
           {%- elif hm_removable | length > (autoremove_max | default(20) | int) -%}
             would remove {{ hm_removable | length }} packages (autoremove_max {{ autoremove_max | default(20) }})
           {%- endif -%}
@@ -571,8 +574,13 @@
                  | map('regex_replace', '^remove ', '')))
              | map('trim') | select | unique | list }}
         hm_protected: >-
+          {#- autoremove_allow: exact names the user looked at (one run); a -devel/-dev/-headers/-doc package never
+              counts (it can't break a login or the network); Ansible's Python always does (GitHub issue #266) -#}
+          {%- set allow = autoremove_allow | default([], true) -%}
+          {%- set allow = (allow.split(',') if allow is string else allow) | map('trim') | list -%}
           {%- set out = [] -%}
-          {%- for pkg in hm_removable -%}
+          {%- for pkg in hm_removable if pkg == hm_python_package | default('')
+               or (pkg not in allow and pkg is not match('.*-(devel|dev|headers|doc|docs)$')) -%}
             {%- for pat in hm_protect_patterns
                 if pkg is match('^' ~ (pat | regex_escape | replace('\*', '.*') | replace('\?', '.')) ~ '$') -%}
               {%- set _ = out.append(pkg) -%}
