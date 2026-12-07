@@ -20,15 +20,16 @@
     - name: Version of jq the repositories offer
       ansible.builtin.shell: |
         set -o pipefail
-        if command -v apt-cache >/dev/null; then apt-cache policy jq | awk '/Candidate:/{print $2}'; fi
+        apt-cache policy jq | awk '/Candidate:/{print $2}'
       args:
         executable: /bin/bash
       register: hm_packages_candidate
       changed_when: false
       check_mode: false
+      when: ansible_facts.os_family == 'Debian'
 
     - name: Remember it
       ansible.builtin.set_fact:
-        hm_packages_jq_version: "{{ hm_packages_candidate.stdout | trim }}"
+        hm_packages_jq_version: "{{ hm_packages_candidate.stdout | default('') | trim }}"
   roles:
     - role: hm_packages

@@ -15,11 +15,12 @@
         - /etc/modules-load.d/homelab-manager.conf
         - /etc/modprobe.d/homelab-manager.conf
         - /etc/security/limits.d/90-homelab-manager.conf
+      when: item is not search('limits') or ansible_facts.os_family != 'Alpine'   # no PAM there: limits are skipped
       register: hm_kernel_verify_files
 
     - name: Expected state
       vars:
-        hm_kernel_verify_text: "{{ hm_kernel_verify_files.results | map(attribute='content') | map('b64decode') | list }}"
+        hm_kernel_verify_text: "{{ hm_kernel_verify_files.results | map(attribute='content', default='') | map('b64decode') | list }}"
       ansible.builtin.assert:
         that:
           - hm_kernel_verify_live.stdout == '1'
@@ -29,4 +30,4 @@
           - "'dummy' in hm_kernel_verify_text[1] and 'cramfs' not in hm_kernel_verify_text[1]"
           - "'options dummy numdummies=2' in hm_kernel_verify_text[2]"
           - "'install cramfs /bin/false' in hm_kernel_verify_text[2]"
-          - "'* hard nofile 131072' in hm_kernel_verify_text[3]"
+          - "ansible_facts.os_family == 'Alpine' or '* hard nofile 131072' in hm_kernel_verify_text[3]"

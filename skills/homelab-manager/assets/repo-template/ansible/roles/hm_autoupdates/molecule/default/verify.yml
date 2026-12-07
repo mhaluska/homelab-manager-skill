@@ -10,8 +10,16 @@
 
     - name: Upgrade timer
       ansible.builtin.systemd_service:
-        name: "{{ 'apt-daily-upgrade.timer' if ansible_facts.os_family == 'Debian' else 'dnf-automatic.timer' }}"
+        name: "{{ {'Debian': 'apt-daily-upgrade.timer', 'RedHat': 'dnf-automatic.timer'}[ansible_facts.os_family]
+                  | default('hm-autoupdates.timer') }}"
       register: hm_autoupdates_verify_timer
+      when: ansible_facts.os_family != 'Alpine'
+
+    - name: Daily update job (Alpine)
+      ansible.builtin.stat:
+        path: /etc/periodic/daily/hm-autoupdates
+      register: hm_autoupdates_verify_periodic
+      when: ansible_facts.os_family == 'Alpine'
 
     - name: Expected state (Debian/Ubuntu)
       ansible.builtin.assert:
@@ -31,3 +39,10 @@
         that:
           - hm_autoupdates_verify_timer.status.UnitFileState == 'enabled'
           - "'03:15' in hm_autoupdates_verify_timer.status.TimersCalendar | default('')"
+      when: ansible_facts.os_family != 'Alpine'
+
+    - name: Expected state (Alpine)
+      ansible.builtin.assert:
+        that:
+          - hm_autoupdates_verify_periodic.stat.executable | default(false)
+      when: ansible_facts.os_family == 'Alpine'

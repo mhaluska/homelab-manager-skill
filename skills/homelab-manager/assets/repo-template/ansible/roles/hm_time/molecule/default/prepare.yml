@@ -9,5 +9,5 @@
 
     - name: Time zone data
       ansible.builtin.package:
-        name: tzdata
+        name: "{{ 'timezone' if ansible_facts.os_family == 'Suse' else 'tzdata' }}"
         state: present

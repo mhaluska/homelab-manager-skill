@@ -7,6 +7,12 @@
         update_cache: true
       when: ansible_facts.os_family == 'Debian'
 
+    - name: Logrotate's directory (Arch's image has no logrotate)
+      ansible.builtin.file:
+        path: /etc/logrotate.d
+        state: directory
+        mode: "0755"
+
     - name: A rule to remove
       ansible.builtin.copy:
         dest: /etc/logrotate.d/hm-old
