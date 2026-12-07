@@ -2,7 +2,7 @@
 # can start and enable services the way they do on a real host. The stock image has neither and exits at once.
 # Like a real install (setup-alpine): alpine-conf (setup-timezone), syslog at boot (/var/log/messages), and a package
 # index (the stock image keeps none).
-FROM alpine:3.21
+FROM alpine:3.23
 RUN apk add --no-cache openrc busybox-openrc python3 sudo alpine-conf \
  && sed -i 's/^\(tty[0-9]*::\)/#\1/' /etc/inittab \
  && sed -i -e 's/^#\?rc_sys=.*/rc_sys="docker"/' \

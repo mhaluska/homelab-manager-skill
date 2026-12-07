@@ -4,6 +4,8 @@
   tasks:
     - name: Available locales
       ansible.builtin.command: locale -a
+      environment:
+        MUSL_LOCPATH: /usr/share/i18n/locales/musl  # musl's locale lists only C without it (set by Alpine's login profile)
       register: hm_locale_verify_list
       changed_when: false
 
@@ -15,8 +17,10 @@
       failed_when: hm_locale_verify_lang.stdout_lines | length == 0
 
     - name: Expected state
+      vars:
+        hm_locale_verify_utf8: "{{ '$' if ansible_facts.os_family == 'Alpine' else '\\.utf-?8' }}"  # musl: UTF-8 only, no suffix
       ansible.builtin.assert:
         that:
-          - hm_locale_verify_list.stdout_lines | select('match', '(?i)en_US\.utf-?8') | list | length > 0
-          - hm_locale_verify_list.stdout_lines | select('match', '(?i)de_DE\.utf-?8') | list | length > 0
+          - hm_locale_verify_list.stdout_lines | select('match', '(?i)en_US' ~ hm_locale_verify_utf8) | list | length > 0
+          - hm_locale_verify_list.stdout_lines | select('match', '(?i)de_DE' ~ hm_locale_verify_utf8) | list | length > 0
           - hm_locale_verify_lang.stdout_lines | select('match', '^(export )?LANG=en_US.UTF-8$') | list | length > 0

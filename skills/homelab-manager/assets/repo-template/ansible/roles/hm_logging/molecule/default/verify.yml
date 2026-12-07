@@ -1,13 +1,24 @@
 - name: Verify
   hosts: all
   become: true
+  vars:
+    hm_logging_verify_ng: "{{ ansible_facts.os_family == 'Archlinux' }}"   # syslog-ng there, rsyslog elsewhere
+    hm_logging_verify_forward: >-
+      {{ '/etc/syslog-ng/conf.d/90-homelab-manager-forward.conf' if hm_logging_verify_ng
+         else '/etc/rsyslog.d/90-homelab-manager-forward.conf' }}
   tasks:
+    - name: Systemd?
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: hm_logging_verify_systemd
+
     - name: Files
       ansible.builtin.slurp:
         src: "{{ item }}"
       loop:
-        - /etc/systemd/journald.conf.d/90-homelab-manager.conf
-        - /etc/rsyslog.d/90-homelab-manager-forward.conf
+        - "{{ '/etc/systemd/journald.conf.d/90-homelab-manager.conf' if hm_logging_verify_systemd.stat.exists
+              else hm_logging_verify_forward }}"
+        - "{{ hm_logging_verify_forward }}"
         - /etc/logrotate.d/hm-demo
       register: hm_logging_verify_files
 
@@ -20,8 +31,8 @@
       ansible.builtin.command: logrotate -d /etc/logrotate.d/hm-demo
       changed_when: false
 
-    - name: Rsyslog accepts its configuration
-      ansible.builtin.command: rsyslogd -N1
+    - name: The syslog daemon accepts its configuration
+      ansible.builtin.command: "{{ 'syslog-ng --syntax-only' if hm_logging_verify_ng else 'rsyslogd -N1' }}"
       changed_when: false
 
     - name: Services
@@ -30,13 +41,17 @@
     - name: Expected state
       vars:
         hm_logging_verify_text: "{{ hm_logging_verify_files.results | map(attribute='content') | map('b64decode') | list }}"
+        hm_logging_verify_service: >-
+          {{ 'syslog-ng@default.service' if hm_logging_verify_ng
+             else ('rsyslog.service' if hm_logging_verify_systemd.stat.exists else 'rsyslog') }}
       ansible.builtin.assert:
         that:
-          - "'Storage=persistent' in hm_logging_verify_text[0]"
-          - "'Compress=yes' in hm_logging_verify_text[0]"
-          - "'target=\"192.0.2.20\"' in hm_logging_verify_text[1]"
-          - "'protocol=\"tcp\"' in hm_logging_verify_text[1]"
+          - not hm_logging_verify_systemd.stat.exists or 'Storage=persistent' in hm_logging_verify_text[0]
+          - not hm_logging_verify_systemd.stat.exists or 'Compress=yes' in hm_logging_verify_text[0]
+          - "'192.0.2.20' in hm_logging_verify_text[1]"
+          - "'tcp' in hm_logging_verify_text[1]"
           - "'/var/log/demo/*.log /srv/demo/app.log {' in hm_logging_verify_text[2]"
           - "'rotate 7' in hm_logging_verify_text[2]"
           - not hm_logging_verify_old.stat.exists
-          - ansible_facts.services['rsyslog.service'].state == 'running'
+          - ansible_facts.services[hm_logging_verify_service].state in ['running', 'started']
+        fail_msg: "services: {{ ansible_facts.services | dict2items | selectattr('key', 'search', 'syslog') | list }}"
