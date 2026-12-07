@@ -971,6 +971,50 @@ esac
         self.assertEqual([l.split("\t")[0] for l in sh("leftovers", "8").splitlines()],
                          ["kernel", "nodejs", "rudder-agent", "zabbix-agent2"])          # not .el80, not el9
 
+    def test_lxc_known_failures(self):  # GitHub issue #285: auth-rpcgss-module and kernel mounts in a container
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/files/lxc-known-failures.sh"
+        def run(mode, failed, virt="lxc", uid_map="0 100000 65536", module=True):
+            d = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, d)
+            (d / "proc/self").mkdir(parents=True)
+            (d / "proc/self/uid_map").write_text(f"         {uid_map}\n")
+            if module:
+                (d / "sys/module/auth_rpcgss").mkdir(parents=True)
+            (d / "bin").mkdir()
+            (d / "bin/systemd-detect-virt").write_text(f"#!/bin/sh\necho {virt}\n")
+            rows = "".join(f"{u} loaded failed failed x\\n" for u in failed)
+            (d / "bin/systemctl").write_text(f"""#!/bin/sh
+echo "$*" >> {d}/log
+case "$1" in list-units) printf '{rows}' ;; esac
+""")
+            for b in (d / "bin").iterdir():
+                b.chmod(0o755)
+            r = subprocess.run(["sh", str(script), mode], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "HM_LXC_ROOT": str(d)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            log = (d / "log").read_text().splitlines() if (d / "log").exists() else []
+            return [l.split("\t")[:2] for l in r.stdout.splitlines()], [l for l in log if not l.startswith("list-units")]
+        units = ["auth-rpcgss-module.service", "sys-kernel-debug.mount", "nginx.service"]
+        self.assertEqual(run("check", units), ([["mask", "auth-rpcgss-module.service"], ["mask", "sys-kernel-debug.mount"]],
+                                              []))                         # read-only; nginx is a real failure
+        self.assertEqual(run("fix", units), ([["masked", "auth-rpcgss-module.service"], ["masked", "sys-kernel-debug.mount"]],
+                                            ["mask auth-rpcgss-module.service", "reset-failed auth-rpcgss-module.service",
+                                             "mask sys-kernel-debug.mount", "reset-failed sys-kernel-debug.mount"]))
+        # the node hasn't loaded the module: reported, never masked
+        self.assertEqual(run("fix", units[:1], module=False), ([["node", "auth-rpcgss-module.service"]], []))
+        # a privileged container can mount them: left alone
+        self.assertEqual(run("fix", units, uid_map="0 0 4294967295"), ([["masked", "auth-rpcgss-module.service"]],
+                                                                       ["mask auth-rpcgss-module.service",
+                                                                        "reset-failed auth-rpcgss-module.service"]))
+        self.assertEqual(run("fix", units, virt="none"), ([], []))           # not a container
+        self.assertEqual(run("check", []), ([], []))
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        for name, call in (("lxc-baseline.yml", "--, /bin/sh, -s, fix]"),
+                           ("dist-upgrade-el.yml", "files/lxc-known-failures.sh fix"),
+                           ("patch-linux.yml", "files/lxc-known-failures.sh {{ 'fix' if lxc_mask_known")):
+            self.assertIn(call, (pbs / name).read_text(), name)
+        self.assertIn("ansible/playbooks/files/lxc-known-failures.sh", (SCRIPTS / "init_repo.py").read_text())
+
     def test_el_upgrade_release_packages(self):  # GitHub issue #266: zabbix-release …el8 after the upgrade
         repo = ["/etc/yum.repos.d/zabbix.repo", "/etc/yum.repos.d/zabbix-third-party.repo",
                 "/etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX-B5333005"]

@@ -110,6 +110,10 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    count. A oneshot named as new may still be such a unit: check `journalctl -b -u <unit>`, and only if the
    update did not cause it, add it to `failed_units_ignore` (group_vars) with the user's yes. For one run only:
    `-e failed_units_accept=<unit>,<unit>` (the check is `tasks/failed-units.yml`, shared with Proxmox nodes).
+   Those container units still leave systemd `degraded`: the result lists the ones it knows ("known container
+   failures": unprivileged kernel mounts, `auth-rpcgss-module` with nfs-utils when the node has `auth_rpcgss`
+   loaded) and `-e lxc_mask_known=true` masks them, with the user's yes (`files/lxc-known-failures.sh`; also run by
+   `lxc-baseline.yml` and EL upgrades' `el_cleanup`). Without the module on the node it only says to load it there.
    After a reboot it first waits for the boot to finish, and a `health_services` unit still `activating`
    gets time to come up: both up to `health_timeout` seconds (default 300, group_vars or `-e`). Raise it
    for services that start slower (FreeIPA takes 1–2 minutes); a unit that ends `failed` fails at once.
@@ -350,8 +354,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    `autoremovable` is then dnf's own list, removed with `patch-linux.yml -e autoremove=true` after a look. The EL8
    Python for Ansible (`python3.12`/`python3.11`, `old_python`) is removed once Ansible runs with EL9's `python3`
    and no package, pip install or script uses it; while the inventory still points at it, the result says to change
-   `ansible_python_interpreter` and run `el_after_only=true el_cleanup=true` again. In an unprivileged container,
-   failed `sys-kernel-{config,debug,tracing}.mount` units are masked (`lxc_mounts`).
+   `ansible_python_interpreter` and run `el_after_only=true el_cleanup=true` again. In a container, the units it
+   fails on every boot are masked (`lxc_known_failures`: unprivileged kernel mounts, `auth-rpcgss-module`).
    An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
    the locale variables of `AcceptEnv`, …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in

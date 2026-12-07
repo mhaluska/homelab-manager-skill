@@ -69,6 +69,9 @@
 # After each host: no unit may fail that didn't before, except failed_units_ignore (group_vars) and, in LXC
 # guests, lxc_failed_units_ignore (kernel-module units that fail on every boot in a container), and units the
 # user accepted with -e failed_units_accept=a.service,b.service (tasks/failed-units.yml).
+# Units a container fails on every boot (unprivileged kernel mounts, auth-rpcgss-module with nfs-utils) are listed
+# in the result; -e lxc_mask_known=true masks them so the container reports "running" (files/lxc-known-failures.sh,
+# GitHub issue #285).
 # The failure names SSSD sockets that fail because sssd.conf still lists their responder (GitHub issue #142).
 # Containers (Docker, Podman) that ran before must run again; Docker containers that are down get one
 # restart of containerd and then Docker (an upgraded containerd needs it), else the host fails.
@@ -706,6 +709,14 @@
       vars:
         failed_units_phase: after
 
+    # units a container fails on every boot (kernel mounts, auth-rpcgss-module; GitHub issue #285): they don't count
+    # (lxc_failed_units_ignore) but leave systemd "degraded"; reported, and -e lxc_mask_known=true masks them
+    - name: Known container failures (files/lxc-known-failures.sh)
+      ansible.builtin.script: "files/lxc-known-failures.sh {{ 'fix' if lxc_mask_known | default(false) | bool else 'check' }}"
+      register: hm_lxc_known
+      changed_when: hm_lxc_known.stdout | default('') is search('(?m)^masked\t')
+      when: ansible_facts.virtualization_type | default('') == 'lxc' and lxd_host is not defined
+
     - name: Cluster post-hook (uncordon, leave maintenance, …)
       ansible.builtin.include_tasks:
         file: "{{ [playbook_dir, '..', post_hook] | path_join }}"  # absolute paths win
@@ -734,4 +745,15 @@
               if snapshot | bool and hm_snapshot_skip | default('') | length > 0 else '' }}{{ (', snapshot ' ~ snapshot_name)
               if snap is changed else '' }}{{ ', containerd and docker restarted (containers were down)'
               if hm_docker_restarted is changed else '' }}{{ ', was stopped after its reboot and started through the Proxmox API'
-              if rebooted.started_by_api | default(false) | bool else '' }}"
+              if rebooted.started_by_api | default(false) | bool else '' }}{{ (', known container failures: '
+              ~ hm_known | join('; ')) if hm_known else '' }}"
+      vars:
+        hm_tab: "\t"   # inside {{ }} Ansible keeps the backslash of '\t' (GitHub issue #262)
+        hm_known: >-
+          {%- set out = [] -%}
+          {%- for l in hm_lxc_known.stdout_lines | default([]) | select -%}
+            {%- set f = l.split(hm_tab) -%}
+            {%- set _ = out.append(f[1] ~ ' ' ~ {'masked': 'masked', 'mask': 'fails on every boot, -e lxc_mask_known=true masks it',
+                                                 'node': 'fails'}[f[0]] | default(f[0]) ~ ' (' ~ f[2] | default('') ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}

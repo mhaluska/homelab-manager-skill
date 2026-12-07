@@ -139,7 +139,8 @@ and no line can run on the node itself (Proxmox doesn't quote a `pct exec` comma
 through `community.proxmox.proxmox_pct_remote` runs its later lines on the node). It waits for the first boot to
 finish before apt (Proxmox's Debian/Ubuntu images regenerate a shared snakeoil key in a first-boot job that apt's
 debconf lock makes fail; it regenerates the key if that job failed) and creates `/run/sshd` for socket-activated
-sshd (Ubuntu 24.04). Debian, Ubuntu and RHEL-family containers; run it again any time. Then add the container to
+sshd (Ubuntu 24.04), and masks the units a container fails on every boot (`files/lxc-known-failures.sh`). Debian,
+Ubuntu and RHEL-family containers; run it again any time. Then add the container to
 the inventory and check it with `ansible <name> -m ansible.builtin.ping`.
 
 ## Privileged → unprivileged LXC

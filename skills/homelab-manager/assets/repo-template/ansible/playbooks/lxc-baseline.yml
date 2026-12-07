@@ -76,6 +76,16 @@
       loop: "{{ hm_vmids }}"
       register: hm_baseline
 
+    # units a container fails on every boot (kernel mounts, auth-rpcgss-module): masked, so the container reports
+    # "running" and a real failure stands out (GitHub issue #285)
+    - name: Known container failures masked (files/lxc-known-failures.sh)
+      ansible.builtin.command:
+        argv: [pct, exec, "{{ item }}", --, /bin/sh, -s, fix]
+        stdin: "{{ lookup('ansible.builtin.file', 'files/lxc-known-failures.sh') }}"
+      loop: "{{ hm_vmids }}"
+      register: hm_known
+      changed_when: hm_known.stdout is search('(?m)^masked\t')
+
     - name: Root's console password (PKR_VAR_root_password_hash)
       ansible.builtin.command:
         argv: [pct, exec, "{{ item }}", --, chpasswd, -e]
@@ -89,9 +99,20 @@
         msg: >-
           {{ item.item }}: {{ (item.stdout_lines | default([]) | select('match', '^lxc-baseline: ') | list | last
                                | default('lxc-baseline: would run (check mode)'))[14:] }}{{
-             ', root password set' if root_password_hash | length > 0 and not ansible_check_mode else '' }}.
+             ', root password set' if root_password_hash | length > 0 and not ansible_check_mode else '' }}{{
+             (', ' ~ known | join(', ')) if known else '' }}.
           Next: add it to the inventory and reach it as {{ homelab.defaults.admin_user | default('root', true) }}
           (ansible <name> -m ansible.builtin.ping).
       loop: "{{ hm_baseline.results | default([]) }}"
       loop_control:
         label: "{{ item.item }}"
+      vars:
+        hm_tab: "\t"   # inside {{ }} Ansible keeps the backslash of '\t' (GitHub issue #262)
+        known: >-
+          {%- set out = [] -%}
+          {%- for l in hm_known.results | default([]) | selectattr('item', 'equalto', item.item)
+                       | map(attribute='stdout_lines') | first | default([]) | select -%}
+            {%- set f = l.split(hm_tab) -%}
+            {%- set _ = out.append(f[1] ~ (' masked' if f[0] == 'masked' else ' fails: ' ~ f[2] | default(''))) -%}
+          {%- endfor -%}
+          {{ out }}

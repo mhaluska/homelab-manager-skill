@@ -57,7 +57,7 @@
 # orphans (el_orphans, with clean_requirements_on_remove=False), swaps mailx for s-nail, deletes SHA-1 and EL8 GPG
 # keys and stale PowerTools/nsswitch copies, settles the known .rpmnew files (vimrc, sysconfig/sshd, LXC pam.d), marks
 # the tools in use (el_keep_packages) so autoremove keeps them, removes the EL8 Python for Ansible once nothing uses
-# it, and masks the kernel mounts an unprivileged container can't do. Every *.rpmnew/*.rpmsave is listed for
+# it, and masks the units a container fails on every boot (kernel mounts, auth-rpcgss-module; files/lxc-known-failures.sh). Every *.rpmnew/*.rpmsave is listed for
 # review (older ones marked); an sshd_config without the
 # EL9 Include is reported (el_sshd_config=rpmnew switches to the EL9 file when port, addresses and key settings
 # stay the same and it has no Match block; the EL8 values of the other login settings it would change, such as
@@ -1214,13 +1214,11 @@
       register: hm_el_oldpy
       changed_when: false
 
-    # an unprivileged container can't mount these; they fail on every boot and leave systemd "degraded"
-    - name: Kernel mounts that fail in an unprivileged container
-      ansible.builtin.shell: |
-        awk 'NR == 1 && !($1 == 0 && $2 == 0) { u = 1 } END { exit !u }' /proc/self/uid_map || exit 0
-        systemctl --failed --no-legend --plain 2>/dev/null | awk '{ print $1 }' |
-          grep -xE 'sys-kernel-(config|debug|tracing)[.]mount' || true
-      register: hm_lxc_mounts
+    # units that fail on every boot of a container and leave systemd "degraded": kernel mounts in an unprivileged one,
+    # auth-rpcgss-module with nfs-utils (GitHub issue #285)
+    - name: Known container failures (files/lxc-known-failures.sh)
+      ansible.builtin.script: files/lxc-known-failures.sh check
+      register: hm_lxc_known
       changed_when: false
       when: hm_el_method == 'distro-sync'
 
@@ -1318,14 +1316,11 @@
           register: hm_el_oldpy_removed
           when: hm_el_oldpy.stdout is search('(?m)^unused ')
 
-        - name: Kernel mounts masked (an unprivileged container can't mount them)
-          ansible.builtin.shell: |
-            systemctl mask $HM_UNITS
-            systemctl reset-failed $HM_UNITS
-          environment:
-            HM_UNITS: "{{ hm_lxc_mounts.stdout_lines | select | join(' ') }}"
+        - name: Known container failures masked
+          ansible.builtin.script: files/lxc-known-failures.sh fix
           register: hm_lxc_masked
-          when: hm_lxc_mounts.stdout | default('') | trim | length > 0
+          changed_when: hm_lxc_masked.stdout is search('(?m)^masked\t')
+          when: hm_lxc_known.stdout | default('') is search('(?m)^mask\t')
 
         - name: Packages still built for EL{{ hm_el_from }} after the clean-up
           ansible.builtin.script: tasks/el-upgrade.sh leftovers {{ hm_el_from }}
@@ -1743,11 +1738,15 @@
               {%- endif -%}
             {%- endfor -%}
             {{ out }}
-          lxc_mounts: >-
-            {{ ('masked (an unprivileged container cannot mount them): ' if hm_lxc_masked is changed
-                else 'failed, an unprivileged container cannot mount them: el_cleanup=true masks ')
-               ~ hm_lxc_mounts.stdout_lines | select | join(', ')
-               if hm_lxc_mounts.stdout | default('') | trim else 'none' }}
+          lxc_known_failures: >-
+            {%- set lines = (hm_lxc_masked.stdout_lines if hm_lxc_masked is changed
+                             else hm_lxc_known.stdout_lines | default([])) | select | map('split', hm_tab) | list -%}
+            {%- set out = [] -%}
+            {%- for f in lines -%}
+              {%- set _ = out.append(f[1] ~ ': ' ~ {'masked': 'masked', 'mask': 'fails on every boot, el_cleanup=true masks it',
+                                                    'node': 'fails'}[f[0]] | default(f[0]) ~ ' (' ~ f[2] | default('') ~ ')') -%}
+            {%- endfor -%}
+            {{ out if out else 'none' }}
           sshd_config: >-
             {{ 'includes sshd_config.d' if hm_sshd_include.rc == 0 else (hm_sshd_switched | default(
                'the EL8 file, without Include /etc/ssh/sshd_config.d/*.conf: the EL9 crypto policy drop-in is not '
