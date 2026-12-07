@@ -48,7 +48,10 @@ export PROXMOX_URL=https://192.0.2.10:8006/api2/json PROXMOX_USERNAME='ci@pve!ci
 check packer fmt -check -recursive "$REPO/packer"
 for dir in "$REPO"/packer/*/; do
   [ -n "$(ls "$dir"/*.pkr.hcl 2>/dev/null)" ] || continue
-  check packer init "$dir" >/dev/null
+  # quiet when it works, its own output (packer prints errors to stdout) when it fails; one retry for a network blip
+  if ! packer init "$dir" >"$WORK/packer-init.out" 2>&1 && ! packer init "$dir" >"$WORK/packer-init.out" 2>&1; then
+    cat "$WORK/packer-init.out" >&2; echo "FAILED: packer init $dir" >&2; fail=1
+  fi
   build_vars=(-var-file="$dir"site.pkrvars.hcl -var vm_id=9100 -var build_date=20260101)
   grep -q 'variable "base_vm_id"' "$dir"*.pkr.hcl && build_vars+=(-var base_vm_id=9000)
   vars=("$dir"distros/*.pkrvars.hcl)

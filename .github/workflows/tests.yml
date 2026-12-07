@@ -49,4 +49,7 @@ jobs:
           .github/galaxy_install.sh -r skills/homelab-manager/assets/repo-template/ansible/requirements.yml
 
       - name: Validate the scaffolded template
+        # packer init downloads plugins through the GitHub API: unauthenticated, runners share a 60/hour limit
+        env:
+          PACKER_GITHUB_API_TOKEN: ${{ github.token }}
         run: .github/validate_template.sh
