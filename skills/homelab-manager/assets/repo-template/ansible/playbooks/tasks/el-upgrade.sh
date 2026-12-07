@@ -783,6 +783,10 @@ leappfit() {   # FROM TO VENDOR EVR|-
   else   # the newest first; most releases are a step or two apart
     cands=$(dnf -q repoquery --qf '%{epoch}:%{version}-%{release}' "$pkg" 2>/dev/null | sed 's/^0://' | sort -urV |
             head -n 12 || true)
+    # the installed build too: an excludepkgs= in the repository hides it from repoquery (GitHub issue #266)
+    if [ -n "$have" ]; then
+      case " $(echo $cands) " in *" $have "*) ;; *) cands=$(printf '%s\n' $cands "$have" | sort -urV) ;; esac
+    fi
   fi
   t=$(mktemp -d "${HM_EL_TMP:-/tmp}/hm-el-leapp.XXXXXX")
   trap 'rm -rf "$t"' EXIT INT TERM

@@ -164,8 +164,12 @@
       check_mode: false
       when: hm_el_state != 'done'
 
+    # leapp's own packages don't count: the run installs the leapp build that reads the vendor's data, not always the
+    # newest (GitHub issue #266)
     - name: Pending updates of the current release
-      ansible.builtin.shell: dnf -q check-update 2>/dev/null | awk 'NF == 3 && $1 ~ /\./' | wc -l
+      ansible.builtin.shell: >-
+        dnf -q check-update --exclude='leapp-upgrade-*' --exclude='leapp-data-*' 2>/dev/null |
+        awk 'NF == 3 && $1 ~ /\./' | wc -l
       register: hm_pending
       changed_when: false
       check_mode: false
@@ -271,7 +275,7 @@
       when: hm_el_method == 'leapp' and hm_el_state == 'el8'
       block:
         - name: leapp installed?
-          ansible.builtin.command: rpm -q leapp-upgrade
+          ansible.builtin.command: rpm -q --qf '%{VERSION}-%{RELEASE}' leapp-upgrade-el{{ hm_el_from }}toel{{ target_release }}
           register: hm_leapp_installed
           changed_when: false
           failed_when: false
@@ -576,7 +580,8 @@
           sha1_signed_left_as_they_are: "{{ hm_el_hidden | map('join', ' ') | map('regex_replace', '^hidden ', '') | list }}"
           removed_before_the_upgrade: "{{ hm_el_hidden_rm }}"
           leapp: >-
-            {{ ('installed' if hm_leapp_installed.rc | default(1) == 0 else 'not installed: the run without --check installs ELevate')
+            {{ ('leapp-upgrade ' ~ hm_leapp_installed.stdout | trim ~ ' installed' if hm_leapp_installed.rc | default(1) == 0
+                else 'not installed: the run without --check installs ELevate')
                ~ ('; errors of the last report (its checks did not finish): ' ~ hm_leapp_errors | join(' | ')
                   if hm_leapp_errors | default([]) else '')
                ~ ('; inhibitors of the last report: ' ~ hm_leapp_inhibitors | join(' | ') if hm_leapp_inhibitors | default([]) else '')

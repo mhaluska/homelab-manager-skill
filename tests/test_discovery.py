@@ -1124,7 +1124,7 @@ case "$1" in list-units) printf '{rows}' ;; esac
         cleanup = pb[pb.index("    - name: Clean up (el_cleanup=true)"):]
         self.assertLess(cleanup.index("leappexclude fix"), cleanup.index("- name: Known orphans"))
 
-    def _leappfit(self, have="", pin="-", data="1.2.1"):
+    def _leappfit(self, have="", pin="-", data="1.2.1", hidden=False):
         """tasks/el-upgrade.sh leappfit with rpm and dnf stubbed: each build's rpm holds its repomaputils.py."""
         builds = {"1:0.25.0-2.el8.elevate.2": "2.0.0", "1:0.24.0-1.el8.elevate.5": "1.3.0",
                   "1:0.23.0-1.el8.elevate.1.1": "1.3.0", "1:0.22.0-3.el8.elevate.1": "1.2.1",
@@ -1148,7 +1148,7 @@ esac""",
             "dnf": f"""echo "dnf $*" >> {d}/log
 case "$*" in
   *"install leapp-data-rocky"*) echo '{{"version_format": "{data}", "mapping": []}}' > {root}/etc/leapp/files/repomap.json ;;
-  *repoquery*) printf '%s\\n' {" ".join(builds)} 0:0.16.0-6.el8_6.elevate.20 ;;
+  *repoquery*) printf '%s\\n' {"" if hidden else " ".join(builds)} 0:0.16.0-6.el8_6.elevate.20 ;;
   *download*) for a; do last=$a; done; dest=$(echo "$*" | sed 's/.*--destdir \\([^ ]*\\).*/\\1/')
               evr=${{last#leapp-upgrade-el8toel9-}}; [ -f "{rpms}/$evr" ] && cp "{rpms}/$evr" "$dest/x.rpm" ;;
 esac""",
@@ -1185,6 +1185,15 @@ esac""",
         self.assertEqual(out, "installed 1:0.21.0-5.el8.elevate.4 1.2.1")
         rc, out, log = self._leappfit(pin="1:0.25.0-2.el8.elevate.2")    # a pin that can't read the data
         self.assertEqual((rc, out), (3, "nomatch 1.2.1 1:0.25.0-2.el8.elevate.2=2.0.0"))
+        # excludepkgs= in [elevate] hides every build from repoquery: the installed one that reads the data is kept
+        rc, out, log = self._leappfit(have="1:0.22.0-3.el8.elevate.1", hidden=True)
+        self.assertEqual((rc, out, log), (0, "kept 1:0.22.0-3.el8.elevate.1 1.2.1", ["dnf -y install leapp-data-rocky"]))
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        # the build the run chose is not a pending EL8 update; the pre-flight queries the real package name
+        pending = pb[pb.index("- name: Pending updates of the current release"):][:400]
+        self.assertIn("--exclude='leapp-upgrade-*' --exclude='leapp-data-*'", pending)
+        self.assertIn("leapp-upgrade-el{{ hm_el_from }}toel{{ target_release }}", pb)
+        self.assertNotIn("rpm -q leapp-upgrade\n", pb)
 
     def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
