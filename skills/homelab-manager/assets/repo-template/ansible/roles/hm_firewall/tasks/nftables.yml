@@ -1,7 +1,7 @@
 # nftables: the rules live in the table `inet hm_firewall`, one file loaded with `nft -f` (the file deletes and
 # re-creates only that table). nftables.service is enabled for the next boot but never (re)started here: Debian's
 # /etc/nftables.conf starts with `flush ruleset`, which would drop the rules Docker or libvirt added. Where the
-# distribution ships no nftables service (openSUSE Leap), hm-firewall.service loads the rules file at boot instead.
+# distribution ships no nftables service (openSUSE Leap 15), hm-firewall.service loads the rules file at boot instead.
 - name: Directory of the rules file
   ansible.builtin.file:
     path: "{{ hm_firewall_nft_file | dirname }}"
@@ -41,7 +41,7 @@
   check_mode: false
   when: ansible_facts.service_mgr == 'systemd'
 
-- name: Without one, a unit of its own loads the rules file at boot (openSUSE Leap)
+- name: Without one, a unit of its own loads the rules file at boot (openSUSE Leap 15)
   ansible.builtin.copy:
     dest: /etc/systemd/system/hm-firewall.service
     owner: root
