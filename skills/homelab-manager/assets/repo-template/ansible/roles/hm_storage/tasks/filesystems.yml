@@ -1,5 +1,6 @@
 - name: The device is empty or has this file system
   ansible.builtin.include_tasks: signature.yml
+  when: not (ansible_check_mode and hm_storage_package is changed)   # the tools may not be there yet
   vars:
     hm_storage_dev: "{{ hm_storage_fs.dev }}"
     hm_storage_want: "{{ hm_storage_fs.fstype }}"

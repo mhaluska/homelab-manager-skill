@@ -4,7 +4,7 @@
   gather_facts: false
   tasks:
     - name: Mounts now
-      ansible.builtin.command: findmnt -rno TARGET,FSTYPE
+      ansible.builtin.command: awk '{print $2, $3}' /proc/self/mounts
       register: hm_storage_verify_mounts
       changed_when: false
 

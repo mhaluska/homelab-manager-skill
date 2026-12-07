@@ -43,6 +43,8 @@ hm_storage_lvm:
 - **Formatting**: before `mkfs` the device is probed (`blkid -p`, partitions with `lsblk`); any signature other than
   the requested file system (another file system, a partition table, an LVM or RAID member) stops the run with
   nothing changed. The same file system already there is left alone (idempotent); `resize: true` only grows it.
+  The probe needs util-linux's `blkid` (busybox's reads nothing): on Alpine the role installs `blkid` and `lsblk`,
+  and anywhere else without it the run stops.
 - **LVM**: a new physical volume must be empty; devices already in the group are kept (the module is never given a
   shorter list, so nothing is ever removed from a group). Logical volumes are created or grown (`shrink: false`,
   their file system grown with them); a smaller size is never applied. `state` on a logical volume is refused: removing one is a manual step with the user's

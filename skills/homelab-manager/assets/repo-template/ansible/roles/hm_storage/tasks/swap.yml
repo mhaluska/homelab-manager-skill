@@ -20,8 +20,8 @@
           memory). Change it by hand with the user's yes, or set size_mb to its size.
       when: hm_storage_swapfile.stat.exists and (hm_storage_swapfile.stat.size / 1048576) | int != hm_storage_swap.size_mb | int
 
-    - name: File system of the swap file's directory
-      ansible.builtin.command: findmnt -no FSTYPE -T {{ hm_storage_swap.file | dirname }}
+    - name: File system of the swap file's directory (its magic number, as busybox stat names few types)
+      ansible.builtin.command: stat -f -c %t {{ hm_storage_swap.file | dirname }}
       register: hm_storage_swap_fs
       changed_when: false
       check_mode: false
@@ -30,7 +30,7 @@
     - name: Create the swap file
       ansible.builtin.shell: |
         set -e
-        if [ '{{ hm_storage_swap_fs.stdout | default('') | trim }}' = btrfs ]; then
+        if [ '{{ hm_storage_swap_fs.stdout | default('') | trim }}' = 9123683e ]; then   # btrfs
           btrfs filesystem mkswapfile --size {{ hm_storage_swap.size_mb | int }}m '{{ hm_storage_swap.file }}'
         else
           fallocate -l {{ hm_storage_swap.size_mb | int }}M '{{ hm_storage_swap.file }}' 2>/dev/null \

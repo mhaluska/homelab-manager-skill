@@ -13,7 +13,8 @@ hm_storage_mounts_full: >-
   {%- endfor -%}
   {{ out }}
 hm_storage_needed: >-
-  {{ (hm_storage_packages.nfs if hm_storage_fstypes | select('match', '^nfs') | list | length > 0 else [])
+  {{ (hm_storage_os_tools | default([]) if (hm_storage_filesystems + hm_storage_lvm) | length > 0 else [])
+     + (hm_storage_packages.nfs if hm_storage_fstypes | select('match', '^nfs') | list | length > 0 else [])
      + (hm_storage_packages.cifs if hm_storage_fstypes | select('in', ['cifs', 'smb3']) | list | length > 0 else [])
      + (hm_storage_packages.lvm if hm_storage_lvm | length > 0 else [])
      + ((hm_storage_filesystems | map(attribute='fstype') | list

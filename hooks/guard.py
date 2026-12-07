@@ -2430,7 +2430,8 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
 REVIEWED_READ_SCRIPTS: dict[str, str] = {
     "c5c48fb46270fd3e0d04b5835d260723c6275b3e939bf615a46f1071655f6224": "roles/hm_firewall/tasks/main.yml: Firewall services active now",
     "b835008b63308817739d609e36c41ff3c8d9c57e447474d9ac37aee1327a2ecf": "roles/hm_hardening/tasks/ssh.yml: Accounts with a password and a login shell but no SSH key",
-    "b7d8c0cb755495da732fe83c05e3f24409963999d3b8ea1f6f5b1955f5b0331c": "roles/hm_storage/tasks/signature.yml: Signatures on {{ hm_storage_dev }}",
+    "7c9ed1bb1d977b7b8e8cc5459ced9b00eddc34a3cd1f566607a2ff423588be5a": "roles/hm_storage/tasks/signature.yml: Signatures on {{ hm_storage_dev }}",
+    "e80db1ab43dac63d9859cf289febfa390e53c12ed11cfb04dda45cf6ecd9685e": "roles/hm_storage/tasks/mounts.yml: Mount points in use now (from /proc, as Alpine has no findmnt by default)",
 }
 ROUTEROS_COMMAND_PLAYBOOK = "playbooks/routeros-command.yml"   # its routeros_commands are checked (routeros_play_read)
 

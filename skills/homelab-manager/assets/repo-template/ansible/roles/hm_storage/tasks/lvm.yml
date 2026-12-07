@@ -9,6 +9,7 @@
 
 - name: Each new device is empty
   ansible.builtin.include_tasks: signature.yml
+  when: not (ansible_check_mode and hm_storage_package is changed)   # the tools may not be there yet
   loop: "{{ hm_storage_vg.pvs | default([]) }}"
   loop_control:
     loop_var: hm_storage_dev

@@ -4,3 +4,6 @@ hm_storage_packages:
   cifs: [cifs-utils]
   lvm: [lvm2]
   fs: {ext2: [e2fsprogs], ext3: [e2fsprogs], ext4: [e2fsprogs], xfs: [xfsprogs], btrfs: [btrfs-progs]}
+# util-linux's blkid and lsblk read what is on a device: busybox's blkid ignores -p/-o and reports nothing, which
+# would make a device holding data look empty
+hm_storage_os_tools: [blkid, lsblk]

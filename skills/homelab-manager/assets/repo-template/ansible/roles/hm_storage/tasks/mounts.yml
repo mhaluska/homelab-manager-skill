@@ -24,8 +24,8 @@
     label: "{{ item.path }}"
   no_log: true
 
-- name: Mount points in use now
-  ansible.builtin.command: findmnt -rno TARGET
+- name: Mount points in use now (from /proc, as Alpine has no findmnt by default)
+  ansible.builtin.command: awk '{gsub(/\\040/, " ", $2); print $2}' /proc/self/mounts
   register: hm_storage_mounted
   changed_when: false
   check_mode: false
