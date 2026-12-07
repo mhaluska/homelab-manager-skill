@@ -25,7 +25,7 @@ shown first and runs only after your yes; the skill's guard asks for the risky o
 5. OpenTofu state: S3 backend → `python3 $HM/scripts/tofu_init.py` finds it; local state → restore
    `~/.local/share/homelab/tofu-state/` from the Mac's backup, else "A lost OpenTofu state" below.
 6. Check: `check_env.py --keychain`, `proxmox_inventory.py`, `tofu plan` in each environment (expect no changes),
-   `ansible-playbook playbooks/ping.yml`.
+   `ansible-playbook ansible/playbooks/ping.yml`.
 7. Revoke what the lost Mac held, even though its keychain is encrypted: the old Proxmox tokens
    (`pveum user token remove homelab@pve <tokenid>` once the new ones work), the GitHub CLI login (github.com →
    Settings → Applications → Authorized OAuth Apps: revoke GitHub CLI, then `gh auth login` again), S3 keys, BMC

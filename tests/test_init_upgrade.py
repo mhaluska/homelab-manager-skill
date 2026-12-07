@@ -340,6 +340,59 @@ test-old is not in OpenTofu.
 """
 
 
+class RootAnsibleCfgTests(unittest.TestCase):
+    """The repository root's ansible.cfg, made from ansible/ansible.cfg (GitHub issue #284)."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        sys.path.insert(0, str(SCRIPTS))
+        import init_repo
+        self.ir = init_repo
+
+    def test_template_matches_its_ansible_cfg(self):
+        t = self.ir.TEMPLATE
+        self.assertEqual((t / "ansible.cfg").read_text(), self.ir.root_ansible_cfg((t / "ansible/ansible.cfg").read_text()))
+        text = (t / "ansible.cfg").read_text()
+        for line in ("inventory = ansible/inventory/managed", "roles_path = ansible/roles",
+                     "callback_plugins = ansible/callback_plugins", "collections_path = ansible/collections",
+                     "forks = 10", "pipelining = True"):
+            self.assertIn(line + "\n", text)
+        self.assertEqual(self.ir.root_ansible_cfg("log_path = /var/log/a\nroles_path = roles:~/r:$X/r:./more\n"
+                                                  "inventory=inv/a,inv/b ; mine\n").split("\n", 2)[2],
+                         "log_path = /var/log/a\nroles_path = ansible/roles:~/r:$X/r:ansible/more\n"
+                         "inventory=ansible/inv/a,ansible/inv/b ; mine\n")
+
+    @unittest.skipUnless(shutil.which("ansible-config"), "needs ansible")
+    def test_scaffold_runs_playbooks_from_the_root(self):
+        r = run("init_repo.py", str(self.d), "--components", "ansible", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.d / "ansible.cfg").is_file())
+        out = subprocess.run(["ansible-config", "dump", "--only-changed"], cwd=self.d, capture_output=True, text=True,
+                             timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}).stdout
+        self.assertRegex(out, r"(?m)^DEFAULT_HOST_LIST\(\S*/ansible\.cfg\) = \['\S*/ansible/inventory/managed'\]$")
+        self.assertRegex(out, r"(?m)^DEFAULT_ROLES_PATH\(\S*/ansible\.cfg\) = \['\S*/ansible/roles'\]$")
+
+    def test_sync_adds_and_follows_ansible_cfg(self):
+        run("init_repo.py", str(self.d), "--components", "ansible,discovery", cwd=self.d)
+        (self.d / "ansible.cfg").unlink()                       # a repository from before 0.78.0
+        cfg = self.d / "ansible/ansible.cfg"
+        cfg.write_text(cfg.read_text().replace("forks = 10", "forks = 4\nvault_password_file = .vault-pass"))
+        out = run("init_repo.py", str(self.d), "--sync-managed", cwd=self.d).stdout
+        self.assertIn("add ansible.cfg (made from ansible/ansible.cfg", out)
+        root = (self.d / "ansible.cfg").read_text()
+        self.assertIn("forks = 4\nvault_password_file = ansible/.vault-pass\n", root)      # the repo's own settings
+        self.assertNotIn("ansible.cfg", " ".join(l for l in out.splitlines() if "lacks" in l or "missing" in l))
+        cfg.write_text(cfg.read_text().replace("forks = 4", "forks = 6"))
+        out = run("init_repo.py", str(self.d), "--sync-managed", cwd=self.d).stdout
+        self.assertIn("update ansible.cfg (it follows ansible/ansible.cfg)", out)
+        self.assertIn("forks = 6\n", (self.d / "ansible.cfg").read_text())
+        (self.d / "ansible.cfg").write_text("[defaults]\ninventory = mine\n")   # the user's own: left alone
+        out = run("init_repo.py", str(self.d), "--sync-managed", cwd=self.d).stdout
+        self.assertNotIn("ansible.cfg", out)
+        self.assertEqual((self.d / "ansible.cfg").read_text(), "[defaults]\ninventory = mine\n")
+
+
 class UpgradeTests(unittest.TestCase):
     """Repos set up before 0.6.0 tracked homelab problems in ISSUES.md; --sync-managed migrates them."""
 

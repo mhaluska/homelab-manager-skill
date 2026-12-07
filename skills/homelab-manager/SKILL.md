@@ -11,6 +11,8 @@ replies short, lead with the outcome, and put long output in files (`discovery/`
 `HM` below is this skill's base directory (shown when the skill loads); write it out as that absolute path. Run one
 script per Bash call, `python3 $HM/scripts/<name>.py` (Python 3 stdlib only), with no `HM=…;`, `cd … &&`, `| tail`
 or heredocs, and `git -C <repo>`: prompt rules match only simple commands (references/security.md).
+Run everything from the repository root, playbooks too: `ansible-playbook ansible/playbooks/<x>.yml …` (the root
+`ansible.cfg` names the inventory; `init_repo.py --sync-managed` adds it to older repositories).
 
 ## 1. Orient first (every request)
 

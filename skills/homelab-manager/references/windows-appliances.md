@@ -36,7 +36,7 @@ Add the NAS to the `qnap` group (child of `appliances`, `group_vars/qnap.yml`) w
 administrator as `ansible_user` (SSH must be enabled in QTS; Container Station needs an administrator).
 QTS has no Python Ansible can use and its tools are off the default PATH: only `ansible.builtin.raw`, no facts.
 Never configure QTS from Ansible or over SSH: its UI owns the configuration.
-- Containers: `ansible-playbook playbooks/qnap-containers.yml` (read-only) finds Container Station under
+- Containers: `ansible-playbook ansible/playbooks/qnap-containers.yml` (read-only) finds Container Station under
   `/share/*/.qpkg/container-station` (`qnap_container_station` when it is elsewhere) and lists its LXD
   instances and Docker containers into `discovery/qnap-containers.json`, the layout of `containers.json`
   (references/discovery.md, Containers). The drift report lists those addresses as containers.
@@ -204,7 +204,7 @@ Read-only health and firmware from this Mac over HTTPS; no ipmitool, no SSH into
 3. Add the BMCs to the `bmc` group (child of `appliances`) in hosts.yml, `ansible_host` = address. OVERVIEW.md
    lists them as server hardware next to their server: name a BMC `bmc-<host>`, `<host>-bmc` or `<host>-ipmi`,
    or set the host var `bmc_of: <host>` (the Proxmox node or inventory host it manages).
-4. `with_secrets.py bmc -- ansible-playbook playbooks/bmc-info.yml` → `discovery/bmc.json` (model, power
+4. `with_secrets.py bmc -- ansible-playbook ansible/playbooks/bmc-info.yml` → `discovery/bmc.json` (model, power
    state, health, BIOS and BMC firmware, CPUs/RAM, power draw, hottest sensor, PSUs, components not OK).
    Self-signed certificates are accepted (`bmc_validate_certs: false` in group_vars/bmc.yml); set true once
    the CA is trusted. The playbook reads one Redfish category at a time: a category the BMC refuses (iLO 4
@@ -236,7 +236,7 @@ on the next provision, so never configure them over SSH or with Ansible modules.
      keeps only the device fields the Integration API reports (no device keys).
 2. Devices (optional): add them to the `unifi` group (child of `appliances`) with the SSH user from the
    controller's device authentication settings. Only `ansible.builtin.raw` works (no Python on the device).
-3. `with_secrets.py unifi-api -- ansible-playbook playbooks/unifi-info.yml` (`login`: `with_secrets.py unifi --`)
+3. `with_secrets.py unifi-api -- ansible-playbook ansible/playbooks/unifi-info.yml` (`login`: `with_secrets.py unifi --`)
    → `discovery/unifi.json` (controller version, sites, devices with model, firmware, state, IP) and each SSH
    device's status.
 4. Changes (adoption, `set-inform`, firmware upgrades, factory reset, port or WLAN settings) go through the
@@ -357,7 +357,7 @@ the REST address is the host var `routeros_api_host`, else `ansible_host`.
 Setup, once per device, with the user's yes: two keychain secrets of kind `user_password` (`routeros-ro`,
 `routeros-rw`, value `user:password`, 12+ characters of letters, digits and `._-+=@#%^&*!,:`; one pair serves every
 device, or host vars `routeros_api_ro`/`_rw` name others), then
-`with_secrets.py routeros-ro routeros-rw -- ansible-playbook playbooks/routeros-api-setup.yml -l <host> --check`
+`with_secrets.py routeros-ro routeros-rw -- ansible-playbook ansible/playbooks/routeros-api-setup.yml -l <host> --check`
 and the same with `-e homelab_read_only=false`. It creates groups `hm-api-read` (read, api, rest-api) and
 `hm-api-write` (also write, policy, sensitive, test, reboot, ftp: backup, restore and user paths need them; no
 ssh, winbox, web or local, so the user can't log in interactively) and the two users; makes a CA and a server

@@ -53,7 +53,7 @@ never values). Run it after setup, after macOS updates, and whenever a secret re
 ## Security audit ("run a security audit")
 
 Read-only by default; report findings with severity and a proposed fix, change nothing until approved.
-1. **Linux hosts**: `ansible-playbook playbooks/security-audit.yml [-e target=site_<name>]` (reads only, also in
+1. **Linux hosts**: `ansible-playbook ansible/playbooks/security-audit.yml [-e target=site_<name>]` (reads only, also in
    `--check`) writes `discovery/security.json`: `sshd -T`, accounts with a password or none (names only), NOPASSWD
    sudo, host firewall, automatic updates, listeners, Samba shares, NFS exports, containers, tunnel clients; on a
    Proxmox Backup Server its ACL, user and token ids with their enable flags and the datastore names; on a Proxmox
@@ -110,7 +110,7 @@ Read-only by default; report findings with severity and a proposed fix, change n
    above it and keeps the whole earlier file below the marker under `## Earlier report (kept by --adopt)`; later
    runs merge as usual. With the user, move what still holds into `## Follow-up` or under its finding.
 
-**Keys only** (`ssh-password-auth`, with the user's yes): `ansible-playbook playbooks/ssh-keys-only.yml -e
+**Keys only** (`ssh-password-auth`, with the user's yes): `ansible-playbook ansible/playbooks/ssh-keys-only.yml -e
 target=<host|group> --check --diff`, then without `--check`. It writes `/etc/ssh/sshd_config.d/00-keys-only.conf`
 (sshd takes the first value it reads, so it wins over FreeIPA's `04-ipa.conf` and cloud-init's `50-*.conf`), or the
 same lines at the top of `sshd_config` where there is no `sshd_config.d` (EL8, OpenSSH 8.0), including
@@ -125,7 +125,7 @@ it deletes `/run/sshd` under the running sshd and new logins fail. Then re-colle
 
 **Other sshd settings** (`ssh-x11-forwarding`, `ssh-empty-passwords`, …; with the user's yes): put them in
 `sshd_settings` in group_vars or host_vars (`sshd_settings: {X11Forwarding: "no"}`: the drop-in holds exactly that map,
-so keep it there rather than only in `-e`), then `ansible-playbook playbooks/sshd-settings.yml -e target=<host|group>
+so keep it there rather than only in `-e`), then `ansible-playbook ansible/playbooks/sshd-settings.yml -e target=<host|group>
 --check --diff` and without `--check`. Same safe path as keys only (tasks/sshd-dropin.yml): the drop-in
 `01-homelab-settings.conf`, read before the distribution's files — on EL9/EL10 `50-redhat.conf` sets `X11Forwarding
 yes`, so editing sshd_config (or a tool such as Rudder that edits only it) changes nothing there. Values as `sshd -T`

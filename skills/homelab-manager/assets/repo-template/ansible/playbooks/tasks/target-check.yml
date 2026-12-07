@@ -1,5 +1,5 @@
 # A play, imported first by every playbook that takes -e target (GitHub issue #281): without it, a run with no
-# inventory (ansible-playbook started outside ansible/, so ansible.cfg isn't read) or a target that matches no host
+# inventory (ansible-playbook started where no ansible.cfg names it) or a target that matches no host
 # prints "skipping: no hosts matched" and exits 0, as if it had worked.
 #   - name: The target matches a host
 #     import_playbook: tasks/target-check.yml
@@ -24,8 +24,9 @@
           - target is not defined or hm_target_hosts | length > 0
           - target is not defined or ansible_limit is not defined or hm_target_limited | length > 0
         fail_msg: >-
-          {{ "No inventory was parsed: run ansible-playbook from the repository's ansible/ directory (its
-          ansible.cfg names the inventory), or pass -i." if groups['all'] | length == 0
+          {{ "No inventory was parsed: run ansible-playbook from the repository root (ansible-playbook
+          ansible/playbooks/<x>.yml; its ansible.cfg comes with init_repo.py --sync-managed) or from ansible/, or
+          pass -i." if groups['all'] | length == 0
           else ('This playbook needs -e target=<host or group>' ~ ('; -l only narrows a target' if ansible_limit
                 is defined else '') ~ '.') if target is not defined
           else ("-e target=" ~ target ~ " matches no host in the inventory (a typo?).") if hm_target_any | length == 0

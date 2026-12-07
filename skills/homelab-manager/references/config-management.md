@@ -62,8 +62,8 @@ mentions is `none`, so a new repo changes nothing until the user hands classes t
 
 ```bash
 python3 $HM/scripts/config_plan.py [--target GROUP] [-l HOST] [--tags users,time]   # check mode: plan + compliance
-ansible-playbook playbooks/config.yml -l <host> [--tags <class>]                     # one host first (approval)
-ansible-playbook playbooks/config.yml [--tags <class>] -e config_serial=2           # then the rest in batches
+ansible-playbook ansible/playbooks/config.yml -l <host> [--tags <class>]                     # one host first (approval)
+ansible-playbook ansible/playbooks/config.yml [--tags <class>] -e config_serial=2           # then the rest in batches
 ```
 `config_plan.py` prints hosts × classes with what each would change (task, loop items, files from the diff), risky
 classes marked, the classes another tool owns, errors and unreachable hosts, and the rollout command. Show it to

@@ -60,9 +60,9 @@ Debian 10). `check_env.py` flags hosts in EL8-named groups without an interprete
 ## Running playbooks
 
 ```bash
-ansible-playbook playbooks/<play>.yml --syntax-check
-ansible-playbook playbooks/<play>.yml -e target=<group> --check --diff     # dry run
-ansible-playbook playbooks/<play>.yml -e target=<group>                    # real run
+ansible-playbook ansible/playbooks/<play>.yml --syntax-check
+ansible-playbook ansible/playbooks/<play>.yml -e target=<group> --check --diff     # dry run
+ansible-playbook ansible/playbooks/<play>.yml -e target=<group>                    # real run
 ```
 - Always `--check --diff` first for changes and show the user the summary (hosts × changed tasks).
   Some tasks can't run in check mode (they depend on earlier changes): say so.

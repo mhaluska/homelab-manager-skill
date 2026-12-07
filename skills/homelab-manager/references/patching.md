@@ -3,9 +3,8 @@
 ## "Find systems missing security updates" (read-only)
 
 ```bash
-cd ansible                                                         # a call of its own, once
-ansible-playbook playbooks/check-updates.yml                       # Linux, Windows, QNAP
-ansible-playbook playbooks/check-updates.yml -e target=rocky       # subset (prefer this to -l; both write)
+ansible-playbook ansible/playbooks/check-updates.yml               # Linux, Windows, QNAP (from the repository root)
+ansible-playbook ansible/playbooks/check-updates.yml -e target=rocky   # subset (prefer this to -l; both write)
 ```
 `target` scopes every play: Linux checks skip its windows/appliances/qnap hosts, Windows and QNAP checks run only on
 its windows/qnap hosts (`-e windows_target=…` / `-e qnap_target=…` override that). A host list works with
@@ -103,7 +102,7 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    `dnf mark install` to take them off the list. check-updates also shows `config_leftovers`; offer `-e purge=true` only when the
    user wants the configuration of removed Debian packages gone as well.
 4. Approval (the guard asks for any patch run outside `--check`).
-5. Run: `ansible-playbook playbooks/patch-linux.yml -e target=<group> [-e security_only=true]`.
+5. Run: `ansible-playbook ansible/playbooks/patch-linux.yml -e target=<group> [-e security_only=true]`.
    Windows, appliances and qnap hosts in the target are left out (as in the `dist-upgrade-*.yml` playbooks).
    The playbook stops on the first failure (`max_fail_percentage: 0`) and checks failed
    systemd units and `health_services` after each host. A unit counts only when it failed after the update
@@ -192,7 +191,7 @@ below); Synology (Docker only) is not covered: use its Snapshot Replication. A r
 `playbooks/dist-upgrade-debian.yml`, one release per run, one host at a time. An end-of-life release (the security
 audit's `os-eol-*` and `os-standard-ended-*` findings name them) first gets a plan the user agrees to: which hosts, in which order (a jump host or one with central authentication last),
 when (the services on it are down during the upgrade and the reboot).
-1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-debian.yml -e target=<host>
+1. Pre-flight, read-only: `ansible-playbook ansible/playbooks/dist-upgrade-debian.yml -e target=<host>
    -e target_release=<next codename> -e hm_scripts=$HM/scripts --check`. It refuses a release that isn't the
    next one, Ubuntu, Proxmox nodes, short space (`dist_upgrade_min_free_mb`, default 2000 on / and /var),
    pending updates of the current release (patch-linux.yml first), `dpkg --audit` problems, held packages
@@ -255,7 +254,7 @@ the order and time with the user as for Debian. Ubuntu decides the next release:
 one `do-release-upgrade -c` offers. With `Prompt=lts` (the default; the playbook sets it) that is the next LTS,
 offered only from its first point release (24.04.1): before that, wait, don't force it with `-d`.
 `allow_non_lts=true` (`Prompt=normal`) allows an interim release, only when the user wants one.
-1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-ubuntu.yml -e target=<host>
+1. Pre-flight, read-only: `ansible-playbook ansible/playbooks/dist-upgrade-ubuntu.yml -e target=<host>
    -e target_release=<codename> -e hm_scripts=$HM/scripts --check`. It refuses Debian, Proxmox nodes, a missing
    `do-release-upgrade`, short space (`dist_upgrade_min_free_mb`, default 3000), pending updates, `dpkg --audit`
    problems, held packages (`held_ok=true`), a failing `sshd -t`, and, when `Prompt` already has the value the
@@ -282,7 +281,7 @@ offered only from its first point release (24.04.1): before that, wait, don't fo
 time with the user as for Debian. RHEL (subscription repositories) is refused: Red Hat's own leapp. An LXC
 container gets `dnf --allowerasing distro-sync` (leapp needs its own kernel and bootloader); a VM gets
 leapp/ELevate. Every option is listed in the playbook's header.
-1. Pre-flight, read-only: `ansible-playbook playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9
+1. Pre-flight, read-only: `ansible-playbook ansible/playbooks/dist-upgrade-el.yml -e target=<host> -e target_release=9
    -e hm_scripts=$HM/scripts --check` (`hm_scripts` also gives it the EL9 module streams' support dates). It
    refuses other distributions, short space, pending updates, `dnf check` problems, version locks and a failing
    `sshd -t`. The space a container needs comes from the conflict test: the download plus what the packages grow
@@ -399,7 +398,7 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
 2. Approval for the node and the plan.
 3. Upgrade only (guests keep running), reports `reboot_needed` and the plan as `planned_migrate` /
    `planned_ha` / `planned_stop` (`migrated`, `ha` and `stopped_and_restored` stay empty: nothing moved):
-   `ansible-playbook playbooks/patch-proxmox-node.yml -e proxmox_patch_node=<host>`
+   `ansible-playbook ansible/playbooks/patch-proxmox-node.yml -e proxmox_patch_node=<host>`
    It also reports `new_failed_units`: systemd units that failed only after the upgrade (tasks/failed-units.yml,
    the same check as patch-linux.yml). Tell the user and look at `journalctl -u <unit>` before any reboot.
    `new_failed_disabled` lists new failed units that are disabled (the upgrade started a unit nobody uses, e.g. an
@@ -423,7 +422,7 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
    once it is fixed, or the user accepts it, run again with `-e failed_units_accept=<unit>,<unit>`. After the
    reboot the units are compared again; one that fails then (`failed_after_reboot`) fails the run only at the end,
    after the guests are back.
-5. Re-check the node: `ansible-playbook playbooks/check-updates.yml -e target=<host>` (the playbook doesn't update
+5. Re-check the node: `ansible-playbook ansible/playbooks/check-updates.yml -e target=<host>` (the playbook doesn't update
    `discovery/updates.json`). Not `ssh_probe.py`: it is for onboarding and reads only OS facts (a managed host by
    its inventory name when those are needed).
 6. Report: migrated, stopped/restored, still pending. Commit `discovery/pve-patch.json` and `discovery/updates.json`.
@@ -452,7 +451,7 @@ repair required!`) and every guest on it was down until restored from backup (Gi
 Search: check-updates.yml (read-only). Install: `playbooks/patch-windows.yml` (`ansible.windows.win_updates`),
 always one host at a time, stopping at the first failure, so domain controllers and clustered roles never restart
 together. Only the target's hosts in the `windows` group are patched; a run without `-e target` does nothing.
-1. Show what would be installed: `ansible-playbook playbooks/patch-windows.yml -e target=<group|host> --check`
+1. Show what would be installed: `ansible-playbook ansible/playbooks/patch-windows.yml -e target=<group|host> --check`
    (searches only: no download, install or snapshot). Report per host: the update titles, the count.
 2. Plan for the user: the categories (default `SecurityUpdates,CriticalUpdates`; `-e categories=…` takes any
    win_updates category, e.g. `UpdateRollups`), the reboot policy (default none: `reboot_pending` is reported;

@@ -190,7 +190,7 @@ references/ansible.md step 3–4); a full scan never edits the inventory.
 
 Proxmox only knows its guests; services in containers are invisible to it. When a scan finds a Linux host with
 no Proxmox guest behind it, or the user asks what runs in containers:
-- Linux hosts in the inventory: `ansible-playbook playbooks/docker-containers.yml [-e target=…]` (read-only)
+- Linux hosts in the inventory: `ansible-playbook ansible/playbooks/docker-containers.yml [-e target=…]` (read-only)
   → `discovery/containers.json`: per host the runtimes (Docker, Podman), Kubernetes (k3s, k0s, kubelet,
   microk8s) and each container's image, state, restart policy, network mode, addresses, published ports,
   compose project (with its working directory and config files) and auto-update label. Any target leaves out
@@ -210,7 +210,7 @@ no Proxmox guest behind it, or the user asks what runs in containers:
   `docker compose -f <compose_config_files…> <cmd> <service>` in `compose_working_dir` (`podman-compose` for
   Podman), never plain `docker start/stop/rm/run` — those drift from the Compose file and the next `up` undoes
   them. Name the working directory and config files when reporting a finding on such a container.
-- QNAP NAS in the `qnap` group: `ansible-playbook playbooks/qnap-containers.yml` (read-only) →
+- QNAP NAS in the `qnap` group: `ansible-playbook ansible/playbooks/qnap-containers.yml` (read-only) →
   `discovery/qnap-containers.json`, Container Station's LXD and Docker in the same layout
   (references/windows-appliances.md, QNAP NAS).
 - Synology NAS in the `synology` group: `synology_api.py info` (DSM Web API, read-only) →

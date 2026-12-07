@@ -65,7 +65,7 @@ COMPONENTS = {
     "templates": ("VM templates from official cloud images, built with Packer", ["proxmox"],
                   ["packer/", "docs/templates.md"]),
     "ansible": ("Configuration management and patching with Ansible (Linux)", [],
-                ["ansible/ansible.cfg", "ansible/callback_plugins/", "ansible/requirements.yml",
+                ["ansible/ansible.cfg", "ansible.cfg", "ansible/callback_plugins/", "ansible/requirements.yml",
                  "ansible/inventory/managed/hosts.yml",
                  "ansible/inventory/managed/group_vars/all.yml", "ansible/playbooks/ping.yml",
                  "ansible/playbooks/check-updates.yml", "ansible/playbooks/patch-linux.yml",
@@ -124,7 +124,19 @@ HISTORY = HERE.parent / "assets" / "template-history.json"
 # Permission rule kinds merged into an existing repo's .claude/settings.json: they only tighten. allow rules go in
 # only at setup of a new repo (no homelab.yaml yet); later only with the user's yes (GitHub issue #157).
 TIGHTENING = ("deny", "ask")
-NEVER_REPLACE = {"homelab.yaml", ".claude/settings.json", "skill_issues.md", "docs/proxmox-tokens.md"}
+NEVER_REPLACE = {"homelab.yaml", ".claude/settings.json", "skill_issues.md", "docs/proxmox-tokens.md",
+                 "ansible.cfg"}   # made from ansible/ansible.cfg by --sync-managed (root_ansible_cfg)
+# The repository root's ansible.cfg (GitHub issue #284): ansible/ansible.cfg with its relative paths prefixed by ansible/,
+# so `ansible-playbook ansible/playbooks/<x>.yml` works from the root, where the scripts run. Ansible reads only
+# ./ansible.cfg (no include) and resolves relative paths against the file that sets them.
+ROOT_CFG_MARK = "# Made from ansible/ansible.cfg by homelab-manager"
+ROOT_CFG_HEAD = (ROOT_CFG_MARK + " (init_repo.py --sync-managed keeps it in step): edit that file, not this one.\n"
+                 "# It lets ansible-playbook run from the repository root: ansible-playbook ansible/playbooks/<x>.yml\n")
+CFG_PATH_KEYS = {"inventory", "roles_path", "collections_path", "collections_paths", "callback_plugins",
+                 "action_plugins", "cache_plugins", "connection_plugins", "filter_plugins", "inventory_plugins",
+                 "lookup_plugins", "strategy_plugins", "test_plugins", "vars_plugins", "library", "module_utils",
+                 "vault_password_file", "log_path", "private_key_file", "fact_caching_connection",
+                 "retry_files_save_path", "playbook_dir"}
 OLD_CLAUDE_RULE = re.compile(r"^- Record problems you find.*?(?=^\S|\Z)", re.M | re.S)       # until 0.5.2
 NEW_CLAUDE_RULE = re.compile(r"^- Homelab problems .*?(?=^\S|\Z)", re.M | re.S)
 OLD_README_ROW = re.compile(r"^\| `ISSUES\.md` \| Problems found while managing the homelab.*$", re.M)  # until 0.5.2
@@ -284,6 +296,40 @@ def missing_templates(target: Path, skip: set[str]) -> list[str]:
     return out
 
 
+def root_ansible_cfg(text: str) -> str:
+    """The root ansible.cfg made from ansible/ansible.cfg's text: relative paths of path settings get ansible/ in front
+    (each element of a , or : list); absolute ones, ~ and $VARS stay as they are."""
+    def one(v: str) -> str:
+        v = v.strip()
+        return v if not v or v[0] in "/~$" else "ansible/" + v.removeprefix("./")
+    out = []
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"^([ \t]*)([A-Za-z_]+)([ \t]*[=:][ \t]*)(.*?)([ \t]*(?:[;#].*)?)(\r?\n?)$", line)
+        if m and m.group(2).lower() in CFG_PATH_KEYS and m.group(4):
+            sep = "," if "," in m.group(4) else ":"
+            line = m.group(1) + m.group(2) + m.group(3) + sep.join(one(x) for x in m.group(4).split(sep)) \
+                + m.group(5) + m.group(6)
+        out.append(line)
+    return ROOT_CFG_HEAD + "".join(out)
+
+
+def _root_cfg_step(target: Path) -> tuple[str, callable] | None:
+    """Add or update the root ansible.cfg made from ansible/ansible.cfg (GitHub issue #284); one the user wrote (without
+    the mark) stays."""
+    src, dst = target / "ansible" / "ansible.cfg", target / "ansible.cfg"
+    if not src.is_file() or not wanted("ansible.cfg", current_components(target) or list(COMPONENTS)):
+        return None
+    new = root_ansible_cfg(src.read_text(errors="replace"))
+    if dst.exists() and (not dst.is_file() or ROOT_CFG_MARK not in dst.read_text(errors="replace")[:400]
+                         or dst.read_text(errors="replace") == new):
+        return None
+    def write():
+        hmlib.atomic_write(dst, new)
+    return (("update ansible.cfg (it follows ansible/ansible.cfg)" if dst.exists() else
+             "add ansible.cfg (made from ansible/ansible.cfg: ansible-playbook ansible/playbooks/<x>.yml works from the "
+             "repository root)"), write)
+
+
 def upgrades(target: Path) -> list[tuple[str, callable]]:
     """Changes that bring a repo set up by an older plugin version in line with this one: [(description, apply)]."""
     out = []
@@ -308,6 +354,9 @@ def upgrades(target: Path) -> list[tuple[str, callable]]:
             (target / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(TEMPLATE / rel, target / rel)
         out.append((f"add {rel} ({by} includes it, the repo lacks it)", add))
+    step = _root_cfg_step(target)
+    if step:
+        out.append(step)
     first = len(out)
     for src in template_files():
         rel = src.relative_to(TEMPLATE).as_posix()

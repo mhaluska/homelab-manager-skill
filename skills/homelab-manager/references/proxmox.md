@@ -146,7 +146,7 @@ the inventory and check it with `ansible <name> -m ansible.builtin.ping`.
 
 The fix for the audit's `lxc-privileged-<vmid>`. `pct restore --unprivileged 1` is one command; the work is in what
 it breaks. Every step that changes something needs the user's yes; downtime for the container's services.
-1. **Inputs**, read-only: `ansible-playbook playbooks/lxc-unprivileged-check.yml -e proxmox_node=<node> -e
+1. **Inputs**, read-only: `ansible-playbook ansible/playbooks/lxc-unprivileged-check.yml -e proxmox_node=<node> -e
    vmid=<vmid>` (container running). Save its output: Docker networks are lost with an old Docker directory.
 2. **Plan** from it, with the user:
    - NFS/CIFS mounted inside: an unprivileged container can't. The node mounts the share (its fstab) and passes it in
