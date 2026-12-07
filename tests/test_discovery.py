@@ -1033,6 +1033,50 @@ case "$1" in list-units) printf '{rows}' ;; esac
         self.assertGreater(drop, pb.index("tasks/el-upgrade.sh releasepkgs"))
         self.assertGreater(drop, pb.index("- name: After an EL release upgrade"))
 
+    def test_el_upgrade_release_packages_before_the_sync(self):  # GitHub issue #266: zabbix-release 7.2 el9 replaced
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        prepare = script.read_text()
+        prepare = prepare[prepare.index("\nprepare() {"):prepare.index("\nsync() {")]
+        # after the swap and the rewrite, so distro-sync finds no EL8 release package to upgrade; files stay
+        self.assertGreater(prepare.index('rel=$(releasepkgs "$from"'), prepare.index("rewrite_file"))
+        self.assertIn("rpm -e --justdb --nodeps $rel", prepare)
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        pre = pb[:pb.index("- name: Containers only")]
+        self.assertIn("tasks/el-upgrade.sh releasepkgs {{ hm_el_from }}\n          register: hm_el_relpkgs_before", pre)
+        self.assertIn("release_packages_dropped:", pre)
+        # the after-steps compare the repository URLs with the backup's, the EL8 → EL9 rewrite aside
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        old, now = d / "old/etc/yum.repos.d", d / "root/etc/yum.repos.d"
+        for p in (old, now, d / "bin", d / "tmp"):
+            p.mkdir(parents=True)
+        (old / "zabbix.repo").write_text(
+            "[zabbix]\nname=Zabbix 8.0 (managed by homelab-manager)\nbaseurl=https://repo.zabbix.com/zabbix/8.0/stable/rhel/8/$basearch/\n"
+            "enabled=1\n\n[zabbix-tools]\nbaseurl=https://repo.zabbix.com/zabbix-tools/rocky/8/$basearch/\nenabled=1\n")
+        (old / "docker-ce.repo").write_text("[docker-ce-stable]\nbaseurl=https://download.docker.com/linux/centos/$releasever/x\n")
+        (old / "Rocky-BaseOS.repo").write_text("[baseos]\nmirrorlist=https://mirrors.rockylinux.org/mirrorlist?repo=BaseOS-$releasever\n")
+        (now / "zabbix.repo").write_text(
+            "[zabbix]\nname=Zabbix Official Repository\nbaseurl=https://repo.zabbix.com/zabbix/7.2/stable/rocky/9/$basearch/\n"
+            "enabled=1\n\n[zabbix-tools]\nbaseurl=https://repo.zabbix.com/zabbix-tools/rocky/9/$basearch/\nenabled=1\n")
+        (now / "docker-ce.repo").write_text((old / "docker-ce.repo").read_text())
+        (now / "rocky.repo").write_text("[baseos]\nmirrorlist=https://mirrors.rockylinux.org/mirrorlist?repo=BaseOS-$releasever$rltype\n")
+        subprocess.run(["tar", "-C", str(d / "old"), "-czf", str(d / "backup.tar.gz"), "etc/yum.repos.d"], check=True)
+        (d / "bin/rpm").write_text("#!/bin/sh\nexit 1\n")
+        (d / "bin/rpm").chmod(0o755)
+        r = subprocess.run(["sh", str(script), "repochanges", str(d / "backup"), "8", "9"], capture_output=True, text=True,
+                           check=True, stdin=subprocess.DEVNULL, timeout=30,
+                           env={**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "HM_EL_ROOT": str(d / "root"),
+                                "HM_EL_TMP": str(d / "tmp")})
+        # only the section whose series changed; the distribution's own repositories are not compared
+        self.assertEqual(r.stdout, "zabbix\thttps://repo.zabbix.com/zabbix/8.0/stable/rhel/9/$basearch/\t"
+                                   "https://repo.zabbix.com/zabbix/7.2/stable/rocky/9/$basearch/\n")
+        self.assertEqual(list((d / "tmp").iterdir()), [])
+        r = subprocess.run(["sh", str(script), "repochanges", str(d / "none"), "8", "9"], capture_output=True, text=True,
+                           check=True, stdin=subprocess.DEVNULL, timeout=30, env={**os.environ, "HM_EL_ROOT": str(d / "root")})
+        self.assertEqual(r.stdout, "")                                      # no backup: nothing to compare
+        self.assertIn("tasks/el-upgrade.sh repochanges {{ hm_el_backup_base | quote }}", pb)
+        self.assertIn("repositories_changed:", pb)
+
     def test_el_upgrade_removed_by_upgrade(self):  # GitHub issue #266: leapp lists removals only in its log
         d, sh = self._el_rpm({"bash": "5.1.8-9.el9.x86_64", "python3-slip-dbus-new": "1-1.el9.noarch"},
                              provides=["python3-slip-dbus"])

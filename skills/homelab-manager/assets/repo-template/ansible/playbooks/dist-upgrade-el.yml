@@ -244,6 +244,13 @@
           changed_when: false
           check_mode: false
 
+        # prepare drops them from the rpm database, so distro-sync can't upgrade them (GitHub issue #266)
+        - name: Third-party EL{{ hm_el_from }} release packages
+          ansible.builtin.script: tasks/el-upgrade.sh releasepkgs {{ hm_el_from }}
+          register: hm_el_relpkgs_before
+          changed_when: false
+          check_mode: false
+
         - name: Known file conflicts (python39 stack, iptables-ebtables)
           ansible.builtin.script: tasks/el-upgrade.sh conflicts
           register: hm_conflicts
@@ -591,6 +598,11 @@
                 'risky': 'removed, and NetworkManager does not run the network: see the findings'}[hm_el_netscripts] }}
           repositories: "{{ hm_el_repos | map('join', ' ') | list }}"
           disabled_for_the_upgrade: "{{ hm_el_disable }}"
+          release_packages_dropped: >-
+            {{ (hm_el_relpkgs_before.stdout_lines | default([]) | select | map('split') | map('first') | join(', ')
+                ~ ': dropped from the rpm database before the upgrade, so distro-sync does not replace their repository'
+                ~ " files; their files stay. Install the vendor's EL9 release package afterwards if you want it")
+               if hm_el_relpkgs_before.stdout_lines | default([]) | select | list else 'none' }}
           python39_stack: "{{ hm_el_python39[1:] | join(' — ') if hm_el_python39 else 'none' }}"
           iptables_ebtables: "{{ 'removed before the run (rpm -e --nodeps)' if hm_el_ebtables else 'none' }}"
           libraries_compat: "{{ hm_el_libs }}"
@@ -1248,6 +1260,14 @@
       register: hm_el_relpkgs
       changed_when: false
 
+    # a vendor's EL9 release package can replace a repository file a role wrote (zabbix 8.0 → 7.2, GitHub issue #266)
+    - name: Third-party repositories whose URL changed in another way than EL{{ hm_el_from }} → {{ target_release }}
+      ansible.builtin.script: >-
+        tasks/el-upgrade.sh repochanges {{ hm_el_backup_base | quote }} {{ hm_el_from }} {{ target_release }}
+      register: hm_el_repochanges
+      changed_when: false
+      when: hm_el_backup_base | length > 0
+
     - name: Packages rpm no longer lists (SHA-1 signed headers EL9's rpm skips)
       ansible.builtin.script: tasks/el-upgrade.sh hidden
       register: hm_hidden
@@ -1794,6 +1814,15 @@
                    if not el_cleanup | default(false) | bool else ''))
                if rm else 'none' }}
           kept_from_autoremove: "{{ hm_el_marked.stdout_lines | default([]) | select | list }}"
+          repositories_changed: >-
+            {%- set out = [] -%}
+            {%- for l in hm_el_repochanges.stdout_lines | default([]) | select -%}
+              {%- set f = l.split(hm_tab) -%}
+              {%- set _ = out.append(f[0] ~ ': ' ~ f[1] | default('') ~ ' → ' ~ f[2] | default('')
+                                     ~ ' (a release package replaced the file? the playbook of the role that manages it'
+                                     ~ ' writes it again, e.g. zabbix-agent2.yml -l ' ~ inventory_hostname ~ ' for [zabbix])') -%}
+            {%- endfor -%}
+            {{ out if out else 'none' }}
           release_packages: >-
             {%- set out = [] -%}
             {%- for l in hm_el_relpkgs.stdout_lines | select -%}

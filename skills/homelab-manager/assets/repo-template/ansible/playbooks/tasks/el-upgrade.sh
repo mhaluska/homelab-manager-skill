@@ -36,6 +36,9 @@
 #   el-upgrade.sh releasepkgs FROM                 FROM packages that own repository files (a vendor's release package,
 #                                                  zabbix-release …el8) and that nothing needs: <name> TAB <files>, its
 #                                                  repository files and keys (GitHub issue #266)
+#   el-upgrade.sh repochanges BACKUP FROM TO       enabled third-party repositories whose URL changed in another way
+#                                                  than prepare's rewrite of FROM to TO (BACKUP.tar.gz holds the
+#                                                  repository files before): <id> TAB <before, rewritten> TAB <now>
 #   el-upgrade.sh leappexclude [fix]               exclude <name>… of leapp's packages in dnf.conf's exclude=; fix
 #                                                  takes them out
 #   el-upgrade.sh selinux BACKUP [fix]             SELinux enforcing before (BACKUP.selinux) but not now: permissive
@@ -59,7 +62,9 @@
 #                                                  (comma-separated, accepted SHA-1 signed packages) removed, the
 #                                                  release, repos and gpg-keys packages (and epel-release, RPM Fusion's
 #                                                  release packages) swapped for TO, hard-coded third-party URLs
-#                                                  rewritten, DISABLE switched off, CRB enabled
+#                                                  rewritten, DISABLE switched off, CRB enabled, third-party
+#                                                  release packages (releasepkgs) dropped from the rpm database
+#                                                  only, so distro-sync can't upgrade them over files a role edits
 #   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then the
 #                                                  compat packages PKG… and rpm --rebuilddb; output to LOG (truncated)
 #   el-upgrade.sh leapp preupgrade|upgrade LOG     leapp in the transient unit (VMs: ELevate), output to LOG
@@ -92,7 +97,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|releasepkgs|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|releasepkgs|repochanges|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -744,6 +749,13 @@ prepare() {   # FROM TO VENDOR DISABLE [REMOVE [ENABLE]]
       printf 'done\tenabled\tcrb (%s)\n' "${f#"$root"}"
     done
   fi
+  # a vendor's FROM release package (zabbix-release …el8): with its repository rewritten to TO, distro-sync would
+  # upgrade it and its TO package would replace a repository file a role edits in place (GitHub issue #266)
+  rel=$(releasepkgs "$from" | cut -f1 | tr '\n' ' ')
+  if [ -n "${rel% }" ]; then
+    # shellcheck disable=SC2086
+    rpm -e --justdb --nodeps $rel && printf 'done\tdropped from the rpm database, its files kept\t%s\n' "${rel% }"
+  fi
   dnf -q clean all >/dev/null 2>&1 || true
 }
 
@@ -902,6 +914,25 @@ releasepkgs() {   # FROM
   done
 }
 
+# the URL of each enabled third-party repository before (the backup, with prepare's rewrite applied) and now: a
+# vendor's TO release package can replace a repository file a role wrote (zabbix 8.0 → 7.2, GitHub issue #266)
+repochanges() {   # BACKUP FROM TO
+  [ -f "$1.tar.gz" ] || return 0
+  t=$(mktemp -d "${HM_EL_TMP:-/tmp}/hm-el-repos.XXXXXX")
+  trap 'rm -rf "$t"' EXIT INT TERM
+  tar -C "$t" -xzf "$1.tar.gz" etc/yum.repos.d 2>/dev/null || return 0
+  for f in "$t"/etc/yum.repos.d/*.repo; do
+    [ -f "$f" ] && [ "$(file_kind "$repodir/${f##*/}")" = third ] || continue
+    rewrite_file "$2" "$3" "$f" > "$f.to"
+    sections "$f.to"
+  done > "$t/before"
+  for f in "$repodir"/*.repo; do
+    [ -f "$f" ] && [ "$(file_kind "$f")" = third ] || continue
+    sections "$f"
+  done > "$t/now"
+  awk -F'\t' 'NR == FNR { b[$1] = $2; next } ($1 in b) && b[$1] != $2 { print $1 "\t" b[$1] "\t" $2 }' "$t/before" "$t/now"
+}
+
 case $mode in
   modules) modules ;;
   repos) [ $# -ge 1 ] || usage; repos "$1" ;;
@@ -916,6 +947,7 @@ case $mode in
   removed) [ $# -ge 1 ] || usage; removed "$@" ;;
   removable) [ $# -ge 2 ] || usage; removable "$@" ;;
   releasepkgs) [ $# -ge 1 ] || usage; releasepkgs "$1" ;;
+  repochanges) [ $# -ge 3 ] || usage; repochanges "$@" ;;
   dropset) [ $# -ge 2 ] || usage; dropset "$@" ;;
   review) [ $# -ge 1 ] || usage; review "$1" ;;
   settle) [ $# -ge 1 ] || usage; settle "$@" ;;

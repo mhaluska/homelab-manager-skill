@@ -316,7 +316,10 @@ leapp/ELevate. Every option is listed in the playbook's header.
    consistent snapshot; it snapshots, backs up repositories, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo to
    `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, the kept or chosen streams
    enabled again, conflicting packages
-   removed, release packages swapped, repositories rewritten or disabled) and runs distro-sync from `/root/hm-el-upgrade.sh`
+   removed, release packages swapped, repositories rewritten or disabled, a vendor's EL8 release package such as
+   `zabbix-release …el8` dropped from the rpm database only, so distro-sync can't upgrade it and replace a
+   repository file a role edits in place; the pre-flight lists them under `release_packages_dropped`) and runs
+   distro-sync from `/root/hm-el-upgrade.sh`
    in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
    transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
@@ -342,7 +345,9 @@ leapp/ELevate. Every option is listed in the playbook's header.
    now: EPEL-only packages the upgrade dropped, to reinstall or replace), every `*.rpmnew`/`*.rpmsave` file under
    /etc (`review_config`, after the sshd switch; older ones marked "before the upgrade", and "no package owns it" when
    the file's package is gone: safe to delete), GPG keys to
-   check, leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
+   check, `repositories_changed` (a third-party repository whose URL changed in another way than 8 → 9 against
+   the backup, e.g. a release package's file replaced a role's `[zabbix]`: run that role's playbook again),
+   leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
    (leapp leaves it permissive), pip tools and the inventory group to move the host to. `el_cleanup=true` (the
    user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix
    first), takes leapp's names out of `exclude=`, removes the known orphans
