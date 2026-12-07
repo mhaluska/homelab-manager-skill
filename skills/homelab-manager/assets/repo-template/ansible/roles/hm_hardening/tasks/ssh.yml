@@ -53,6 +53,12 @@
         mode: "0755"
       when: ansible_facts.os_family == 'Debian' and not ansible_check_mode
 
+    - name: Does sshd use PAM here?
+      ansible.builtin.stat:
+        path: /etc/pam.d/sshd
+      register: hm_hardening_sshd_pam
+      when: hm_hardening_ssh | bool
+
     - name: The devsec switches for this host
       ansible.builtin.set_fact:
         "{{ item.key }}": "{{ item.value }}"  # noqa: var-naming[no-role-prefix]
@@ -161,7 +167,12 @@
         - name: Restart (socket-triggered) or reload sshd
           ansible.builtin.shell: |
             if ! command -v systemctl >/dev/null 2>&1; then
-              rc-service {{ hm_hardening_sshd_service }} reload 2>/dev/null || service {{ hm_hardening_sshd_service }} reload
+              if command -v rc-service >/dev/null 2>&1; then   # OpenRC: a stopped sshd reads the new configuration at start
+                rc-service -q {{ hm_hardening_sshd_service }} status >/dev/null 2>&1 || exit 0
+                rc-service {{ hm_hardening_sshd_service }} reload
+              else
+                service {{ hm_hardening_sshd_service }} reload
+              fi
               exit
             fi
             for unit in ssh sshd; do
@@ -210,7 +221,12 @@
     - name: Restart (socket-triggered) or reload sshd with the previous configuration
       ansible.builtin.shell: |
         if ! command -v systemctl >/dev/null 2>&1; then
-          rc-service {{ hm_hardening_sshd_service }} reload 2>/dev/null || service {{ hm_hardening_sshd_service }} reload
+          if command -v rc-service >/dev/null 2>&1; then   # OpenRC: a stopped sshd reads the new configuration at start
+            rc-service -q {{ hm_hardening_sshd_service }} status >/dev/null 2>&1 || exit 0
+            rc-service {{ hm_hardening_sshd_service }} reload
+          else
+            service {{ hm_hardening_sshd_service }} reload
+          fi
           exit
         fi
         for unit in ssh sshd; do

@@ -16,7 +16,12 @@
 - name: Hm_users restart (socket-triggered) or reload sshd
   ansible.builtin.shell: |
     if ! command -v systemctl >/dev/null 2>&1; then
-      rc-service sshd reload 2>/dev/null || service sshd reload 2>/dev/null || service ssh reload
+      if command -v rc-service >/dev/null 2>&1; then   # OpenRC: a stopped sshd reads the new configuration at start
+        rc-service -q sshd status >/dev/null 2>&1 || exit 0
+        rc-service sshd reload
+      else
+        service sshd reload 2>/dev/null || service ssh reload
+      fi
       exit
     fi
     for unit in ssh sshd; do

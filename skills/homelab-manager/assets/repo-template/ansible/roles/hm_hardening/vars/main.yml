@@ -103,8 +103,11 @@ hm_hardening_ssh_base:
   ssh_client_hardening: false
   ssh_server_password_login: "{{ 'ssh-password-auth' is match(hm_hardening_skip_re) }}"
   ssh_x11_forwarding: "{{ 'ssh-x11-forwarding' is match(hm_hardening_skip_re) }}"
+# sshd built without PAM (Alpine's openssh-server: no /etc/pam.d/sshd): devsec's Alpine vars still claim PAM support
+# and its "Disable dynamic MOTD" task fails on the missing file (dev-sec/ansible-collection-hardening)
+hm_hardening_ssh_nopam: "{{ {} if hm_hardening_sshd_pam.stat.exists | default(true) else {'ssh_pam_support': false, 'ssh_use_pam': false} }}"
 hm_hardening_ssh_effective: >-
-  {{ hm_hardening_ssh_base | combine(hm_hardening_ssh_vars)
+  {{ hm_hardening_ssh_base | combine(hm_hardening_ssh_nopam) | combine(hm_hardening_ssh_vars)
      | combine({'sshd_custom_options': ['Include /etc/ssh/sshd_config.d/*.conf']
                                        + hm_hardening_ssh_vars.sshd_custom_options | default([])}) }}
 # passwords go off: the keyless-account check runs first
