@@ -33,6 +33,9 @@
 #                                                  <name> TAB <version-release.arch>
 #   el-upgrade.sh removable FROM PATTERN…          installed FROM packages matching the patterns that rpm -e --test allows
 #                                                  (+PATTERN: whatever the build)
+#   el-upgrade.sh releasepkgs FROM                 FROM packages that own repository files (a vendor's release package,
+#                                                  zabbix-release …el8) and that nothing needs: <name> TAB <files>, its
+#                                                  repository files and keys (GitHub issue #266)
 #   el-upgrade.sh leappexclude [fix]               exclude <name>… of leapp's packages in dnf.conf's exclude=; fix
 #                                                  takes them out
 #   el-upgrade.sh selinux BACKUP [fix]             SELinux enforcing before (BACKUP.selinux) but not now: permissive
@@ -89,7 +92,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|releasepkgs|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -877,6 +880,19 @@ modules() {
   done | sort -u
 }
 
+# the FROM release packages of third-party repositories: their files (repository files the run rewrote, the keys,
+# a file a role edits in place) must stay, so the clean-up drops only the package from the rpm database
+releasepkgs() {   # FROM
+  vis=$(visible)
+  built_for "$1" | cut -f1 | while read -r n; do
+    case $vis in *" $n "*) ;; *) continue ;; esac
+    files=$(rpm -ql "$n" 2>/dev/null | grep -E '^/etc/(yum[.]repos[.]d/.*[.]repo|pki/rpm-gpg/.*)$' || true)
+    printf '%s\n' "$files" | grep -q '^/etc/yum[.]repos[.]d/' || continue
+    LC_ALL=C rpm -e --test "$n" >/dev/null 2>&1 || continue
+    printf '%s\t%s\n' "$n" "$(printf '%s\n' "$files" | tr '\n' ' ' | sed 's/ $//')"
+  done
+}
+
 case $mode in
   modules) modules ;;
   repos) [ $# -ge 1 ] || usage; repos "$1" ;;
@@ -890,6 +906,7 @@ case $mode in
   hidden) hidden ;;
   removed) [ $# -ge 1 ] || usage; removed "$@" ;;
   removable) [ $# -ge 2 ] || usage; removable "$@" ;;
+  releasepkgs) [ $# -ge 1 ] || usage; releasepkgs "$1" ;;
   dropset) [ $# -ge 2 ] || usage; dropset "$@" ;;
   review) [ $# -ge 1 ] || usage; review "$1" ;;
   settle) [ $# -ge 1 ] || usage; settle "$@" ;;

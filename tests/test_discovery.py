@@ -941,17 +941,21 @@ esac
                                        input="y\n").stdout   # what a prompt would read, unless the script closes stdin
         return root, log, sh
 
-    def _el_rpm(self, installed, provides=()):
-        """tasks/el-upgrade.sh with an rpm stub: installed is name → version-release.arch."""
+    def _el_rpm(self, installed, provides=(), files=None, needed=()):
+        """tasks/el-upgrade.sh with an rpm stub: installed is name → version-release.arch, files name → [path…]
+        (rpm -ql), needed the names rpm -e --test refuses."""
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         rows = "".join(f"{n}\\t{v}\\n" for n, v in installed.items())
+        ql = "".join(f"    {n}) printf '%s\\n' {' '.join(fs)} ;;\n" for n, fs in (files or {}).items())
         (d / "rpm").write_text(f"""#!/bin/sh
 case "$*" in
   *--whatprovides*) for a; do last=$a; done; case " {' '.join(provides)} " in *" $last "*) exit 0 ;; esac; exit 1 ;;
   *"%{{NAME}}\\t"*) printf '{rows}' ;;
   *"%{{NAME}} "*) printf '%s ' {' '.join(installed)} ;;
-  *"-e --test"*) exit 0 ;;
+  "-ql "*) case "$2" in
+{ql}  esac ;;
+  *"-e --test"*) for a; do last=$a; done; case " {' '.join(needed)} " in *" $last "*) exit 1 ;; esac; exit 0 ;;
 esac
 """)
         (d / "rpm").chmod(0o755)
@@ -966,6 +970,22 @@ esac
                               "foo": "1.0-1.el80.x86_64", "kernel": "4.18.0-553.el8_10.x86_64"})
         self.assertEqual([l.split("\t")[0] for l in sh("leftovers", "8").splitlines()],
                          ["kernel", "nodejs", "rudder-agent", "zabbix-agent2"])          # not .el80, not el9
+
+    def test_el_upgrade_release_packages(self):  # GitHub issue #266: zabbix-release …el8 after the upgrade
+        repo = ["/etc/yum.repos.d/zabbix.repo", "/etc/yum.repos.d/zabbix-third-party.repo",
+                "/etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX-B5333005"]
+        d, sh = self._el_rpm({"zabbix-release": "7.2-1.el8.noarch", "vendor-release": "1-1.el8.noarch",
+                              "epel-release": "9-7.el9.noarch", "mytool": "1-1.el8.x86_64", "bash": "5.1.8-9.el9.x86_64"},
+                             files={"zabbix-release": repo + ["/usr/share/doc/zabbix-release/README"],
+                                    "vendor-release": ["/etc/yum.repos.d/vendor.repo"],
+                                    "epel-release": ["/etc/yum.repos.d/epel.repo"], "mytool": ["/usr/bin/mytool"]},
+                             needed=["vendor-release"])
+        # an EL9 release package, a package without repository files and one something needs are left out
+        self.assertEqual(sh("releasepkgs", "8"), "zabbix-release\t" + " ".join(repo) + "\n")
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        drop = pb.index("['rpm', '-e', '--justdb', '--nodeps'] + hm_el_relpkgs")    # never a plain rpm -e or dnf remove
+        self.assertGreater(drop, pb.index("tasks/el-upgrade.sh releasepkgs"))
+        self.assertGreater(drop, pb.index("- name: After an EL release upgrade"))
 
     def test_el_upgrade_removed_by_upgrade(self):  # GitHub issue #266: leapp lists removals only in its log
         d, sh = self._el_rpm({"bash": "5.1.8-9.el9.x86_64", "python3-slip-dbus-new": "1-1.el9.noarch"},

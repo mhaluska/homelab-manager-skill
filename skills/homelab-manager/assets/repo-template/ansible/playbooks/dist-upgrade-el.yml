@@ -1155,6 +1155,13 @@
       register: hm_leftovers
       changed_when: false
 
+    # a vendor's EL8 release package (zabbix-release …el8): rpm -e would delete the keys and move repository files
+    # the run rewrote or a role edits in place to .rpmsave, so el_cleanup drops only the package (GitHub issue #266)
+    - name: EL{{ hm_el_from }} release packages of third-party repositories (their files stay)
+      ansible.builtin.script: tasks/el-upgrade.sh releasepkgs {{ hm_el_from }}
+      register: hm_el_relpkgs
+      changed_when: false
+
     - name: Packages rpm no longer lists (SHA-1 signed headers EL9's rpm skips)
       ansible.builtin.script: tasks/el-upgrade.sh hidden
       register: hm_hidden
@@ -1242,6 +1249,12 @@
           ansible.builtin.command:
             argv: "{{ ['dnf', '-y', '--setopt=clean_requirements_on_remove=False', 'remove'] + hm_removable.stdout_lines | select | list }}"
           when: hm_removable.stdout_lines | select | list | length > 0
+
+        - name: Their release packages out of the rpm database only (the repository files and keys stay)
+          ansible.builtin.command:
+            argv: "{{ ['rpm', '-e', '--justdb', '--nodeps'] + hm_el_relpkgs.stdout_lines | select | map('split') | map('first') | list }}"
+          register: hm_el_relpkgs_dropped
+          when: hm_el_relpkgs.stdout_lines | select | list | length > 0
 
         - name: mailx → s-nail
           ansible.builtin.command: dnf -y swap mailx s-nail
@@ -1687,6 +1700,19 @@
                    if not el_cleanup | default(false) | bool else ''))
                if rm else 'none' }}
           kept_from_autoremove: "{{ hm_el_marked.stdout_lines | default([]) | select | list }}"
+          release_packages: >-
+            {%- set out = [] -%}
+            {%- for l in hm_el_relpkgs.stdout_lines | select -%}
+              {%- set f = l.split(hm_tab) -%}
+              {%- set _ = out.append(f[0] ~ (' dropped from the rpm database; its files stay, now unowned: '
+                                             if hm_el_relpkgs_dropped is defined and hm_el_relpkgs_dropped is not skipped
+                                             else ' (EL' ~ hm_el_from ~ ' build) owns ') ~ f[1] | default('')
+                                     ~ ". Install the vendor's EL9 release package when there is one ("
+                                     ~ ('then' if hm_el_relpkgs_dropped is defined and hm_el_relpkgs_dropped is not skipped
+                                        else 'el_cleanup=true first drops this one without touching its files;')
+                                     ~ ' check the .rpmnew files it brings)') -%}
+            {%- endfor -%}
+            {{ out if out else 'none' }}
           old_python: >-
             {%- set out = [] -%}
             {%- for l in hm_el_oldpy.stdout_lines | select -%}

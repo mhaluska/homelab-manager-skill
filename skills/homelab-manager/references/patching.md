@@ -292,7 +292,7 @@ leapp/ELevate. Every option is listed in the playbook's header.
    `el_allow_stream=<name>` accepts the fall back after checking what uses it (a database needs its data
    upgraded too). `network-scripts` (EL9 has none) goes without a yes only when NetworkManager runs the network
    and the legacy `network` service is off; otherwise the run refuses until NetworkManager takes over (from the
-   node's console). It also reports the repositories (PowerTools becomes CRB, a hard-coded el/8 URL
+   node's console). It also reports the repositories (PowerTools becomes CRB, a hard-coded el/8 or rocky/8 URL
    or mirrorlist `?repo=…-8` is rewritten, EPEL's and RPM Fusion's release packages are swapped for EL9, one
    without an EL9 build needs `el_disable_repos`), known file conflicts (the python39 stack,
    iptables-ebtables), packages needing a compat library, pip tools in /usr/local/bin and SHA-1 or EL8 GPG keys,
@@ -334,7 +334,10 @@ leapp/ELevate. Every option is listed in the playbook's header.
    (leapp leaves it permissive), pip tools and the inventory group to move the host to. `el_cleanup=true` (the
    user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix
    first), takes leapp's names out of `exclude=`, removes the known orphans
-   (leapp's packages whatever their build), swaps mailx for s-nail and deletes SHA-1 and EL8 keys and keys that sign
+   (leapp's packages whatever their build), drops a vendor's EL8 release package nothing needs (`zabbix-release
+   …el8`, `release_packages`) from the rpm database only, so its repository files (rewritten to `/9/`, or edited
+   in place by a role) and keys stay; install the vendor's EL9 release package afterwards when there is one.
+   It swaps mailx for s-nail and deletes SHA-1 and EL8 keys and keys that sign
    no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed).
    It also settles the known `.rpmnew` files (`rpmnew_settled`; rpm leaves one only when the EL8 file had local
    edits, in a container usually the image's): `vimrc` (EL9's, keeping `set background=`), `sysconfig/sshd` when it
