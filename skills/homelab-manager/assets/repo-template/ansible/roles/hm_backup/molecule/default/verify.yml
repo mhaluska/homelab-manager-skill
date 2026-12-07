@@ -12,16 +12,28 @@
       register: hm_backup_verify_snapshots
       changed_when: false
 
-    - name: Settings, marker and timer
+    - name: Settings and marker
       ansible.builtin.stat:
         path: "{{ item }}"
-      loop: [/etc/hm-backup/local.env, /var/lib/hm-backup/last-success, /etc/systemd/system/hm-backup.timer]
+      loop: [/etc/hm-backup/local.env, /var/lib/hm-backup/last-success]
       register: hm_backup_verify_files
+
+    - name: Runs systemd?
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: hm_backup_verify_systemd
 
     - name: The timer unit
       ansible.builtin.systemd_service:
         name: hm-backup.timer
       register: hm_backup_verify_timer
+      when: hm_backup_verify_systemd.stat.exists
+
+    - name: The cron line (OpenRC)
+      ansible.builtin.command: crontab -l -u root
+      register: hm_backup_verify_cron
+      changed_when: false
+      when: not hm_backup_verify_systemd.stat.exists
 
     - name: Facts with the local fact
       ansible.builtin.setup:
@@ -34,7 +46,8 @@
           - (hm_backup_verify_snapshots.stdout | from_json | first).paths == ['/etc']
           - hm_backup_verify_files.results[0].stat.mode == '0600'
           - hm_backup_verify_files.results[1].stat.exists
-          - hm_backup_verify_files.results[2].stat.exists
-          - hm_backup_verify_timer.status.UnitFileState == 'enabled'
+          - >-
+            hm_backup_verify_timer.status.UnitFileState == 'enabled' if hm_backup_verify_systemd.stat.exists
+            else '/usr/local/sbin/hm-backup' in hm_backup_verify_cron.stdout
           - ansible_local.hm_backup.tool == 'restic'
           - ansible_local.hm_backup.last_success | int > 0

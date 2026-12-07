@@ -2,6 +2,10 @@
   hosts: all
   become: true
   vars:
+    # systemd units are listed as <name>.service; OpenRC (Alpine) as <name>, state started
+    hm_time_verify_name: "{{ 'chrony' if ansible_facts.os_family == 'Debian' else 'chronyd' }}"
+    hm_time_verify_service: >-
+      {{ ansible_facts.services[hm_time_verify_name ~ '.service'] | default(ansible_facts.services[hm_time_verify_name]) }}
     hm_time_verify_conf: "{{ '/etc/chrony/chrony.conf' if ansible_facts.os_family in ['Debian', 'Alpine'] else '/etc/chrony.conf' }}"
   tasks:
     - name: Chrony configuration
@@ -25,5 +29,4 @@
           - "'allow 192.0.2.0/24' in (hm_time_verify_chrony.content | b64decode)"
           - hm_time_verify_localtime.stat.lnk_target is search('Atlantic/Reykjavik')
           - >-
-            ansible_facts.services[('chrony' if ansible_facts.os_family == 'Debian' else 'chronyd') ~ '.service'].state
-            == 'running'
+            hm_time_verify_service.state in ['running', 'started']

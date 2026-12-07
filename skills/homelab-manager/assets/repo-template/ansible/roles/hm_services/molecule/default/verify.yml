@@ -41,7 +41,7 @@
     - name: Expected state (OpenRC)
       ansible.builtin.assert:
         that:
-          - ansible_facts.services['syslog'].state == 'running'
+          - ansible_facts.services['syslog'].state == 'started'   # rc-status's word
           - not hm_services_verify_cronfile.stat.exists
       when: not hm_services_systemd | bool
 

@@ -8,7 +8,8 @@
       changed_when: false
 
     - name: Configured LANG
-      ansible.builtin.command: grep -h '^LANG=' /etc/default/locale /etc/locale.conf
+      ansible.builtin.command: >-
+        grep -hE '^(export )?LANG=' /etc/default/locale /etc/locale.conf /etc/profile.d/00-homelab-manager-locale.sh
       register: hm_locale_verify_lang
       changed_when: false
       failed_when: hm_locale_verify_lang.stdout_lines | length == 0
@@ -18,4 +19,4 @@
         that:
           - hm_locale_verify_list.stdout_lines | select('match', '(?i)en_US\.utf-?8') | list | length > 0
           - hm_locale_verify_list.stdout_lines | select('match', '(?i)de_DE\.utf-?8') | list | length > 0
-          - "'LANG=en_US.UTF-8' in hm_locale_verify_lang.stdout_lines"
+          - hm_locale_verify_lang.stdout_lines | select('match', '^(export )?LANG=en_US.UTF-8$') | list | length > 0
