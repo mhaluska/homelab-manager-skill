@@ -95,6 +95,12 @@ jobs:
       - name: Test image
         if: matrix.distro.build
         run: docker build -t "${{ matrix.distro.image }}" ".github/molecule-images/${{ matrix.distro.name }}"
+      # the runner's AppArmor profile for /usr/sbin/rsyslogd attaches by path to the privileged container's rsyslogd
+      # too, and allows only its own pid file name (Alpine's init script writes /run/rsyslog.pid)
+      - name: Host rsyslogd profile off
+        if: matrix.role == 'hm_logging'
+        run: |
+          if [ -e /etc/apparmor.d/usr.sbin.rsyslogd ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true; fi
       - name: molecule test (converge, idempotence, verify)
         working-directory: ${{ env.TEMPLATE }}/roles/${{ matrix.role }}
         env:
