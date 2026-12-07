@@ -889,6 +889,10 @@ releasepkgs() {   # FROM
     case $vis in *" $n "*) ;; *) continue ;; esac
     files=$(rpm -ql "$n" 2>/dev/null | grep -E '^/etc/(yum[.]repos[.]d/.*[.]repo|pki/rpm-gpg/.*)$' || true)
     printf '%s\n' "$files" | grep -q '^/etc/yum[.]repos[.]d/' || continue
+    # third-party only: the distribution's and EPEL's release packages are swapped for TO by prepare
+    third=1
+    for f in $(printf '%s\n' "$files" | grep '[.]repo$'); do [ "$(file_kind "$f")" = third ] || third=0; done
+    [ "$third" = 1 ] || continue
     LC_ALL=C rpm -e --test "$n" >/dev/null 2>&1 || continue
     printf '%s\t%s\n' "$n" "$(printf '%s\n' "$files" | tr '\n' ' ' | sed 's/ $//')"
   done

@@ -1019,12 +1019,14 @@ case "$1" in list-units) printf '{rows}' ;; esac
         repo = ["/etc/yum.repos.d/zabbix.repo", "/etc/yum.repos.d/zabbix-third-party.repo",
                 "/etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX-B5333005"]
         d, sh = self._el_rpm({"zabbix-release": "7.2-1.el8.noarch", "vendor-release": "1-1.el8.noarch",
-                              "epel-release": "9-7.el9.noarch", "mytool": "1-1.el8.x86_64", "bash": "5.1.8-9.el9.x86_64"},
+                              "epel-release": "8-22.el8.noarch",
+                              "mytool": "1-1.el8.x86_64", "bash": "5.1.8-9.el9.x86_64"},
                              files={"zabbix-release": repo + ["/usr/share/doc/zabbix-release/README"],
                                     "vendor-release": ["/etc/yum.repos.d/vendor.repo"],
-                                    "epel-release": ["/etc/yum.repos.d/epel.repo"], "mytool": ["/usr/bin/mytool"]},
+                                    "epel-release": ["/etc/yum.repos.d/epel.repo", "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-8"],
+                                    "mytool": ["/usr/bin/mytool"]},
                              needed=["vendor-release"])
-        # an EL9 release package, a package without repository files and one something needs are left out
+        # EPEL's (swapped by prepare), a package without repository files and one something needs are left out
         self.assertEqual(sh("releasepkgs", "8"), "zabbix-release\t" + " ".join(repo) + "\n")
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
         drop = pb.index("['rpm', '-e', '--justdb', '--nodeps'] + hm_el_relpkgs")    # never a plain rpm -e or dnf remove
