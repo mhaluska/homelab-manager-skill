@@ -189,6 +189,21 @@
       changed_when: false
       check_mode: false
 
+    # a container keeps stop_services stopped through distro-sync, which downloads its packages: the unit that answers
+    # a loopback-only resolv.conf (named of an IdM server, unbound, dnsmasq) can't be among them (GitHub issue #266)
+    - name: The host's own resolver (a loopback-only resolv.conf; the unit listening on port 53)
+      ansible.builtin.shell: |
+        ns=$(awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf 2>/dev/null)
+        [ -n "$ns" ] || exit 0
+        for a in $ns; do case $a in 127.*|::1) ;; *) exit 0 ;; esac; done
+        for p in $(ss -Hlnup 'sport = :53' 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
+          sed -n 's|^[0-9]*:[^:]*:.*/\([^/]*\.service\)$|\1|p' "/proc/$p/cgroup" 2>/dev/null | head -n 1
+        done | sort -u
+      register: hm_el_resolver
+      changed_when: false
+      check_mode: false
+      when: hm_el_method == 'distro-sync' and hm_el_state != 'done' and hm_el_stop | length > 0
+
     # PostgreSQL's text indexes follow glibc's collation (2.28 → 2.34), MariaDB's system tables its version: the
     # Ready message says what the run and the user do about them (GitHub issue #266)
     - name: Database servers
@@ -429,6 +444,15 @@
               {%- set _ = out.append('the EL8 python39 stack conflicts with EL9 python3 (same files) and is ' ~ hm_el_python39[2]
                                      ~ ': remove or replace that first') -%}
             {%- endif -%}
+            {#- ipa (ipactl) stops IdM's named too -#}
+            {%- set stops = hm_el_stop | map('regex_replace', '\\.service$', '') | list -%}
+            {%- for u in hm_el_resolver.stdout_lines | default([]) | map('regex_replace', '\\.service$', '') -%}
+              {%- if u in stops or ('ipa' in stops and u is match('named')) -%}
+                {%- set _ = out.append('stop_services stops ' ~ u ~ ', the resolver of this container (resolv.conf has only '
+                                       ~ 'loopback nameservers), and distro-sync needs DNS: leave it out of stop_services, '
+                                       ~ 'or point /etc/resolv.conf at another resolver for the run') -%}
+              {%- endif -%}
+            {%- endfor -%}
             {%- if not hm_el_dry_ok -%}
               {%- set _ = out.append('the dry run against the EL9 repositories fails: ' ~ (hm_el_problems | join(' | ') | truncate(600))
                                      ~ ' (a third-party repository with no EL9 build: -e el_disable_repos=<id>)') -%}
@@ -672,46 +696,62 @@
         units_phase: before
         hm_units_file: "{{ hm_backup }}.units"
 
-    - name: Stop the data services (stop_services) for a consistent snapshot
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        state: stopped
-      loop: "{{ hm_el_stop }}"
-
-    - name: Snapshot
-      ansible.builtin.command:
-        argv: >-
-          {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
-              else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
-                   + (['--site', hm_site] if hm_site else []))
-             + ['--name', snapshot_name] }}
-        chdir: "{{ playbook_dir }}/../.."
-      vars:
-        hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
-      delegate_to: localhost
-      become: false
-      register: snap
-      changed_when: "'done' in snap.stdout"
-      when: snapshot | bool
-
-    - name: Back up the repository, dnf, GPG, SSH, PAM/NSS, SSSD, Kerberos and sudo configuration and the package list
-      ansible.builtin.include_tasks: tasks/el-backup.yml
-
-    - name: Prepare (module reset, conflicting packages removed, release packages swapped, repositories rewritten)
+    # a failure after stop_services must not leave them stopped (GitHub issue #266)
+    - name: Stop the data services, snapshot, back up, prepare (a failure starts the services again)
       block:
-        - name: Prepare the switch to {{ target_release }}
-          ansible.builtin.script: >-
-            tasks/el-upgrade.sh prepare {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }} '{{ hm_el_disable | join(',') }}'
-            '{{ hm_el_hidden_rm | default([]) | join(',') }}' '{{ hm_el_enable | default([]) | join(',') }}'
-          register: hm_prepared
-          changed_when: hm_prepared.stdout_lines | select('match', '^done\t') | list | length > 0
+        - name: Stop the data services (stop_services) for a consistent snapshot
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: stopped
+          loop: "{{ hm_el_stop }}"
+
+        - name: Snapshot
+          ansible.builtin.command:
+            argv: >-
+              {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
+                  else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                       + (['--site', hm_site] if hm_site else []))
+                 + ['--name', snapshot_name] }}
+            chdir: "{{ playbook_dir }}/../.."
+          vars:
+            hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+          delegate_to: localhost
+          become: false
+          register: snap
+          changed_when: "'done' in snap.stdout"
+          when: snapshot | bool
+
+        - name: Back up the repository, dnf, GPG, SSH, PAM/NSS, SSSD, Kerberos and sudo configuration and the package list
+          ansible.builtin.include_tasks: tasks/el-backup.yml
+
+        - name: Prepare (module reset, conflicting packages removed, release packages swapped, repositories rewritten)
+          block:
+            - name: Prepare the switch to {{ target_release }}
+              ansible.builtin.script: >-
+                tasks/el-upgrade.sh prepare {{ hm_el_from }} {{ target_release }} {{ hm_el_vendor }} '{{ hm_el_disable | join(',') }}'
+                '{{ hm_el_hidden_rm | default([]) | join(',') }}' '{{ hm_el_enable | default([]) | join(',') }}'
+              register: hm_prepared
+              changed_when: hm_prepared.stdout_lines | select('match', '^done\t') | list | length > 0
+          rescue:
+            - name: Stop here
+              ansible.builtin.fail:
+                msg: >-
+                  Preparing the switch failed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) | trim | truncate(600) }}.
+                  The packages are still EL8. Fix it and run again (the run resumes), or roll back to the snapshot
+                  {{ snapshot_name if snapshot | bool else '(none taken)' }}.
       rescue:
+        - name: Start the stopped data services again (the packages are still EL{{ hm_el_from }})
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: started
+          loop: "{{ hm_el_stop }}"
+          failed_when: false
+
         - name: Stop here
           ansible.builtin.fail:
             msg: >-
-              Preparing the switch failed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) | trim | truncate(600) }}.
-              The packages are still EL8. Fix it and run again (the run resumes), or roll back to the snapshot
-              {{ snapshot_name if snapshot | bool else '(none taken)' }}.
+              {{ ansible_failed_result.msg | default('the step failed') | trim }}{{
+              ' The stopped services (' ~ hm_el_stop | join(', ') ~ ') were started again.' if hm_el_stop else '' }}
 
     - name: The upgrade script (a file run by the transient unit, no inline shell)
       ansible.builtin.copy:
@@ -752,7 +792,8 @@
           /var/log/hm-dist-upgrade.log on {{ inventory_hostname }} (from the Proxmox node: pct exec <vmid> -- tail -n 30
           /var/log/hm-dist-upgrade.log). A "Transaction test error" changed nothing: remove or replace the
           conflicting package and run the playbook again (it resumes after the swap). Not rebooted; the snapshot
-          {{ snapshot_name if snapshot | bool else '(none taken)' }} is there to roll back to.
+          {{ snapshot_name if snapshot | bool else '(none taken)' }} is there to roll back to.{{ ' The stopped services ('
+          ~ hm_el_stop | join(', ') ~ ') are still stopped: start them once it is fixed or rolled back.' if hm_el_stop else '' }}
 
     - name: Forget the finished unit
       ansible.builtin.raw: systemctl reset-failed hm-dist-upgrade
@@ -936,30 +977,53 @@
             units_phase: before
             hm_units_file: "{{ hm_backup }}.units"
 
-        - name: Stop the data services (stop_services) for a consistent snapshot
-          ansible.builtin.systemd_service:
-            name: "{{ item }}"
-            state: stopped
-          loop: "{{ hm_el_stop }}"
+        - name: Stop the data services, snapshot, back up, start them again
+          block:
+            - name: Stop the data services (stop_services) for a consistent snapshot
+              ansible.builtin.systemd_service:
+                name: "{{ item }}"
+                state: stopped
+              loop: "{{ hm_el_stop }}"
 
-        - name: Snapshot
-          ansible.builtin.command:
-            argv: >-
-              {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
-                  else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
-                       + (['--site', hm_site] if hm_site else []))
-                 + ['--name', snapshot_name] }}
-            chdir: "{{ playbook_dir }}/../.."
-          vars:
-            hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
-          delegate_to: localhost
-          become: false
-          register: snap
-          changed_when: "'done' in snap.stdout"
-          when: snapshot | bool
+            - name: Snapshot
+              ansible.builtin.command:
+                argv: >-
+                  {{ (['python3', hm_scripts ~ '/lxd_snapshot.py', 'create', inventory_hostname] if lxd_host is defined
+                      else ['python3', hm_scripts ~ '/pve_snapshot.py', 'create', (proxmox_vmid | default(inventory_hostname_short)) | string]
+                           + (['--site', hm_site] if hm_site else []))
+                     + ['--name', snapshot_name] }}
+                chdir: "{{ playbook_dir }}/../.."
+              vars:
+                hm_site: "{{ group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') }}"
+              delegate_to: localhost
+              become: false
+              register: snap
+              changed_when: "'done' in snap.stdout"
+              when: snapshot | bool
 
-        - name: Back up the configuration and the package list
-          ansible.builtin.include_tasks: tasks/el-backup.yml
+            - name: Back up the configuration and the package list
+              ansible.builtin.include_tasks: tasks/el-backup.yml
+
+            # leapp builds its target userspace before the reboot: that needs the host's resolver (named of an IdM
+            # server, unbound, dnsmasq), and leapp's reboot stops the services cleanly (GitHub issue #266)
+            - name: Start the data services again (they were stopped only for the snapshot)
+              ansible.builtin.systemd_service:
+                name: "{{ item }}"
+                state: started
+              loop: "{{ hm_el_stop }}"
+          rescue:
+            - name: Start the stopped data services again
+              ansible.builtin.systemd_service:
+                name: "{{ item }}"
+                state: started
+              loop: "{{ hm_el_stop }}"
+              failed_when: false
+
+            - name: Stop here
+              ansible.builtin.fail:
+                msg: >-
+                  {{ ansible_failed_result.msg | default('the step failed') | trim }}{{
+                  ' The stopped services (' ~ hm_el_stop | join(', ') ~ ') were started again.' if hm_el_stop else '' }}
 
     - name: The leapp script (a file run by the transient unit)
       ansible.builtin.copy:

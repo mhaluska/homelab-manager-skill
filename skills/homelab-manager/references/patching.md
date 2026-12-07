@@ -320,14 +320,18 @@ leapp/ELevate. Every option is listed in the playbook's header.
    in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
    transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
-   EL 9, `sshd -t` and the reboot.
+   EL 9, `sshd -t` and the reboot. A failure before distro-sync starts the stopped services again; after it they
+   stay stopped (start them once it is fixed or rolled back). distro-sync needs DNS, so the pre-flight refuses
+   `stop_services` that include the container's own resolver (a loopback-only `resolv.conf`; `ipa` stops named).
 3. A VM: the first run without `--check` installs ELevate (the newest `leapp-upgrade` build that reads the
    vendor's `leapp-data`: their repository-mapping formats must be equal; `-e leapp_upgrade_version=<evr>` pins
    one) and runs `leapp preupgrade`; report its inhibitors and
    high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). `errors` mean
    an actor failed and leapp's checks did not all run (leapp 0.21 marks them only in `leapp-report.txt`): the run
    fails, and `leapp_upgrade=true` refuses until a pre-upgrade run without errors. Then
-   `-e leapp_upgrade=true` (the user's yes): snapshot, backup, `leapp upgrade`, the reboot into the upgrade
+   `-e leapp_upgrade=true` (the user's yes): `stop_services` stopped for the snapshot and backup only (started
+   again before leapp builds its target userspace, which needs DNS; leapp's reboot stops them), `leapp upgrade`,
+   the reboot into the upgrade
    (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
 4. After either run (or `-e el_after_only=true` on a host already on 9, without the space and pending-update
    checks): it lists the module streams and each stream package's version before and after (a major change:

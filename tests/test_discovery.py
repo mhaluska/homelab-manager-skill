@@ -1195,6 +1195,26 @@ esac""",
         self.assertIn("leapp-upgrade-el{{ hm_el_from }}toel{{ target_release }}", pb)
         self.assertNotIn("rpm -q leapp-upgrade\n", pb)
 
+    def test_dist_upgrade_el_stop_services_started_again(self):  # GitHub issue #266: IdM's named stopped under leapp
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        lxc = pb[pb.index("- name: Containers only"):pb.index("- name: VMs only")]
+        vm = pb[pb.index("- name: VMs only"):pb.index("- name: The leapp script")]
+        for play in (lxc, vm):
+            stop = play.index("state: stopped")
+            rescue = play.index("rescue:", stop)
+            # every step after the stop up to the upgrade itself is in the block whose rescue starts them again
+            self.assertGreater(rescue, play.index("tasks/el-backup.yml"))
+            self.assertIn("state: started", play[rescue:])
+            self.assertIn("were started again", play[rescue:])
+        self.assertGreater(lxc.index("rescue:", lxc.index("state: stopped")), lxc.index("el-upgrade.sh prepare"))
+        # a VM starts them again before leapp builds its target userspace (it needs the host's resolver)
+        self.assertLess(vm.index("state: started"), vm.index("rescue:", vm.index("state: stopped")))
+        self.assertGreater(vm.index("state: started"), vm.index("tasks/el-backup.yml"))
+        # a container keeps them stopped through distro-sync: the pre-flight refuses its own resolver among them
+        self.assertIn("ss -Hlnup 'sport = :53'", pb)
+        self.assertIn("('ipa' in stops and u is match('named'))", pb)
+        self.assertIn("are still stopped: start them once it is fixed or rolled back", lxc)
+
     def test_el_upgrade_inventory(self):  # GitHub issue #266: the read-only parts of tasks/el-upgrade.sh
         root, log, sh = self._el_fixture()
         self.assertEqual(sh("modules").split(), ["container-tools:rhel8", "mariadb:10.5", "nginx:1.24", "nodejs:18",
