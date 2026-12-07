@@ -1714,7 +1714,7 @@ esac""",
         self.assertIn("'{{ hm_el_retired | join(',') }}' '{{ hm_el_choose | join(',') }}'", pre)
         self.assertIn("'{{ 'test' if el_conflict_test | default(true) | bool else '' }}'", pre)   # an empty one stays
         for t in ("{%- elif s[3] == 'retired' -%}", "(s[9] == 'down' or (s[9] == 'up' and s[5] != '-'))",
-                  "{%- elif s[1] in hm_el_allow_stream -%}", "not an enabled module stream here"):
+                  "{%- elif s[1] in hm_el_allow_stream or (s[1] ~ ':default') in hm_el_choose -%}", "not an enabled module stream here"):
             self.assertIn(t, pre)
         self.assertIn("'{{ hm_el_enable | default([]) | join(',') }}'", lxc)
         self.assertIn("tasks/el-upgrade.sh modules", after)
