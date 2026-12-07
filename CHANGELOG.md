@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+Playbooks now run from the repository root, containers stop reporting the same failed units after every boot, and
+Rocky Linux and AlmaLinux 8 → 9 upgrades leave less behind.
+
+### New
+- **Run playbooks from the repository root.** A generated `ansible.cfg` at the root follows `ansible/ansible.cfg`,
+  so `ansible-playbook ansible/playbooks/<x>.yml` finds the inventory from where Claude Code runs; the docs now use
+  that form, and a run without targets says where to start from. ([#284](https://github.com/mhaluska/homelab-manager-skill/issues/284))
+- **Known container failures are named and can be masked.** Units that fail on every boot of an LXC container
+  (kernel mounts in unprivileged ones, `auth-rpcgss-module` with nfs-utils) are listed after `patch-linux.yml`;
+  `-e lxc_mask_known=true` masks them, and `lxc-baseline.yml` and `el_cleanup=true` mask them on their own.
+  ([#285](https://github.com/mhaluska/homelab-manager-skill/issues/285))
+- **EL9's plain package is offered next to newer module streams.** When a stream retires and EL9's default package
+  (no module) is supported longer, the pre-flight lists `el_module_streams=<name>:default` with its end of support,
+  and the security audit names it too, as a downgrade to check. ([#286](https://github.com/mhaluska/homelab-manager-skill/issues/286))
+
+### Improved
+- **Autoremove keeps development packages and the ones you name.** `-devel`, `-headers` and `-doc` packages are no
+  longer taken, and `-e autoremove_allow=pkg1,pkg2` lets autoremove take protected packages you have checked; the
+  skip message lists them ready to paste. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7466542351))
+- **`AcceptEnv`, `SetEnv` and other kept SSH settings survive the EL9 switch.** The `sshd_config` comparison carries
+  them over, and lists any other setting it does not carry so you can check it.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7484888887))
+- **Third-party release packages are cleaned up after the upgrade.** EL8 release packages of repositories such as
+  Zabbix are listed under `release_packages`, and `el_cleanup=true` drops them from the RPM database while their
+  repository files stay. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7480658527))
+
+### Fixed
+- **Repositories with `rocky/8` or `almalinux/8` in their URL move to EL9.** They counted as plain and kept pointing
+  at EL8 packages. ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7480658527))
+- **`libcgroup` is cleaned up with the other EL8 leftovers.** ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7476859031))
+
+### Upgrading
+- `init_repo.py --sync-managed` adds the root `ansible.cfg` and the updated playbooks; an `ansible.cfg` you wrote
+  yourself at the root is left alone.
 ## 0.77.11 — 2026-12-06
 
 A fix for updating existing repositories to 0.77.10.
