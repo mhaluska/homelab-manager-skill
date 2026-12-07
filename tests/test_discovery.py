@@ -1255,6 +1255,10 @@ esac""",
                   for l in sh("dryrun", "8", "9", "rocky", "", "", "nodejs:18,nodejs:20", "nodejs:22,redis:6").splitlines()
                   if l.startswith("stream\t")}
         self.assertEqual((chosen["nodejs"], chosen["redis"]), (["chosen", "22"], ["badchoice", "6"]))
+        # GitHub issue #286: <name>:default leaves EL9's plain packages, even for a stream EL9 still has
+        plan = {l.split("\t")[1]: l.split("\t")[3:5]
+                for l in sh("dryrun", "8", "9", "rocky", "", "", "", "nginx:default").splitlines() if l.startswith("stream\t")}
+        self.assertEqual(plan["nginx"][0], "default")
         self.assertEqual(Path(str(log) + ".root").read_text().splitlines()[-1].split(),
                          ["nodejs.module", "postgresql.module", "Packages"])
         self.assertIn("dnf -q --disablerepo=* repoquery --installed --qf %{name} %{from_repo} gone-pkg iptables",
@@ -1983,7 +1987,8 @@ esac""",
         expr = expr[:re.search(r"\n        \w", expr[1:]).start() + 2]
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
-        dates = json.loads((SCRIPTS.parent / "assets/support-dates.json").read_text())["el_streams"]
+        data = json.loads((SCRIPTS.parent / "assets/support-dates.json").read_text())
+        dates = data["el_streams"]
         (d / "t.yml").write_text(textwrap.dedent("""\
             - hosts: localhost
               gather_facts: false
@@ -2000,16 +2005,28 @@ esac""",
         streams = [["stream", "nodejs", "20", "retired", "-", "18,20,22,24,26", "22", "nodejs", "20.19.2", "-"],
                    ["stream", "php", "8.2", "keep", "8.2", "8.1,8.2,8.3", "8.2", "php", "8.2.13", "-"],
                    ["stream", "redis", "6", "default", "-", "7", "7", "redis", "6.2", "-"],
-                   ["stream", "foo", "1", "reset", "-", "-", "-", "-", "-", "-"]]
+                   ["stream", "foo", "1", "reset", "-", "-", "-", "-", "-", "-"],
+                   ["stream", "nginx", "1.24", "keep", "1.24", "1.22,1.24,1.26", "1.24", "nginx", "1.24.0", "-"],
+                   ["stream", "postgresql", "12", "default", "-", "15,16", "15", "postgresql", "12.22", "-"]]
         r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml"),
                             "-e", json.dumps({"hm_el_streams": streams, "hm_el_stream_dates": dates,
+                                              "hm_el_stream_defaults": data["el_defaults"],
                                               "hm_el_retired": [k for k, v in dates["9"].items() if v < "2026-12-06"]})],
                            capture_output=True, text=True, cwd=d, timeout=120, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads((d / "out.json").read_text())
         self.assertEqual(out["nodejs"], "nodejs:22 → 2027-04-30 (oldest compatible), nodejs:24 → 2028-04-30, "
                                         "nodejs:26 → 2029-04-30 (longest support)")
-        self.assertEqual(out["php"], "php:8.2 → 2029-05-31 (oldest compatible), php:8.3 → 2029-05-31 (longest support)")
+        # GitHub issue #286: the plain packages as one more choice (nodejs 16 ended in 2024: not offered)
+        self.assertEqual(out["php"], "php:8.2 → 2029-05-31 (oldest compatible), php:8.3 → 2029-05-31, "
+                                     "php:default (plain packages, php 8.0) → 2032-05-31 (longest support, a downgrade "
+                                     "from 8.2)")
+        self.assertEqual(out["nginx"], "nginx:1.24 → 2027-05-31 (oldest compatible), nginx:1.26 → 2028-05-31, "
+                                       "nginx:default (plain packages, nginx 1.20) → 2032-05-31 (longest support, "
+                                       "a downgrade from 1.24)")
+        self.assertEqual(out["postgresql"], "postgresql:15 → 2028-11-30 (oldest compatible), postgresql:16 → 2029-05-31, "
+                                            "postgresql:default (plain packages, postgresql 13) → 2032-05-31 (longest "
+                                            "support)")                                      # 13 after 12: no downgrade
         self.assertNotIn("foo", out)
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")

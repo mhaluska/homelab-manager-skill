@@ -93,6 +93,9 @@ Read-only by default; report findings with severity and a proposed fix, change n
    Enabled streams without installed packages and full-life, rolling and dependent streams are not judged. The
    findings feed the upgrade plan (`references/patching.md`): hosts on a retired runtime or release go first. A
    stream switch (`dnf module switch-to`) or removal is a change with the user's yes, after checking what uses it.
+   A stream finding also names EL9's plain packages when they are supported longer (`nginx` 1.20 until 2032 against
+   `nginx:1.24` until 2027; `el_defaults` in support-dates.json): `dnf module reset <name>`, then `dnf distro-sync
+   '<name>*'`. Say when that is a downgrade: the application's configuration has to work with the older version.
 4. **By hand** (the report's "Still to check by hand"), adding evidence to the draft: a PBS outside the inventory
    (`proxmox-backup-manager acl list`); the repo: no secrets in Git history
    (`scripts/git-hooks/pre-commit --history`: the hook's checks over every commit), `.gitignore` covers

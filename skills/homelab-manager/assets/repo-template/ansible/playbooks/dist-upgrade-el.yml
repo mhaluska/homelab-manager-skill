@@ -23,7 +23,8 @@
 # streams, each mapped to EL9 (GitHub issue #266): the same stream when EL9 still supports it (enabled again
 # after the reset; support dates from the skill's support-dates.json, needs hm_scripts), else refused with the
 # oldest supported stream not older than it proposed, with each supported one's end of support (el_module_streams=<name>:<stream> picks one, the same one
-# keeps it); a stream EL9 doesn't have falls back to EL9's default stream or non-modular package, refused when
+# keeps it; <name>:default the EL9 plain packages, often supported longest: listed with the streams, GitHub issue #286);
+# a stream EL9 doesn't have falls back to EL9's default stream or non-modular package, refused when
 # that is a downgrade or an upgrade while EL9 offers streams to choose from (el_allow_stream=<name> accepts it);
 # network-scripts (EL9 has none) removed only when NetworkManager runs the network and the legacy network service
 # is off; the repositories (PowerTools becomes CRB;
@@ -119,6 +120,10 @@
         hm_el_stream_dates: >-
           {{ ((lookup('ansible.builtin.file', hm_scripts ~ '/../assets/support-dates.json', errors='ignore') or '{}')
               | from_json).el_streams | default({}) if hm_scripts is defined else {} }}
+        # the EL9 version of a module's plain packages (after the reset, no stream) and its end of support (GitHub #286)
+        hm_el_stream_defaults: >-
+          {{ ((lookup('ansible.builtin.file', hm_scripts ~ '/../assets/support-dates.json', errors='ignore') or '{}')
+              | from_json).el_defaults | default({}) if hm_scripts is defined else {} }}
       vars:   # a comma-separated -e value or a list
         hm_s: "{{ stop_services | default('', true) }}"
         hm_d: "{{ el_disable_repos | default('', true) }}"
@@ -309,14 +314,25 @@
               {%- set ns.end = dates[s[1] ~ ':' ~ st] -%}
               {%- set ns.longest = st -%}   {#- version order: a tie goes to the newer stream -#}
             {%- endfor -%}
+            {%- set dflt = (hm_el_stream_defaults | default({}))[target_release | string][s[1]] | default([]) -%}
+            {%- set dflt = dflt if dflt and dflt[1] > now().strftime('%Y-%m-%d') else [] -%}
             {%- set items = [] -%}
             {%- for st in ok -%}
               {%- set d = dates[s[1] ~ ':' ~ st] | default('') -%}
               {%- set marks = (['oldest compatible'] if st == s[6] else [])
-                              + (['longest support'] if st == ns.longest and ok | length > 1 else []) -%}
+                              + (['longest support'] if st == ns.longest and ok | length > 1
+                                 and not (dflt and dflt[1] > ns.end) else []) -%}
               {%- set _ = items.append(s[1] ~ ':' ~ st ~ (' → ' ~ d if d else '')
                                        ~ (' (' ~ marks | join(', ') ~ ')' if marks else '')) -%}
             {%- endfor -%}
+            {#- the plain packages, el_module_streams=<name>:default: a downgrade when older than the stream -#}
+            {%- if dflt -%}
+              {%- set marks = (['longest support'] if dflt[1] > ns.end else [])
+                              + (['a downgrade from ' ~ s[2]] if dflt[0] is version(s[2], '<', version_type='loose')
+                                 else []) -%}
+              {%- set _ = items.append(s[1] ~ ':default (plain packages, ' ~ s[1] ~ ' ' ~ dflt[0] ~ ') → ' ~ dflt[1]
+                                       ~ (' (' ~ marks | join(', ') ~ ')' if marks else '')) -%}
+            {%- endif -%}
             {%- set _ = out.update({s[1]: items | join(', ')}) if items -%}
           {%- endfor -%}
           {{ out }}
@@ -440,7 +456,7 @@
               {%- if s[3] == 'badchoice' -%}
                 {%- set _ = out.append('el_module_streams names ' ~ s[1] ~ ':' ~ s[4] ~ ', which EL9 does not offer'
                                        ~ (' (its streams: ' ~ s[5] | replace(',', ', ') ~ ')' if s[5] != '-' else '')) -%}
-              {%- elif s[1] in hm_el_allow_stream -%}
+              {%- elif s[1] in hm_el_allow_stream or (s[1] ~ ':default') in hm_el_choose -%}
               {%- elif s[3] == 'retired' -%}
                 {%- set _ = out.append('module stream ' ~ ms ~ ' is past its support on EL9 (no updates since '
                                        ~ hm_el_stream_dates[target_release | string][ms] | default('?') ~ ').' ~ pick
@@ -528,7 +544,8 @@
                           ~ (', EL9 streams ' ~ s[5] | replace(',', ', ') if s[5] != '-' else ''))
                          if s[9] in ['same', 'up', 'down']
                     else ('reset: ' ~ s[7] ~ ' removed by the upgrade') if s[9] == 'removed'
-                    else 'reset') ~ (' — accepted (el_allow_stream)' if s[1] in hm_el_allow_stream and s[3] in ['default', 'retired'] else '')) -%}
+                    else 'reset') ~ (' — accepted (el_allow_stream)' if s[1] in hm_el_allow_stream and s[3] in ['default', 'retired'] else '')
+                    ~ (' — chosen (el_module_streams=' ~ s[1] ~ ':default)' if (s[1] ~ ':default') in hm_el_choose else '')) -%}
             {%- endfor -%}
             {{ out if hm_el_streams else (hm_modules.stdout_lines | default([]) | select | list) }}
           stream_support: "{{ 'checked (support-dates.json)' if hm_el_stream_dates else 'not checked: pass -e hm_scripts=<skill dir>/scripts' }}"

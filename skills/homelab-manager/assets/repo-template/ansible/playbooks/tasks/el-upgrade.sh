@@ -70,7 +70,7 @@
 # stream lines (GitHub issue #266): stream TAB <name> TAB <FROM stream> TAB <action> TAB <to> TAB <TO streams, comma,
 # or -> TAB <proposal or -> TAB <package> TAB <its version> TAB <change>. action: keep (the same stream on TO, still
 # supported: enabled again), chosen (CHOOSE names one TO has), badchoice (one TO doesn't have), retired (the same
-# stream on TO is past its support), default (TO has no such stream: the reset leaves TO's default stream or the
+# stream on TO is past its support), default (TO has no such stream, or CHOOSE says NAME:default: the reset leaves TO's default stream or the
 # non-modular package; to is the version the dry run installs, change same|up|down|removed|-), reset (no package of
 # it installed). package: the stream's package whose version is the stream (nodejs 20.19.2 for nodejs:20), or -.
 # proposal: the oldest TO stream not older than FROM that is not retired.
@@ -307,7 +307,8 @@ stream_plan() {
         if (avail == "") avail = "-"
         c = ""
         if (match(choose, "," n ":[^,]+")) { c = substr(choose, RSTART + length(n) + 2, RLENGTH - length(n) - 2) }
-        if (c != "") { act = index("," avail ",", "," c ",") ? "chosen" : "badchoice"; to = c }
+        if (c == "default") { act = "default"; to = "-" }   # NAME:default: the plain packages of TO (GitHub issue #286)
+        else if (c != "") { act = index("," avail ",", "," c ",") ? "chosen" : "badchoice"; to = c }
         else if (!(k in cnt)) { act = "reset"; to = "-" }
         else if (has && index(retired, "," k ",")) { act = "retired"; to = "-" }
         else if (has) { act = "keep"; to = f }

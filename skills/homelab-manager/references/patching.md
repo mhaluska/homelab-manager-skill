@@ -295,6 +295,8 @@ leapp/ELevate. Every option is listed in the playbook's header.
    refused with the oldest supported stream not older than it proposed and every supported EL9 stream listed with its end of support (the longest-supported one marked; what the application needs decides); a stream EL9 doesn't have falls back to
    EL9's default stream or package, refused when that is a downgrade (`nginx:1.24` → 1.20) or an upgrade while EL9
    offers streams (`nodejs:10` → 16). `el_module_streams=<name>:<stream>` picks a stream (the same one keeps it),
+   `<name>:default` EL9's plain packages, listed with the streams when still supported (`nginx` 1.20, `php` 8.0,
+   `postgresql` 13 until 2032: often the longest support, but maybe a downgrade: check the application),
    `el_allow_stream=<name>` accepts the fall back after checking what uses it (a database needs its data
    upgraded too). `network-scripts` (EL9 has none) goes without a yes only when NetworkManager runs the network
    and the legacy `network` service is off; otherwise the run refuses until NetworkManager takes over (from the
