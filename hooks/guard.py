@@ -2405,7 +2405,7 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 # tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
 # its new hash here (the test failure prints it).
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
-    "9bb036799ff3dfd152771bdacd51b597e294e40784aaa2abebb89d41ce39264c": "playbooks/check-updates.yml",
+    "5b7312fe67ca89523e27fcc086b62cb3261515d864f71a47f59fb1e233612bfa": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
     "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
     "97e00978fe958434792b866258852d3cf1bf225f3d703433d9ac660a2a49e9af": "playbooks/patch-windows.yml",
