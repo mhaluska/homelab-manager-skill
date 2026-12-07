@@ -3,3 +3,4 @@ hm_logging_os_forwarder: syslog-ng   # rsyslog is not in Arch's repositories
 hm_logging_os_forward_package: syslog-ng
 hm_logging_os_forward_service: syslog-ng@default
 hm_logging_os_forward_file: /etc/syslog-ng/conf.d/90-homelab-manager-forward.conf
+hm_logging_os_syslog_ng_source: s_local   # system() and internal() in Arch's syslog-ng.conf

@@ -12,6 +12,15 @@
     state: present
   register: hm_logging_forward_package
 
+- name: Rsyslog drop-in directory (Alpine's rsyslog.conf includes it, its package doesn't create it)
+  ansible.builtin.file:
+    path: "{{ hm_logging_os_forward_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hm_logging_os_forwarder == 'rsyslog'
+
 - name: Rsyslog forwarding drop-in
   ansible.builtin.copy:
     dest: "{{ hm_logging_os_forward_file }}"
@@ -56,7 +65,7 @@
         network("{{ hm_logging_forward.host }}" port({{ hm_logging_forward.port | default(514) }})
                 transport("{{ hm_logging_forward.protocol | default('udp') }}"));
       };
-      log { source(src); destination(d_hm_forward); };
+      log { source({{ hm_logging_os_syslog_ng_source }}); destination(d_hm_forward); };
   when: hm_logging_os_forwarder == 'syslog-ng'
   notify: Hm_logging restart syslog
 
