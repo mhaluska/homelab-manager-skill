@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a role's repository survives, a leapp VM upgrade isn't refused
+by its own leapp build, and stopped services come back when a run fails.
+
+### Fixed
+- **A vendor's release package no longer overwrites a role's repository.** EL8 release packages of third-party
+  repositories (such as `zabbix-release`) are dropped from the RPM database before distro-sync, so their EL9 build
+  can't replace a repository file a role manages; the pre-flight lists them. The result's `repositories_changed`
+  names any third-party repository whose address changed beyond 8 → 9.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7489585528))
+- **leapp VM upgrades accept the leapp build the run chose.** A newer leapp build in the ELevate repository no longer
+  counts as a pending update, the pre-flight shows the installed leapp version instead of "not installed", and the
+  installed build is used even when the repository hides it.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7492504249))
+- **`stop_services` come back when a run fails.** A VM starts them again right after the snapshot, before leapp
+  needs DNS; a failure before distro-sync or leapp starts them again; and a container's pre-flight refuses to stop
+  its own DNS server (such as an IdM server's named, stopped with `ipa`).
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7492504821))
+
 ## 0.78.0 — 2026-12-07
 
 Playbooks now run from the repository root, containers stop reporting the same failed units after every boot, and
