@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.78.1 — 2026-12-07
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a role's repository survives, a leapp VM upgrade isn't refused
 by its own leapp build, and stopped services come back when a run fails.
