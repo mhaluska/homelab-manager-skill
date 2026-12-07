@@ -38,6 +38,14 @@
       {{ pattern }}
       {% endfor %}
 
+- name: Directory of the backup script (Alpine has no /usr/local/sbin)
+  ansible.builtin.file:
+    path: "{{ hm_backup_script | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Backup script
   ansible.builtin.template:
     src: hm-backup.sh.j2
