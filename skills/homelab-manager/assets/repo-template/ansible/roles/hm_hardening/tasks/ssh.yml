@@ -53,10 +53,11 @@
         mode: "0755"
       when: ansible_facts.os_family == 'Debian' and not ansible_check_mode
 
-    - name: Does sshd use PAM here?
+    - name: PAM for sshd, and where its moduli file is
       ansible.builtin.stat:
-        path: /etc/pam.d/sshd
-      register: hm_hardening_sshd_pam
+        path: "{{ item }}"
+      loop: [/etc/pam.d/sshd, /etc/ssh/moduli, /usr/etc/ssh/moduli]
+      register: hm_hardening_sshd_files
       when: hm_hardening_ssh | bool
 
     - name: The devsec switches for this host
@@ -82,7 +83,10 @@
       when: hm_hardening_ssh | bool
 
     - name: Does sshd_config include sshd_config.d?
-      ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config
+      ansible.builtin.shell: |
+        f=/etc/ssh/sshd_config
+        [ -e "$f" ] || f=/usr/etc/ssh/sshd_config   # openSUSE 16: only the vendor file, in /usr/etc
+        grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$f"
       register: hm_hardening_include
       changed_when: false
       failed_when: hm_hardening_include.rc > 1

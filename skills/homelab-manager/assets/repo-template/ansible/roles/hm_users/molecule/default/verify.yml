@@ -26,7 +26,10 @@
       register: hm_users_verify_dropin
 
     - name: The sudoers files parse
-      ansible.builtin.command: visudo -c
+      # openSUSE 16 has no /etc/sudoers and its package ships /usr/etc/sudoers 0444, which `visudo -c` refuses
+      ansible.builtin.shell: |
+        if [ -e /etc/sudoers ]; then exec visudo -c; fi
+        for f in /etc/sudoers.d/*; do visudo -cf "$f" || exit 1; done
       changed_when: false
 
     - name: Expected state
