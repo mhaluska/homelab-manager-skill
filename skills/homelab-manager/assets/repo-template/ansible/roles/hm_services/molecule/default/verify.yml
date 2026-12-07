@@ -1,6 +1,8 @@
 - name: Verify
   hosts: all
   become: true
+  vars:
+    hm_services_systemd: "{{ ansible_facts.service_mgr == 'systemd' }}"
   tasks:
     - name: Services
       ansible.builtin.service_facts:
@@ -9,6 +11,7 @@
       ansible.builtin.systemd_service:
         name: hm-demo.timer
       register: hm_services_verify_timer
+      when: hm_services_systemd | bool
 
     - name: Root crontab
       ansible.builtin.command: crontab -l -u root
@@ -25,13 +28,25 @@
         path: /etc/cron.d/hm-demo
       register: hm_services_verify_cronfile
 
-    - name: Expected state
+    - name: Expected state (systemd)
       ansible.builtin.assert:
         that:
           - ansible_facts.services['hm-app.service'].state == 'running'
           - ansible_facts.services['hm-app.service'].status == 'enabled'
           - hm_services_verify_timer.status.UnitFileState == 'enabled'
           - hm_services_verify_timer.status.ActiveState == 'active'
+          - hm_services_verify_cronfile.stat.exists
+      when: hm_services_systemd | bool
+
+    - name: Expected state (OpenRC)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['syslog'].state == 'running'
+          - not hm_services_verify_cronfile.stat.exists
+      when: not hm_services_systemd | bool
+
+    - name: Expected state
+      ansible.builtin.assert:
+        that:
           - "'*/30 * * * * /bin/true' in hm_services_verify_crontab.stdout"
           - not hm_services_verify_old.stat.exists
-          - hm_services_verify_cronfile.stat.exists

@@ -1,3 +1,12 @@
+- name: Cron files need a cron daemon that reads /etc/cron.d
+  ansible.builtin.assert:
+    that: hm_services_os_cron_d | default(true) | bool
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ ansible_facts.os_family }}'s cron daemon reads no /etc/cron.d, so jobs with a
+      cron_file would never run here: leave cron_file out (they go to the user's crontab).
+    quiet: true
+  when: hm_services_cron | selectattr('cron_file', 'defined') | list | length > 0
+
 - name: Cron daemon installed
   ansible.builtin.package:
     name: "{{ hm_services_os_cron_package }}"

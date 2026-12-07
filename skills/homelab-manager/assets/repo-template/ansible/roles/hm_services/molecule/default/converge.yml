@@ -2,7 +2,10 @@
   hosts: all
   become: true
   vars:
-    hm_services_units:
+    # units and timers need systemd; on OpenRC (Alpine) a native service and the crontab are tested instead
+    hm_services_systemd: "{{ ansible_facts.service_mgr == 'systemd' }}"
+    hm_services_units: "{{ hm_services_sample_units if hm_services_systemd else [] }}"
+    hm_services_sample_units:
       - name: hm-app.service
         content: |
           [Unit]
@@ -11,12 +14,13 @@
           ExecStart=/bin/sleep infinity
           [Install]
           WantedBy=multi-user.target
-    hm_services:
-      - {name: hm-app, state: started, enabled: true}
-    hm_services_timers:
+    hm_services: "{{ [{'name': 'hm-app' if hm_services_systemd else 'syslog', 'state': 'started', 'enabled': true}] }}"
+    hm_services_timers: "{{ hm_services_sample_timers if hm_services_systemd else [] }}"
+    hm_services_sample_timers:
       - {name: demo, on_calendar: "*-*-* 03:15", command: /bin/true, user: nobody}
       - {name: old, state: absent}
-    hm_services_cron:
+    hm_services_cron: "{{ hm_services_sample_cron if hm_services_os_cron_d | default(true) else hm_services_sample_cron[:1] }}"
+    hm_services_sample_cron:
       - {name: demo job, job: /bin/true, minute: "*/30", user: root}
       - {name: demo file, job: /bin/true, special_time: daily, user: root, cron_file: hm-demo}
   roles:

@@ -12,3 +12,4 @@
         dest: /etc/systemd/system/hm-old.timer
         content: "[Timer]\nOnCalendar=daily\n"
         mode: "0644"
+      when: ansible_facts.service_mgr == 'systemd'

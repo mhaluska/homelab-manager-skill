@@ -39,7 +39,8 @@ Behaviour:
 - Check mode leaves out services and timers whose unit this run would create, and cron jobs when the cron daemon
   isn't installed yet: the file tasks already show those changes.
 - Units and timers need systemd: on Alpine (OpenRC) the role stops with a message when they're set; services and
-  cron jobs work there (`rc-service`, busybox `crond`).
+  cron jobs work there (`rc-service`, busybox `crond`). Busybox `crond` reads no `/etc/cron.d`, so a job with
+  `cron_file` stops the role there too.
 
 OS families (`vars/<family>.yml`: cron package and service): Debian/Ubuntu `cron`, RedHat `cronie`/`crond`,
 Suse `cronie`/`cron`, Alpine busybox `crond`, Arch `cronie`. Test: `molecule test` in this directory.
