@@ -22,6 +22,7 @@
 
     - name: The rules file is valid and included at boot
       ansible.builtin.shell: >-
-        nft -c -f /etc/nftables.d/hm-firewall.nft 2>/dev/null || nft -c -f /etc/nftables/hm-firewall.nft;
-        grep -rqs 'hm-firewall.nft' /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft
+        { nft -c -f /etc/nftables.d/hm-firewall.nft 2>/dev/null || nft -c -f /etc/nftables/hm-firewall.nft; } &&
+        grep -qs -F -e 'hm-firewall.nft' -e 'include "/etc/nftables.d/*.nft"'
+        /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft /etc/systemd/system/hm-firewall.service
       changed_when: false

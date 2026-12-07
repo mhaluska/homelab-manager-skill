@@ -41,7 +41,8 @@ hm_firewall_rules:
   `/etc/nftables/hm-firewall.nft` on EL), loaded with `nft -f`; the file deletes and re-creates only that table, so
   Docker's, libvirt's and the distribution's tables stay. The table holds exactly the rules in the data: a rule
   left out of the list is gone. The main configuration includes the file for the next boot and `nftables.service` is
-  enabled, but never (re)started here: Debian's `/etc/nftables.conf` starts with `flush ruleset`.
+  enabled, but never (re)started here: Debian's `/etc/nftables.conf` starts with `flush ruleset`. Where the
+  distribution ships no nftables service (openSUSE Leap), the role's own `hm-firewall.service` loads the file at boot.
 - **ufw** and **firewalld**: additive; a rule left out of the list stays, `state: absent` removes it. ufw: SSH
   first, then the rules, the default policy and `ufw enable`. firewalld: SSH first (into the permanent configuration
   even while it is stopped), then start it, then the rules, permanent and immediate.

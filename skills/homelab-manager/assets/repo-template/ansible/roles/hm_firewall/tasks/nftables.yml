@@ -1,6 +1,7 @@
 # nftables: the rules live in the table `inet hm_firewall`, one file loaded with `nft -f` (the file deletes and
 # re-creates only that table). nftables.service is enabled for the next boot but never (re)started here: Debian's
-# /etc/nftables.conf starts with `flush ruleset`, which would drop the rules Docker or libvirt added.
+# /etc/nftables.conf starts with `flush ruleset`, which would drop the rules Docker or libvirt added. Where the
+# distribution ships no nftables service (openSUSE Leap), hm-firewall.service loads the rules file at boot instead.
 - name: Directory of the rules file
   ansible.builtin.file:
     path: "{{ hm_firewall_nft_file | dirname }}"
@@ -32,11 +33,51 @@
   when: hm_firewall_nft_include | bool and hm_firewall_nft_main_stat.stat.exists
   register: hm_firewall_nft_boot
 
+- name: Does the distribution ship an nftables service?  # noqa: command-instead-of-module (the module cannot list unit files)
+  ansible.builtin.command: systemctl list-unit-files --no-legend {{ hm_firewall_nft_service }}.service
+  register: hm_firewall_nft_unit
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts.service_mgr == 'systemd'
+
+- name: Without one, a unit of its own loads the rules file at boot (openSUSE Leap)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/hm-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # homelab-manager hm_firewall: loads the table inet hm_firewall at boot; edit the inventory data, not this file
+      [Unit]
+      Description=homelab-manager firewall rules (table inet hm_firewall)
+      Wants=network-pre.target
+      Before=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=nft -f {{ hm_firewall_nft_file }}
+
+      [Install]
+      WantedBy=multi-user.target
+  register: hm_firewall_nft_own_unit
+  when: >-
+    not hm_firewall_package_missing and ansible_facts.service_mgr == 'systemd'
+    and hm_firewall_nft_unit.stdout | trim == ''
+
 - name: The nftables service starts at boot
   ansible.builtin.service:
     name: "{{ hm_firewall_nft_service }}"
     enabled: true
-  when: not hm_firewall_package_missing
+  when: not hm_firewall_package_missing and hm_firewall_nft_own_unit is skipped
+
+- name: The unit of its own starts at boot
+  ansible.builtin.systemd_service:
+    name: hm-firewall.service
+    enabled: true
+    daemon_reload: "{{ hm_firewall_nft_own_unit is changed }}"
+  when: hm_firewall_nft_own_unit is not skipped
 
 - name: Is the table loaded?
   ansible.builtin.command: nft list table inet hm_firewall
