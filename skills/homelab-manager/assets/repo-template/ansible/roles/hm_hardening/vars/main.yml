@@ -103,7 +103,7 @@ hm_hardening_ssh_base:
   ssh_client_hardening: false
   ssh_server_password_login: "{{ 'ssh-password-auth' is match(hm_hardening_skip_re) }}"
   ssh_x11_forwarding: "{{ 'ssh-x11-forwarding' is match(hm_hardening_skip_re) }}"
-# what devsec ssh_hardening (dev-sec/ansible-collection-hardening) gets wrong on some systems:
+# what devsec ssh_hardening (dev-sec/ansible-collection-hardening) gets wrong on some systems (GitHub issue #291):
 # - sshd built without PAM (Alpine's openssh-server: no /etc/pam.d/sshd): its Alpine vars still claim PAM support and
 #   its "Disable dynamic MOTD" task fails on the missing file
 # - openSUSE 16 keeps the vendor files in /usr/etc/ssh: its weak-moduli check reads /etc/ssh/moduli, which isn't there
