@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+The configuration roles now work on Alpine, openSUSE Leap 16 and Arch Linux as well, and are tested there on every
+change.
+
+### Improved
+- **The roles are tested on Alpine, openSUSE Leap 16 and Arch Linux.** Each role runs on them in CI next to Debian,
+  Ubuntu and Rocky Linux: applied, applied again without changes, then checked. Bugs in other projects the roles
+  work around are tracked in [#291](https://github.com/mhaluska/homelab-manager-skill/issues/291).
+
+### Fixed
+- **`hm_storage` no longer trusts busybox's `blkid` on Alpine.** It reads no signatures, so a disk with data looked
+  empty; the role now installs util-linux's `blkid` and `lsblk` and refuses to touch a device when only busybox's
+  is there.
+- **Alpine hosts run the roles through.** `hm_hardening` handles an sshd built without PAM, sshd is reloaded only
+  when it runs, `hm_services` refuses `cron_file` (busybox crond reads no `/etc/cron.d`), `hm_backup` creates its
+  script's directory, `hm_logging` creates `/etc/rsyslog.d`, and `hm_packages` in check mode lists the packages it
+  would remove instead of failing.
+- **openSUSE Leap 16 hosts run the roles through.** sshd's vendor configuration in `/usr/etc/ssh` is read by
+  `hm_hardening`, `hm_users`, `ssh-keys-only.yml` and `sshd-settings.yml`, and `hm_firewall` loads its rules at boot
+  with its own `hm-firewall.service` where nftables has no service or no main configuration (Leap 15 and 16).
+- **Arch hosts forward their logs.** `hm_logging` sends from syslog-ng's `s_local` source, the one Arch's
+  configuration defines.
+
 ## 0.78.1 — 2026-12-07
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a role's repository survives, a leapp VM upgrade isn't refused
