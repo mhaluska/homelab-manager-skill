@@ -25,7 +25,8 @@
   ansible.builtin.debug:
     msg: >-
       {{ inventory_hostname }}: {{ 'sshd is not installed' if hm_users_sshd_include.rc > 1 else 'sshd_config does not
-      include sshd_config.d (OpenSSH before 8.2)' }}: PermitRootLogin is not set here (sshd-settings.yml can).
+      include sshd_config.d (OpenSSH before 8.2, or a configuration tool replaced the file; on OpenSSH 8.2 and later
+      hm_hardening_sshd_include adds it)' }}: PermitRootLogin is not set here (sshd-settings.yml can).
   when: hm_users_sshd_include.rc != 0
 
 - name: PermitRootLogin drop-in

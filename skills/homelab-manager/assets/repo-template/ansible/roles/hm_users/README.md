@@ -38,8 +38,9 @@ Behaviour:
   `@includedir /etc/sudoers.d` when it has no include line.
 - Passwords are never set from data (no secrets in `group_vars`); `password_lock: true` locks the password.
 - `state: absent` removes a user but keeps the home directory unless `remove_home: true`.
-- The root drop-in is written only where `sshd_config` includes `sshd_config.d` (OpenSSH 8.2+; EL8 is reported
-  and left alone). The handler runs `sshd -t`, then restarts a socket-triggered sshd or reloads it.
+- The root drop-in is written only where `sshd_config` includes `sshd_config.d` (OpenSSH 8.2+). Elsewhere (EL8,
+  or a `sshd_config` a configuration tool replaced) the host is reported and left alone; on OpenSSH 8.2+
+  `hm_hardening_sshd_include: true` adds the `Include`. The handler runs `sshd -t`, then restarts a socket-triggered sshd or reloads it.
 - In check mode, keys of users that don't exist yet are left out (the user task already shows the change).
 
 Fixes security_audit findings: `ssh-root-login` (with `hm_users_root_ssh`), and `sudo-nopasswd-<who>` once the
