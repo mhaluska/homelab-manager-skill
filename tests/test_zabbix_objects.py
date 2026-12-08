@@ -422,6 +422,18 @@ class AccessTests(Base):
         p = zbx_sync.build_plan(ACCESS_CFG, conf, zbx_sync.read_state(c, c), INV, admin=True)
         self.assertTrue(any("no Super admin" in e for e in p.errors), p.errors)
 
+    def test_plan_without_admin_skips_access_kinds(self):  # GitHub issue #293
+        conf = {"objects": {"user": [{"username": "bob", "params": {"roleid": {"role": "Admin role"}}}],
+                            "role": [{"name": "Super admin role", "params": {"type": 2}}]}}
+        p, st = self.plan(conf, admin=False)
+        self.assertEqual([o for o in p.ops if o["kind"] in ("user", "role")], [])
+        self.assertTrue(any("role, user: skipped" in n and "plan --admin" in n for n in p.notes), p.notes)
+        self.assertFalse(any("Super admin" in e for e in p.errors), p.errors)
+        ctx = zbx_objects.Ctx(ACCESS_CFG, conf, st, INV, False)
+        self.assertIsNone(ctx.admin_c)
+        zbx_objects.check_super_admins(p, ctx)                             # no admin client: nothing to read
+        self.assertFalse(any("Super admin" in e for e in p.errors), p.errors)
+
     def test_authentication_needs_confirm(self):
         conf = {"objects": {"authentication": {"params": {"ldap_auth_enabled": 1}}}}
         p, _ = self.plan(conf)

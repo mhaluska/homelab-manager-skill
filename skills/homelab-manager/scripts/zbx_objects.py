@@ -746,7 +746,8 @@ def plan_objects(plan, ctx: Ctx):
     if tokens:
         plan.notes.append("tokens: " + "; ".join(f"{zbxlib.secret_name(ctx.cfg, t)} writes {', '.join(ks)}"
                                                  for t, ks in sorted(tokens.items())))
-    if ctx.access and any(k in objects for k in ("user", "role", "usergroup")):
+    if ctx.access and ctx.admin_c is not None and any(k in objects for k in ("user", "role", "usergroup")):
+        # only with the admin token: without --admin no user or role change is planned (GitHub issue #293)
         check_super_admins(plan, ctx)
 
 
@@ -1077,7 +1078,10 @@ def guard_access(plan, ctx: Ctx, kind: str, current: dict | None, want: dict | N
 
 
 def check_super_admins(plan, ctx: Ctx):
-    """After the planned user and role changes, at least one enabled Super admin must be left."""
+    """After the planned user and role changes, at least one enabled Super admin must be left. Without the admin
+    token nothing to check: users and roles are read and changed with it only (GitHub issue #293)."""
+    if ctx.admin_c is None:
+        return
     try:
         users = read_objects(ctx.st, "user", ctx.admin_c)
         roles = {str(r["roleid"]): str(r.get("type")) for r in read_objects(ctx.st, "role", ctx.admin_c)}
