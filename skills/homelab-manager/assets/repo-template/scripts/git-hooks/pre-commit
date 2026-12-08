@@ -85,12 +85,12 @@ if changes | grep -v 'pre-commit: allow' | grep -nE \
 fi
 
 # password/secret/token/api_key assigned a literal value (YAML, HCL, INI, shell, compose environment), not a
-# reference (var., lookup(), {{ vault_… }}, a keychain name homelab/…) and at least 8 characters long
+# reference (var., lookup(), {{ vault_… }}, os.environ[…], a keychain name homelab/…) and at least 8 characters long
 value='["'\'']?[^"'\''[:space:]{$<(#][^[:space:]"'\'']{7,}'
 if changes | grep -v 'pre-commit: allow' | grep -E \
   -e '^\+[[:space:]]*(-[[:space:]]+)?(export[[:space:]]+)?["'\'']?([a-z0-9_]*[Pp]assword|[a-z0-9_]*[Pp]asswd|[a-z0-9_]*[Pp]assphrase|[Ss]ecret|client_secret|api_?key|secret_?key|access_?key|[Tt]oken)["'\'']?[[:space:]]*[:=][[:space:]]*'"$value" \
   -e '^\+[[:space:]]*(-[[:space:]]+)?(export[[:space:]]+)?[A-Z0-9_]*(PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)[[:space:]]*[:=][[:space:]]*'"$value" \
-  | grep -vE '[:=][[:space:]]*["'\'']?(var\.|local\.|each\.|data\.|module\.|lookup\(|env\(|!vault|vault_|homelab/|[A-Za-z_][A-Za-z0-9_.]*\(|true|false|null|none|changeme|CHANGEME|REPLACE)' \
+  | grep -vE '[:=][[:space:]]*["'\'']?(var\.|local\.|each\.|data\.|module\.|lookup\(|env\(|!vault|vault_|homelab/|[A-Za-z_][A-Za-z0-9_.]*\(|(os\.)?environ\[|true|false|null|none|changeme|CHANGEME|REPLACE)' \
   | sed -E 's/([:=][[:space:]]*["'\'']?.{2}).*/\1…/' | awk 'NR <= 5 { print } END { exit NR == 0 }'; then
   echo "pre-commit: the lines above (values cut) set a password, secret or token to a literal value."
   echo "            Keep it in the keychain or ansible-vault; a line that is fine as it is passes with"

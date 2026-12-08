@@ -1186,6 +1186,13 @@ class PreCommitHookTests(unittest.TestCase):
         self.assertIn('token: "ab…', r.stdout)
         self.assertNotIn("abcdefabcdefabcdef", r.stdout)   # the value is not printed
 
+    def test_environment_references(self):   # GitHub issue #301: os.environ[...] reads a value, it is no literal
+        for text in ['TOKEN = os.environ["X"]\n', 'api_key = os.environ["X"].strip()\n', 'token = environ["X"]\n',
+                     'TOKEN = os.environ.get("X")\n', 'password = os.getenv("X")\n']:
+            self.assertEqual(self.staged("tool.py", text), 0, text)
+        for text in ['TOKEN = "abcdefabcdef"\n', "export GITHUB_TOKEN=abcdefabcdef\n"]:
+            self.assertEqual(self.staged("tool.py", text), 1, text)
+
     def test_unencrypted_vault_file(self):
         self.assertEqual(self.staged("ansible/group_vars/all/vault.yml", "db_password: x\n"), 1)
         self.assertEqual(self.staged("ansible/group_vars/all/vault.yml", "$ANSIBLE_VAULT;1.1;AES256\n6162\n"), 0)
