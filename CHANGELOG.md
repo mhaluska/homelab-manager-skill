@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.79.0 — 2026-12-08
 
 The configuration roles now work on Alpine, openSUSE Leap 16 and Arch Linux as well, and are tested there on every
 change.
