@@ -105,6 +105,9 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
   proxy, status, description, encryption, `unlink: keep` (unlink without clearing the template's items; the
   default clears them and the plan marks it destructive). Groups outside the scope are refused; a managed host's
   out-of-scope groups are kept.
+- A host only in `hosts:` (not in the Ansible inventory, e.g. a Mac or an appliance) is managed too, but it is in
+  no Ansible group, so no `profiles:` entry applies: give its entry its own `groups:`/`templates:` (or let
+  `defaults:` decide them). `ack`, `maintenance --hosts` and `gate` take it like an inventory host.
 - `encryption: {connect: unencrypted|psk, accept: [unencrypted, psk], psk_identity, psk_secret}` (GitHub issue
   #230): connect is how the server reaches the agent (passive checks), accept what it takes from it (active
   checks); one left out is left alone (a new host: unencrypted). Identity and secret default to
@@ -202,7 +205,9 @@ guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.j
   report offers deletion; `status: absent` deletes it, with the user's yes.
 - **Rename or move**: drift shows the mismatch; change the entry (or `zabbix_host_name`) and plan.
 - **After a verified fix**: `ack <host> --message "…" [--commit <sha>] [--close]` acknowledges its open problems
-  (rw token, the guard asks). `--close` closes only those whose trigger allows manual close.
+  (rw token, the guard asks). `--close` closes only those whose trigger allows manual close. `<host>` is an
+  inventory name, a `hosts:` key of zabbix/config.yaml (not `status: absent`/`decommissioned`), or the short name
+  of exactly one of them; a refusal says why (not in either, outside `managed_scope`, or ambiguous).
 
 ## Patching with Zabbix
 
@@ -218,8 +223,9 @@ guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.j
    severity started; then the window closes either way, so a broken host alerts.
 By hand: `maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours N] --name N` / `stop --name N`,
 `gate --phase pre|post --hosts H…`. Windows other people opened are listed, never changed.
-Host windows cover only managed hosts (matched to the inventory). A Zabbix host the inventory doesn't know yet (a
-Windows VM not onboarded) stays unmuted; `--guests-of` names such hosts with a warning. A **group window**
+Host windows cover only managed hosts (an inventory host or a zabbix/config.yaml `hosts:` entry, matched as `plan`
+matches them; the rest is listed with the reason). A Zabbix host neither knows yet (a Windows VM not onboarded)
+stays unmuted; `--guests-of` names such hosts with a warning. A **group window**
 (`--groups G…`, own groups in `managed_scope.host_groups`) covers every host in G and in every group under it:
 Zabbix itself mutes only a group's direct members, and a site's parent group often holds none. It prints how
 many hosts it covers and refuses a window that would cover none. `zabbix.site_groups: {<site>: [G…]}` names
