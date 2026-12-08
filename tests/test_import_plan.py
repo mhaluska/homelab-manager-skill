@@ -468,6 +468,42 @@ class ImportPlanTests(unittest.TestCase):
         web = out[out.index('"web1" = {'):]
         self.assertNotIn("tags", web[:web.index("\n  }")])        # never set
 
+    def test_keeps_the_inventory_ansible_host(self):   # GitHub issue #289
+        rtr, same = vm(200, "rtr"), vm(201, "same")
+        rtr["ips"] = [{"ip": "198.51.100.7", "iface": "wan", "source": "agent"},
+                      {"ip": "10.0.10.1", "iface": "lan", "source": "agent"}]
+        same["ips"] = [{"ip": "fd00::5", "iface": "eth0", "source": "agent"},
+                       {"ip": "10.0.10.5", "iface": "eth0", "source": "agent"}]
+        static = vm(203, "static", ipconfig0="ip=10.0.10.30/24,gw=10.0.10.1")
+        self.snapshot({"config_version": 3, "guests": [rtr, same, lxc(202, "ct"), static]})
+        ansible = {"rtr": {"groups": [], "ansible_host": "10.0.10.1"}, "same": {"groups": [], "ansible_host": "10.0.10.5"},
+                   "ct": {"groups": [], "ansible_host": "10.0.10.6"}, "static": {"groups": [], "ansible_host": "st.lan"}}
+        out = self.in_process(ansible)
+
+        def entry(key):
+            e = out[out.index(f"# {key}"):]
+            return e[:e.index("\n  }")]
+        self.assertIn('ansible_host   = "10.0.10.1"', entry("200 rtr"))
+        self.assertIn("# ansible_host as Ansible host rtr has it: the computed address would be 198.51.100.7",
+                      entry("200 rtr"))
+        self.assertIn('ansible_host   = "st.lan"', entry("203 static"))   # the static address would replace it
+        for key in ("201 same", "202 ct"):            # the same address; DHCP LXC: no address in the output
+            self.assertNotIn("ansible_host", entry(key))
+        r = self.plan("--write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if shutil.which("tofu"):
+            fmt = subprocess.run(["tofu", "fmt", "-check", "-diff", "homelab.auto.tfvars"],
+                                 cwd=self.env, capture_output=True, text=True)
+            self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
+        variables = self.env / "variables.tf"          # an environment from before the attribute
+        variables.write_text("\n".join(line for line in variables.read_text().splitlines()
+                                       if not line.strip().startswith("ansible_host")) + "\n")
+        (self.env / "homelab.auto.tfvars").write_text(TFVARS)
+        out = self.in_process(ansible)
+        self.assertNotIn('ansible_host   = "10.0.10.1"', out)
+        self.assertIn("#   - the ansible_hosts output would change ansible_host of rtr from 10.0.10.1 to 198.51.100.7 "
+                      "(no ansible_host attribute in this environment's variables.tf", entry("200 rtr"))
+
     def test_uefi_needs_the_new_template(self):
         """An environment from before 0.64.0: its plan would switch to SeaBIOS or remove the EFI disk, the TPM state
         or a device's ROM file, so no entry."""

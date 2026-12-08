@@ -16,6 +16,11 @@ VMs also `cpu_type` (`x86-64-v2-AES`), `pci_devices` and `machine`
 container's to the node's DNS (not `defaults`). `protection = true` sets the Proxmox protection flag: Proxmox refuses to delete the guest or
 its disks, so a plan that destroys it fails at apply. Offer it for guests whose loss hurts (DNS, the NAS, the
 state bucket); turning it off is its own change and plan.
+`ansible_groups` (the generated inventory's groups; a Windows VM `["windows"]`) and `ansible_host`: the address
+the `ansible_hosts` output exports, instead of the computed one (the static address, else the first extra NIC's,
+else for a VM the guest agent's first address, in the agent's interface order: a router's WAN may come first).
+`tofu_hosts*.yml` loads after `hosts.yml` and wins, so `tofu_to_inventory.py` warns when a generated address
+replaces a different hand-written one; set `ansible_host` on the entry when the hand-written one is right.
 
 Settings an imported guest keeps (`tofu_import_plan.py` sets them from the snapshot; left out, the module plans what
 it always did). Both kinds: `startup = { order, up_delay, down_delay }` (seconds), the NIC's `firewall` and `mtu`.

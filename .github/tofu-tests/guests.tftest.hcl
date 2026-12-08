@@ -160,6 +160,26 @@ run "environment_entries" {
   }
 }
 
+# ansible_host overrides the computed address of the ansible_hosts output (#289); left out, the computed one.
+run "environment_ansible_host" {
+  command = plan
+  variables {
+    vms = {
+      rtr   = { vm_id = 101, template_vm_id = 9050, ipv4_address = "192.0.2.7/24", ansible_host = "192.0.2.1" }
+      app01 = { vm_id = 102, template_vm_id = 9050, ipv4_address = "192.0.2.22/24" }
+    }
+    containers = {
+      ct01 = { vm_id = 201, template_file_id = "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst",
+      ipv4_address = "192.0.2.31/24", ansible_host = "ct01.home.arpa" }
+    }
+  }
+  assert {
+    condition = (output.ansible_hosts["rtr"].ansible_host == "192.0.2.1" && output.ansible_hosts["app01"].ansible_host == "192.0.2.22"
+    && output.ansible_hosts["ct01"].ansible_host == "ct01.home.arpa")
+    error_message = "ansible_host does not override the computed address"
+  }
+}
+
 run "bad_vm_values" {
   command = plan
   variables {

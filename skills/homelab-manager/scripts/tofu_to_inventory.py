@@ -5,7 +5,9 @@
 
 The generated file is committed; hand-maintained hosts stay in hosts.yml. The default environment writes
 tofu_hosts.yml, any other tofu_hosts-<env>.yml; a site's environment (--site) also puts every host into the
-group site_<name>, so patching and plays treat them as hosts of that site.
+group site_<name>, so patching and plays treat them as hosts of that site. The generated file loads after
+hosts.yml and its ansible_host wins: a host whose generated address differs from a hand-written one gets a
+warning (GitHub issue #289; the entry's ansible_host attribute keeps the hand-written one).
 """
 from __future__ import annotations
 
@@ -36,6 +38,42 @@ def to_yaml(groups: dict[str, dict], env: str = "", site_group: str = "") -> str
     if len(lines) == 3:
         lines[-1] = "  children: {}"
     return "\n".join(lines) + "\n"
+
+
+def yaml_json(f: Path):
+    r = subprocess.run([hmlib.yq_bin(), "-o=json", ".", str(f)], capture_output=True, text=True, timeout=20)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    except ValueError:
+        return None
+
+
+def handwritten_hosts(inv: Path) -> dict[str, tuple[str, str]]:
+    """{host: (ansible_host, file)} set in the hand-written inventory files of ansible/inventory/managed (not
+    tofu_hosts*.yml). A host whose host_vars sets ansible_host is left out: host_vars wins over every inventory
+    file, the generated one included."""
+    out: dict[str, tuple[str, str]] = {}
+
+    def walk(group, f: Path):
+        if not isinstance(group, dict):
+            return
+        for h, v in (group.get("hosts") or {}).items() if isinstance(group.get("hosts"), dict) else ():
+            if isinstance(v, dict) and v.get("ansible_host") not in (None, ""):
+                out.setdefault(str(h), (str(v["ansible_host"]), f.name))
+        for child in (group.get("children") or {}).values() if isinstance(group.get("children"), dict) else ():
+            walk(child, f)
+    for f in sorted(inv.glob("*.y*ml")):
+        if f.name.startswith("tofu_hosts") or f.suffix not in (".yml", ".yaml"):
+            continue
+        doc = yaml_json(f)
+        for g in (doc or {}).values() if isinstance(doc, dict) else ():
+            walk(g, f)
+    for h in list(out):
+        hv = inv / "host_vars"
+        files = [hv / f"{h}{s}" for s in ("", ".yml", ".yaml")] + sorted((hv / h).glob("*.y*ml"))
+        if any(f.is_file() and isinstance(d := yaml_json(f), dict) and "ansible_host" in d for f in files):
+            del out[h]
+    return out
 
 
 def main():
@@ -87,6 +125,18 @@ def main():
     missing = [n for n, h in hosts.items() if not h.get("ansible_host")]
     if missing:
         print("No IP yet (DHCP, guest agent not reporting): " + ", ".join(missing))
+    try:   # GitHub issue #289: the generated file loads after hosts.yml, so its address silently wins
+        hand = handwritten_hosts(out.parent)
+    except (hmlib.ConfigError, OSError, subprocess.TimeoutExpired) as e:
+        hand = {}
+        print(f"tofu_to_inventory: hand-written inventory not compared ({e})", file=sys.stderr)
+    for name in sorted(hosts):
+        gen = str(hosts[name].get("ansible_host") or "")
+        if name in hand and gen and gen.lower() != hand[name][0].lower():
+            print(f"Warning: {name}: the generated ansible_host {gen} replaces {hand[name][0]} from {hand[name][1]}. "
+                  f"If {hand[name][0]} is right, set ansible_host = \"{hand[name][0]}\" on its entry in "
+                  "homelab.auto.tfvars (references/opentofu.md \"Entry attributes\") and run this again.",
+                  file=sys.stderr)
     return 0
 
 

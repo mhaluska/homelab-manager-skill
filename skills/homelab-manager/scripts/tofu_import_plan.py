@@ -16,7 +16,8 @@ devices passed through by resource mapping). Above an entry a comment names what
 rebuild or lost hardware (a raw PCI ID or USB passthrough, a root disk other than scsi0, NICs or mount points
 numbered with a gap, VLAN trunks, ...) gets no entry: it stays unmanaged, with a line for docs/decisions.md.
 A Windows VM gets ansible_groups = ["windows"]; a guest without Proxmox tags that discovery knows (its inventory
-host's OS and container runtime) a comment line with suggested tags, never set.
+host's OS and container runtime) a comment line with suggested tags, never set. An Ansible host whose
+ansible_host differs from what the ansible_hosts output would compute keeps it (ansible_host in the entry).
 
 Read-only by default (stdout). --write creates or extends imports.tf in the environment and adds the entries inside
 the `vms` / `containers` maps of homelab.auto.tfvars; it never changes an existing entry or import block. Then the
@@ -771,6 +772,41 @@ def suggested_tags(e: Entry, known: dict | None) -> list[str]:
     return [t for t in dict.fromkeys(([os_name] if os_name else []) + list(known.get("runtimes") or [])) if t]
 
 
+# --- the ansible_hosts output (GitHub issue #289) ---------------------------------------------------------------
+
+def output_address(e: Entry) -> str | None:
+    """The address the environment's ansible_hosts output computes for the entry, as the modules' ipv4 output does:
+    the static address of the first NIC, else of the first extra NIC with one, else (VMs) the guest agent's first
+    IPv4 address in its interface order (the snapshot's, which leaves out link-local ones)."""
+    attrs = dict(e.attrs)
+    for ip in [attrs.get("ipv4_address")] + [n.get("ipv4_address") for n in attrs.get("extra_nics") or []]:
+        if ip and ip != "dhcp":
+            return ip.split("/")[0]
+    if e.kind == "vms":
+        for a in e.g.get("ips") or []:
+            ip = str(a.get("ip") or "")
+            if a.get("source") == "agent" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip) and not ip.startswith("127."):
+                return ip
+    return None
+
+
+def keep_ansible_host(e: Entry, host: tuple[str, dict] | None, supported: bool):
+    """When the guest is already an Ansible host whose ansible_host differs from what the output would compute, the
+    entry keeps it (ansible_host): tofu_hosts.yml loads after hosts.yml, so the computed one would win. An older
+    variables.tf without the attribute: a note instead."""
+    want = str((host[1].get("ansible_host") if host else None) or "")
+    got = output_address(e)
+    if not want or got is None or want.lower() == got.lower():
+        return
+    if supported:
+        e.set("ansible_host", want)
+        e.comments.append(f"ansible_host as Ansible host {host[0]} has it: the computed address would be {got}")
+    else:
+        e.notes.append(f"the ansible_hosts output would change ansible_host of {host[0]} from {want} to {got} "
+                       "(no ansible_host attribute in this environment's variables.tf: older template, "
+                       "references/opentofu.md \"Entry attributes\")")
+
+
 # --- output -----------------------------------------------------------------------------------------------------
 
 def hcl(value) -> str:
@@ -932,6 +968,7 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str], ansible: dict | No
         suggest = suggested_tags(e, known.get(host[0]) if host else None)
         if suggest:
             e.comments.append("suggested tags (from discovery, not set): " + ", ".join(suggest))
+        keep_ansible_host(e, host, "ansible_host" in supported.get(e.kind, {"ansible_host"}))
         used.setdefault(e.kind, set()).add(e.key)
         entries.append(e)
     missing = [w for w in wanted if w not in found]

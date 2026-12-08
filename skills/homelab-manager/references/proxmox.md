@@ -230,6 +230,9 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    A guest without Proxmox tags that discovery knows (matched to its inventory host like `guest_map.py` does) gets
    a line `# suggested tags (from discovery, not set): debian, docker`: its OS and container runtime only, never a
    guessed purpose. `tags` stays unset; offer them to the user, adding them later is an in-place change.
+   A guest that is already an Ansible host gets `ansible_host` with the inventory's address where the
+   `ansible_hosts` output would compute another one (a multi-NIC VM whose agent lists the WAN first); an older
+   `variables.tf` without the attribute gets a note instead (opentofu.md "Entry attributes").
    Guests it can't represent (a raw PCI ID, see "PCI passthrough", USB or a mediated device, a root disk other than
    `scsi0`, VLAN trunks, NICs, PCI devices or mount points numbered with a gap) get no entry: leave them unmanaged and record why in `docs/decisions.md`. A gap
    (net0, net2; mp0, mp1, mp4) can't be expressed: the provider numbers NICs and mount points by list position, so
@@ -250,7 +253,9 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
 3. `tofu fmt`, then plan (the read-only token is enough). The goal is `N to import, 0 to add, 0 to destroy` and **no
    replace**; each guest's updates must be the listed ones plus the tag `tofu`, the default description where it has
    none, and import noise that sets nothing on Proxmox (`vm_id`, `timeout_start`, `migrate`). Anything else: fix the
-   entry (opentofu.md "Entry attributes") and plan again. `clone` and the LXC `template_file_id` are ignored after
+   entry (opentofu.md "Entry attributes") and plan again. Check the `ansible_hosts` output change too: each
+   imported guest's `ansible_host` there must be the address Ansible reaches it on (after the apply,
+   `tofu_to_inventory.py` warns about any that replaces a different one from `hosts.yml`). `clone` and the LXC `template_file_id` are ignored after
    creation, so the entries name the guest itself and a placeholder.
 4. Approval, apply, remove the `import` blocks (or `imports.tf`), commit.
 Never import by recreating. If a guest can't be represented without replacement, leave it

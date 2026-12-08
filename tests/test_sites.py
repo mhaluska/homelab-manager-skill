@@ -382,6 +382,21 @@ elif mode == "fail":
         self.assertIn("    ungrouped_tofu:", text)
         self.assertIn("proxmox_kind: \"lxc\"", text)
 
+    def test_warns_when_the_generated_address_replaces_a_handwritten_one(self):   # GitHub issue #289
+        inv = self.d / "ansible/inventory/managed"
+        (inv / "hosts.yml").write_text("all:\n  children:\n    linux:\n      hosts:\n"
+                                       "        web01: {ansible_host: 192.0.2.99}\n"
+                                       "        db01: {ansible_host: 192.0.2.20}\n")
+        r = self.run_it("ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Warning: web01: the generated ansible_host 192.0.2.10 replaces 192.0.2.99 from hosts.yml",
+                      r.stderr)
+        self.assertNotIn("db01", r.stderr)                 # no generated address: hosts.yml stays in effect
+        (inv / "host_vars").mkdir(exist_ok=True)
+        (inv / "host_vars/web01.yml").write_text("ansible_host: 192.0.2.99\n")   # host_vars wins anyway
+        r = self.run_it("ok")
+        self.assertNotIn("Warning", r.stderr)
+
     def test_errors_are_one_line(self):
         r = self.run_it("bad")
         self.assertEqual(r.returncode, 1)

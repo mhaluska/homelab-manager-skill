@@ -115,6 +115,7 @@ variable "vms" {
     description    = optional(string)           # empty: "Managed by OpenTofu (homelab-infrastructure)"
     tags           = optional(list(string), [])
     ansible_groups = optional(list(string), [])
+    ansible_host   = optional(string) # empty: the static address, else the guest agent's first one
     started        = optional(bool, true)
     on_boot        = optional(bool, true)
     protection     = optional(bool, false) # Proxmox refuses to remove the guest while it is set
@@ -224,6 +225,7 @@ variable "containers" {
     nesting          = optional(bool, true)
     tags             = optional(list(string), [])
     ansible_groups   = optional(list(string), [])
+    ansible_host     = optional(string) # empty: the static address (none with DHCP)
     started          = optional(bool, true)
     on_boot          = optional(bool, true)
     protection       = optional(bool, false) # Proxmox refuses to remove the container while it is set
