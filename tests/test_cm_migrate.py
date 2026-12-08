@@ -146,6 +146,8 @@ class RudderMapTests(unittest.TestCase):
         self.assertIn('  "web1": {users: rudder, packages: rudder, time: rudder, files: rudder}',
                       files["ownership-excerpt.yml"])
         self.assertEqual(files["templates/motd.j2"].splitlines()[1], "Hello")
+        # Ansible finds hm_files templates next to config.yml (GitHub issue #296)
+        self.assertIn("Goes to ansible/playbooks/templates/", files["templates/motd.j2"].splitlines()[0])
         self.assertIn("old1", files["unmapped.md"])
 
     def test_common_values_go_to_group_vars(self):
@@ -422,6 +424,22 @@ class DropinTests(unittest.TestCase):
         self.assertIn("--force-confmiss", steps)
         self.assertNotIn("3a.", "\n".join(cm.handover(["web1"], ["packages"], plan)))
         self.assertIn("p='/etc/a b'", cm.restore_command("/etc/a b"))
+
+
+class SourcePathTests(unittest.TestCase):
+    """hm_files sources live next to config.yml (GitHub issue #296): ansible/playbooks/templates/ and
+    ansible/playbooks/files/; ansible/templates/ and ansible/files/ are never searched."""
+
+    def test_no_wrong_source_directories(self):
+        skill = SCRIPTS.parent
+        role = skill / "assets" / "repo-template" / "ansible" / "roles" / "hm_files"
+        files = [*sorted((skill / "references").glob("*.md")), *sorted(p for p in role.rglob("*") if p.is_file()),
+                 SCRIPTS / "cm_migrate.py"]
+        for f in files:
+            text = f.read_text(errors="replace")
+            for wrong in ("ansible/templates/", "ansible/files/"):
+                self.assertNotIn(wrong, text, f"{f.relative_to(skill)} names {wrong}")
+        self.assertTrue((skill / "assets" / "repo-template" / "ansible" / "playbooks" / "templates").is_dir())
 
 
 class ScriptTests(unittest.TestCase):

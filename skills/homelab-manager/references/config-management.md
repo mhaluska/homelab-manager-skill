@@ -128,8 +128,8 @@ From Rudder (API with a read-only account: Administration → API accounts, read
      listed, never guessed), what to check (sshd values left to OpenSSH or the distribution, renamed CA files,
      MOTD variables), the full files to turn into overrides, what is not carried over and the new groups.
    - `ownership-excerpt.yml`: those classes stay `rudder`.
-   Review with the user, move the data into the inventory, the templates into `ansible/templates/` and the excerpt
-   into ownership.yml, commit.
+   Review with the user, move the data into the inventory, the templates into `ansible/playbooks/templates/` (where
+   Ansible looks for `hm_files` `template:` sources, next to `config.yml`) and the excerpt into ownership.yml, commit.
    **Full files become overrides.** Old Rudder setups replace whole files (`/etc/vimrc`, `/etc/vim/vimrc`,
    `/etc/sysconfig/sshd`) from before the distribution read an override. Don't port them 1:1:
    `cm_migrate.py rudder dropins [--host H]` reads the stock file on one host per OS (over SSH: the package is

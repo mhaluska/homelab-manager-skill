@@ -801,7 +801,7 @@ def drafts(plan: dict, server: str, when: str, managed: dict | None = None) -> d
     templates = {n: x for e in hosts.values() for n, x in e["templates"].items()}
     for n, x in sorted(templates.items()):
         files[f"templates/{n}"] = ("{# Draft from cm_migrate.py rudder map: Rudder's MOTD as a template. Goes to "
-                                   "ansible/templates/ (hm_files template:). #}\n" + x)
+                                   "ansible/playbooks/templates/ (hm_files template:). #}\n" + x)
     own_lines = ["# ownership.yml excerpt (cm_migrate.py rudder map): the classes Rudder manages on each host stay",
                  "# rudder until `cm_migrate.py rudder handover` says otherwise. Merge it into ansible/ownership.yml.",
                  "hosts:"]

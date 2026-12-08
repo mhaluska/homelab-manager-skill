@@ -7,9 +7,9 @@
 hm_files_directories: []
 
 # Files: exactly one of content (inline text), src (a file copied from the controller; relative paths are looked
-# up in ansible/files/ next to the playbooks) or template (a Jinja template, ansible/templates/); owner and group
-# default root, mode "0644"; validate: a command that checks the new file first (%s = its path); backup: true
-# keeps the previous version; state: absent removes the file.
+# up in ansible/playbooks/files/, next to config.yml) or template (a Jinja template, ansible/playbooks/templates/);
+# owner and group default root, mode "0644"; validate: a command that checks the new file first (%s = its path);
+# backup: true keeps the previous version; state: absent removes the file.
 #   - path: /etc/myapp/config.ini
 #     content: |
 #       [main]

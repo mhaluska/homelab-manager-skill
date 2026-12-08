@@ -20,7 +20,7 @@ hm_files:
       listen = 0.0.0.0:8080
     mode: "0640"
   - path: /etc/myapp/limits.conf
-    template: myapp-limits.conf.j2     # ansible/templates/ next to the playbooks
+    template: myapp-limits.conf.j2     # ansible/playbooks/templates/, next to config.yml
   - path: /etc/myapp/old.conf
     state: absent
 ```
@@ -28,6 +28,8 @@ hm_files:
 Behaviour:
 - Order: directories, files (inline `content`, `src` copied from the controller, `template` rendered), removed
   files, removed directories.
+- Where the sources live: Ansible looks for a relative `template` in `ansible/playbooks/templates/` and a relative
+  `src` in `ansible/playbooks/files/`, the directories next to `config.yml`.
 - `validate` checks the new file before it replaces the old one (e.g. `visudo -cf %s`, `nginx -t -c %s`).
 - Files other classes own stay out of here: sudoers (`hm_users`), sshd (`hm_hardening`), chrony (`hm_time`),
   resolv.conf (`hm_resolver`), sysctl.d/modprobe.d/limits.d (`hm_kernel`) and so on, or two classes fight over one

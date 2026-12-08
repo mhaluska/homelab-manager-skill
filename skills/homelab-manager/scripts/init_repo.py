@@ -77,7 +77,7 @@ COMPONENTS = {
                  "ansible/playbooks/lxc-unprivileged-check.yml",
                  "ansible/playbooks/files/lxc-unprivileged-check.sh", "ansible/playbooks/dist-upgrade-debian.yml",
                  "ansible/playbooks/dist-upgrade-ubuntu.yml", "ansible/playbooks/dist-upgrade-el.yml",
-                 "ansible/playbooks/tasks/", "ansible/playbooks/vars/",
+                 "ansible/playbooks/tasks/", "ansible/playbooks/vars/", "ansible/playbooks/templates/",
                  "ansible/playbooks/hooks/vrrp-health.yml",
                  "ansible/inventory/managed/group_vars/proxmox_nodes.yml", "ansible/roles/",
                  "ansible/ownership.yml", "ansible/playbooks/config.yml",
