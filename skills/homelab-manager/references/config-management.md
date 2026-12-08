@@ -78,6 +78,11 @@ or errors, 4 unreachable or Ansible did not run. After the apply, `config_plan.p
 hm_users_root_ssh: prohibit-password)`); change the data, then plan as above. A finding the user accepted on a
 host (`security_audit_accept`, `security_audit_accept_*`) is passed to `hm_hardening_exceptions`, so the hardening
 role leaves that setting as it is.
+sshd lines go to drop-ins in `sshd_config.d`; where `sshd_config` does not include it (EL8, or a file Rudder or
+another tool replaced) `hm_hardening` writes them to the top of `sshd_config` instead, the plan shows that block, and
+`hm_users` leaves `PermitRootLogin` alone (both say so in the run). On OpenSSH 8.2+ either restore the
+distribution's `sshd_config` or, with the user's yes, set `hm_hardening_sshd_include: true`: it adds the `Include`
+(checked with `sshd -t`), and the drop-ins already on the host start to apply, so the plan lists them first.
 
 ## Compliance
 
@@ -125,8 +130,8 @@ From Rudder (API with a read-only account: Administration → API accounts, read
    - Never carried over: Rudder's agent package and repository files, and variable-only directives
      (`genericCommandVariableDefinition`).
    - `unmapped.md`: what to map by hand (variable names differ between Rudder releases: anything not recognised is
-     listed, never guessed), what to check (sshd values left to OpenSSH or the distribution, renamed CA files,
-     MOTD variables), the full files to turn into overrides, what is not carried over and the new groups.
+     listed, never guessed), what to check (sshd values left to OpenSSH or the distribution, hosts whose
+     `sshd_config` lacks the `Include` of `sshd_config.d`, renamed CA files, MOTD variables), the full files to turn into overrides, what is not carried over and the new groups.
    - `ownership-excerpt.yml`: those classes stay `rudder`.
    Review with the user, move the data into the inventory, the templates into `ansible/playbooks/templates/` (where
    Ansible looks for `hm_files` `template:` sources, next to `config.yml`) and the excerpt into ownership.yml, commit.
