@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased
+
+Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a run that stopped after distro-sync picks up where it left off,
+the dry run checks package signatures and vanished repositories, and the report after the upgrade is more accurate.
+
+### New
+- **Compare configuration files without printing secrets.** `review_config` marks `.rpmnew`/`.rpmsave` files that
+  hold credentials, and `-e el_config_diff=<file>,…` shows each one against its pair with passwords, keys and
+  tokens replaced by `<redacted>`. Use it instead of a plain `diff`.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7522376000))
+
+### Improved
+- **The dry run checks signatures and the vendor's EL9 repositories.** A third-party package that its
+  repository's keys don't verify stops the pre-flight instead of distro-sync, and so does an enabled repository
+  that the vendor's EL9 release package no longer has (Zabbix's `zabbix-non-supported`). Downgrades are listed too.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7497560316))
+- **PostgreSQL's pgdg repository file is settled.** `el_cleanup=true` takes the EL9 file, enables the same
+  sections as before with their `exclude=` lines, and imports the PGDG key from its local file, so the next dnf
+  call doesn't wait at the key prompt.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7498298043))
+- **leapp VMs need the space leapp really uses.** The pre-flight asks for 1.5 × the installed packages (at least
+  6000 MB) where `/var/lib/leapp` lives. If leapp's own space check still stops the upgrade, the message says how to
+  go on.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7516468473))
+- **Two more known container failures.** `chronyd` (a container can't set the clock) and `rpc_pipefs` (in an
+  unprivileged container) are reported and masked on request like the kernel mounts.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7517304419))
+
+### Fixed
+- **A container upgrade that failed after distro-sync resumes.** The rpm database is now converted before the
+  compat libraries are installed, which made that install fail. If a step after distro-sync still fails, the
+  message names it, and the next run continues from there to the restart.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7497559909))
+- **`leapp_answers` work before the first pre-upgrade check.** They are stored with `leapp answer --add`, so a
+  fresh VM no longer needs a second run.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7495256785))
+- **leapp's own SELinux denials no longer keep a VM permissive.** Those from leapp's last step on the first boot are
+  left out, and the others are listed by process and context.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7516579953))
+- **`el_after_only` no longer reports old failures as new.** Failed units are compared with the list saved next to
+  the backup, or reported as "not compared" when there is none.
+  ([#266](https://github.com/mhaluska/homelab-manager-skill/issues/266#issuecomment-7517304419))
+
 ## 0.79.1 — 2026-12-08
 
 A fix for SSH hardening on openSUSE Leap 16.

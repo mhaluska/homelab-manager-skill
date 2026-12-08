@@ -111,8 +111,8 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    update did not cause it, add it to `failed_units_ignore` (group_vars) with the user's yes. For one run only:
    `-e failed_units_accept=<unit>,<unit>` (the check is `tasks/failed-units.yml`, shared with Proxmox nodes).
    Those container units still leave systemd `degraded`: the result lists the ones it knows ("known container
-   failures": unprivileged kernel mounts, `auth-rpcgss-module` with nfs-utils when the node has `auth_rpcgss`
-   loaded) and `-e lxc_mask_known=true` masks them, with the user's yes (`files/lxc-known-failures.sh`; also run by
+   failures": unprivileged kernel mounts and `rpc_pipefs`, `chronyd` that can't set the clock, `auth-rpcgss-module`
+   with nfs-utils when the node has `auth_rpcgss` loaded) and `-e lxc_mask_known=true` masks them, with the user's yes (`files/lxc-known-failures.sh`; also run by
    `lxc-baseline.yml` and EL upgrades' `el_cleanup`). Without the module on the node it only says to load it there.
    After a reboot it first waits for the boot to finish, and a `health_services` unit still `activating`
    gets time to come up: both up to `health_timeout` seconds (default 300, group_vars or `-e`). Raise it
@@ -289,8 +289,10 @@ leapp/ELevate. Every option is listed in the playbook's header.
    -e hm_scripts=$HM/scripts --check` (`hm_scripts` also gives it the EL9 module streams' support dates). It
    refuses other distributions, short space, pending updates, `dnf check` problems, version locks and a failing
    `sshd -t`. The space a container needs comes from the conflict test: the download plus what the packages grow
-   by, plus 25 % (at least 500 MB); without that test, and for a VM, the flat `dist_upgrade_min_free_mb` (default
-   3000), which also replaces the computed figure when set. In a container it maps each enabled module stream to
+   by, plus 25 % (at least 500 MB). A VM needs 1.5 × its installed packages (at least 6000 MB) on the file system
+   of `/var/lib/leapp`: leapp builds its target userspace there and then runs the transaction. Otherwise, and
+   without the conflict test, the flat `dist_upgrade_min_free_mb` applies (default 3000); when set, it also replaces
+   the computed figure. In a container it maps each enabled module stream to
    EL9: the same stream while EL9 supports it is enabled again after the reset; a retired one (`nodejs:20`) is
    refused with the oldest supported stream not older than it proposed and every supported EL9 stream listed with its end of support (the longest-supported one marked; what the application needs decides); a stream EL9 doesn't have falls back to
    EL9's default stream or package, refused when that is a downgrade (`nginx:1.24` → 1.20) or an upgrade while EL9
@@ -306,7 +308,12 @@ leapp/ELevate. Every option is listed in the playbook's header.
    iptables-ebtables), packages needing a compat library, pip tools in /usr/local/bin and SHA-1 or EL8 GPG keys,
    then dry-runs the transaction against the EL9 repositories in a temporary root (a copy of the rpm database
    with the module streams the run will have): the depsolve plus `rpm
-   --test` on the downloaded set (`el_conflict_test=false` skips that). It refuses removals matching
+   --test` on the downloaded set (`el_conflict_test=false` skips that), with each third-party package's signature
+   checked against the keys its repository lists (a mismatch would stop distro-sync at "GPG check FAILED"; the
+   finding names the package, its key and the listed ones). It lists downgrades (`downgrades`) and compares a
+   vendor's EL9 release package with its EL8 repository file (`release_package_repositories`): an enabled section
+   EL9 dropped (`zabbix-non-supported`) is refused with what was installed from it, until it is pointed to the
+   new section (`zabbix-third-party`) or disabled (`el_disable_repos`). It refuses removals matching
    `autoremove_protect`, removals of packages installed from EPEL or a third-party repository (no EL9 build of
    them there, or the repository is disabled), and SHA-1 signed packages the transaction leaves as they are (EL9's
    rpm skips their headers, so rpm and dnf no longer see them), until the user accepts each one
@@ -322,20 +329,26 @@ leapp/ELevate. Every option is listed in the playbook's header.
    distro-sync from `/root/hm-el-upgrade.sh`
    in the transient unit `hm-dist-upgrade` (log `/var/log/hm-dist-upgrade.log`; from the node: `pct exec <vmid>
    -- tail -f /var/log/hm-dist-upgrade.log`). The wait survives SSH failing while the libraries change. A failed
-   transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb`,
-   EL 9, `sshd -t` and the reboot. A failure before distro-sync starts the stopped services again; after it they
+   transaction changes nothing; fix the cause and run again: it resumes after the swap. Then `rpm --rebuilddb` (EL9's
+   rpm opens the EL8 database read-only, so it comes first), the compat packages, EL 9, `sshd -t` and the reboot.
+   When a step after distro-sync fails, the host is on 9 but not restarted, and the message names the step; once
+   it is fixed, the same command resumes there (state `synced`, from `/run/hm-dist-upgrade.synced`, which the
+   restart clears). A failure before distro-sync starts the stopped services again; after it they
    stay stopped (start them once it is fixed or rolled back). distro-sync needs DNS, so the pre-flight refuses
    `stop_services` that include the container's own resolver (a loopback-only `resolv.conf`; `ipa` stops named).
 3. A VM: the first run without `--check` installs ELevate (the newest `leapp-upgrade` build that reads the
    vendor's `leapp-data`: their repository-mapping formats must be equal; `-e leapp_upgrade_version=<evr>` pins
    one) and runs `leapp preupgrade`; report its inhibitors and
-   high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions). `errors` mean
+   high-risk entries and agree on fixes (`leapp_answers=<section.key=value>` answers its questions with `leapp
+   answer --add`, so they count before the first preupgrade too). `errors` mean
    an actor failed and leapp's checks did not all run (leapp 0.21 marks them only in `leapp-report.txt`): the run
    fails, and `leapp_upgrade=true` refuses until a pre-upgrade run without errors. Then
    `-e leapp_upgrade=true` (the user's yes): `stop_services` stopped for the snapshot and backup only (started
    again before leapp builds its target userspace, which needs DNS; leapp's reboot stops them), `leapp upgrade`,
    the reboot into the upgrade
-   (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up.
+   (`leapp_reboot_timeout`, default 5400 s) and a check that EL 9 came up. When leapp's own space check stops the
+   upgrade, the message says how to go on: free space or grow the disk, run the pre-upgrade check again, then
+   upgrade with a new `-e snapshot_name=<name>` (the first run's snapshot stays).
 4. After either run (or `-e el_after_only=true` on a host already on 9, without the space and pending-update
    checks): it lists the module streams and each stream package's version before and after (a major change:
    test what uses it), packages still built for EL8
@@ -344,13 +357,19 @@ leapp/ELevate. Every option is listed in the playbook's header.
    --nosignature --nodigest <name>`, then the EL9 build), `removed_by_upgrade` (the backup's package list against
    now: EPEL-only packages the upgrade dropped, to reinstall or replace), every `*.rpmnew`/`*.rpmsave` file under
    /etc (`review_config`, after the sshd switch; older ones marked "before the upgrade", and "no package owns it" when
-   the file's package is gone: safe to delete), GPG keys to
+   the file's package is gone: safe to delete; "holds credentials" when the file's name or settings look like it
+   holds passwords, keys or tokens). Never compare those with a plain `diff`, which prints the secrets: run
+   `-e el_after_only=true -e el_config_diff=<file>,…` instead, which shows each file against its
+   `.rpmnew`/`.rpmsave` with those values replaced by `<redacted>` (`config_diff`). Also listed: GPG keys to
    check, `repositories_changed` (a third-party repository whose URL changed in another way than 8 → 9 against
    the backup, e.g. a release package's file replaced a role's `[zabbix]`: run that role's playbook again),
    leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
-   (leapp leaves it permissive), pip tools and the inventory group to move the host to. `el_cleanup=true` (the
-   user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials to fix
-   first), takes leapp's names out of `exclude=`, removes the known orphans
+   (leapp leaves it permissive), pip tools and the inventory group to move the host to. Failed units are compared
+   with the ones from before the upgrade; an `el_after_only` run reads those from the `.units` file next to the
+   backup (none: "failed now (not compared)"). `el_cleanup=true` (the
+   user's yes) sets SELinux back to enforcing when nothing was denied since boot (else it lists the denials grouped
+   by process, source and target context to fix first; leapp's own denials from its last step on the first boot
+   don't count), takes leapp's names out of `exclude=`, removes the known orphans
    (leapp's packages whatever their build), drops a vendor's EL8 release package nothing needs (`zabbix-release
    …el8`, `release_packages`) from the rpm database only, so its repository files (rewritten to `/9/`, or edited
    in place by a role) and keys stay; install the vendor's EL9 release package afterwards when there is one.
@@ -358,15 +377,19 @@ leapp/ELevate. Every option is listed in the playbook's header.
    no installed package and have no key file (leapp's `vendors.d` imports; dnf imports one again when needed).
    It also settles the known `.rpmnew` files (`rpmnew_settled`; rpm leaves one only when the EL8 file had local
    edits, in a container usually the image's): `vimrc` (EL9's, keeping `set background=`), `sysconfig/sshd` when it
-   sets nothing but what EL9's sshd ignores, and in a container `pam.d/login`/`systemd-user` when their other lines
-   are all in the EL9 file (EL9's, `pam_loginuid` commented out as before); the old file stays as `.rpmsave`,
+   sets nothing but what EL9's sshd ignores, in a container `pam.d/login`/`systemd-user` when their other lines
+   are all in the EL9 file (EL9's, `pam_loginuid` commented out as before), and PostgreSQL's
+   `pgdg-redhat-all.repo` (EL9's, with exactly the sections enabled before and their `exclude=`/`includepkgs=`;
+   sections EL9 dropped are named; then `dnf makecache` imports the PGDG key from the package's local key file, so
+   the next dnf call doesn't wait at the key prompt); the old file stays as `.rpmsave`,
    anything else stays in `review_config`. It marks the tools in use (`el_keep_packages`, default
    `hm_el_keep_packages` in `vars/patch-lists.yml`, and the MTA behind `/usr/sbin/sendmail`) as user-installed;
    `autoremovable` is then dnf's own list, removed with `patch-linux.yml -e autoremove=true` after a look. The EL8
    Python for Ansible (`python3.12`/`python3.11`, `old_python`) is removed once Ansible runs with EL9's `python3`
    and no package, pip install or script uses it; while the inventory still points at it, the result says to change
    `ansible_python_interpreter` and run `el_after_only=true el_cleanup=true` again. In a container, the units it
-   fails on every boot are masked (`lxc_known_failures`: unprivileged kernel mounts, `auth-rpcgss-module`).
+   fails on every boot are masked (`lxc_known_failures`: unprivileged kernel mounts and `rpc_pipefs`,
+   `auth-rpcgss-module`, `chronyd` that can't set the clock).
    An `sshd_config` without the EL9 `Include` is reported; `el_sshd_config=rpmnew` switches to the EL9 file.
    The EL8 values of the login settings it would change (password logins, root login, Allow/Deny, X11 forwarding,
    the locale variables of `AcceptEnv`, …; port, `ListenAddress`, `AddressFamily`, key files, ciphers only when `sshd_config` set them) are kept in
