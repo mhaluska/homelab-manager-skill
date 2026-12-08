@@ -9,6 +9,8 @@
   `win_package`, `win_regedit`). Updates (`win_updates`): patching.md "Windows".
 - Proxmox Windows VMs: VirtIO drivers + QEMU guest agent; cloud-init → `cloudbase-init` (a
   Windows template build is a separate Packer `proxmox-iso` flow; add it when first needed).
+  Its tfvars entry has `ansible_groups = ["windows"]` (`tofu_import_plan.py` sets it for an imported `win*` VM), so
+  the generated inventory puts it into `windows` and the Linux playbooks (`:!windows`) leave it alone.
 - Reboots: `ansible.windows.win_reboot` — approval item, the guard asks.
 
 ## Appliances (NAS, firewall, switches, BMC/IPMI, printers, IoT)

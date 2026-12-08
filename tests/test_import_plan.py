@@ -416,6 +416,26 @@ class ImportPlanTests(unittest.TestCase):
                                  cwd=self.env, capture_output=True, text=True)
             self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
 
+    def test_windows_guest_joins_the_windows_group(self):   # GitHub issue #288
+        self.snapshot({"config_version": 3, "guests": [vm(180, "win1", ostype="win11"), vm(181, "lin", ostype="l26"),
+                                                       vm(182, "oth", ostype="other")]})
+        r = self.plan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        win = out[out.index("# 180 win1"):]
+        win = win[:win.index("\n  }")]
+        self.assertIn('ansible_groups = ["windows"]', win)
+        self.assertIn("# ansible_groups windows: OS type win11, so the Linux playbooks skip it", win)
+        for key in ("lin", "oth"):
+            e = out[out.index(f'"{key}" = {{'):]
+            self.assertNotIn("ansible_groups", e[:e.index("\n  }")])
+        r = self.plan("--write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if shutil.which("tofu"):
+            fmt = subprocess.run(["tofu", "fmt", "-check", "-diff", "homelab.auto.tfvars"],
+                                 cwd=self.env, capture_output=True, text=True)
+            self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
+
     def test_uefi_needs_the_new_template(self):
         """An environment from before 0.64.0: its plan would switch to SeaBIOS or remove the EFI disk, the TPM state
         or a device's ROM file, so no entry."""

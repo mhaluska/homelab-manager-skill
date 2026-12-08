@@ -229,6 +229,7 @@ class Entry:
         self.g, self.kind, self.key = g, kind, key
         self.attrs: list[tuple[str, object]] = []
         self.notes: list[str] = []       # what the first plan will still change
+        self.comments: list[str] = []    # other lines above the entry (why a setting is there, suggestions)
         self.blockers: list[str] = []    # why it can't be an entry
 
     def set(self, name: str, value):
@@ -477,6 +478,10 @@ def vm_entry(g: dict, ctx: dict) -> Entry:
             if servers and servers != d.get("dns_servers"):
                 e.notes.append("cloud-init DNS servers differ from defaults.dns_servers, which the module sets")
     common(e, conf)
+    if ostype.startswith("win"):   # GitHub issue #288: else Linux plays on site_<name> reach it over plain SSH
+        e.set("ansible_groups", ["windows"])
+        e.comments.append(f"ansible_groups windows: OS type {ostype}, so the Linux playbooks skip it (:!windows) "
+                          "and group_vars/windows.yml sets its connection")
     return e
 
 
@@ -728,6 +733,7 @@ def render_entry(e: Entry, indent: str = "  ") -> str:
     lines = [f"{indent}# {e.g['vmid']} {e.key}" + (": imported as is" if not e.notes else
                                                     ": the first plan will also change")]
     lines += [f"{indent}#   - {one_line(n)}" for n in e.notes]
+    lines += [f"{indent}# {one_line(c)}" for c in e.comments]
     lines.append(f"{indent}{hcl(e.key)} = {{")
     multi = [isinstance(v, list) and len(v) > 1 and all(isinstance(x, dict) for x in v) for _, v in e.attrs]
     width = 0

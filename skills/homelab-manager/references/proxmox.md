@@ -18,6 +18,7 @@ All lifecycle changes go through OpenTofu (`tofu/environments/<env>/homelab.auto
    - IP: static CIDR if the user gives one or the network has a plan; otherwise `dhcp`.
    - Disk: default 20 GiB unless asked; check free space on the target storage.
    - 8 GB = `memory_mib = 8192`.
+   - A Windows VM: `os_type` (e.g. `win11`) and `ansible_groups = ["windows"]` (windows-appliances.md).
 2. Add the entry, `tofu fmt`, `validate`, `plan -out`. Expect exactly `+1 create`
    (one `module.vm["<name>"]...vm.this`). Anything else → stop and explain.
 3. Present: name, VMID, node, template, 4 vCPU / 8 GiB / disk, network, IP, then apply
@@ -222,6 +223,9 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    attributes: they become such notes, or a blocker where the plan would remove or rebuild something (mount
    points, extra NICs, a non-Linux OS type, `q35`, UEFI, the EFI disk, the TPM state, PCI devices);
    `init_repo.py --sync-managed` first.
+   A Windows VM (`ostype` `win*`) gets `ansible_groups = ["windows"]` with a comment line: otherwise Linux plays on
+   `site_<name>` would reach it over plain SSH (the Linux playbooks skip it with `:!windows`, `group_vars/windows.yml`
+   sets its connection).
    Guests it can't represent (a raw PCI ID, see "PCI passthrough", USB or a mediated device, a root disk other than
    `scsi0`, VLAN trunks, NICs, PCI devices or mount points numbered with a gap) get no entry: leave them unmanaged and record why in `docs/decisions.md`. A gap
    (net0, net2; mp0, mp1, mp4) can't be expressed: the provider numbers NICs and mount points by list position, so
