@@ -423,26 +423,52 @@ METADATA_OPS = {"2": "contains", "3": "not contains", "8": "matches", "9": "not 
 EVAL_TYPES = {"0": "and/or", "1": "and", "2": "or", "3": "custom"}
 
 
+# autoregistration operations the preview needs (GitHub issue #304): 4 add to host group, 6 link template
+OP_ADD_GROUP, OP_LINK_TEMPLATE = "4", "6"
+
+
 def read_autoregistration(c: Client) -> list[dict] | None:
-    """The host-metadata conditions of the autoregistration actions and how each action combines them (GitHub
-    issue #179); None when the token may not read actions."""
+    """The host-metadata conditions of the autoregistration actions, how each action combines them (GitHub
+    issue #179), and what it adds: the host groups and templates of its operations by name (#304; `adds`, absent in
+    an older discovery file). None when the token may not read actions."""
     try:
         acts = c.call("action.get", {"output": ["actionid", "name", "status", "eventsource"],
-                                     "filter": {"eventsource": "2"}, "selectFilter": "extend"}) or []
+                                     "filter": {"eventsource": "2"}, "selectFilter": "extend",
+                                     "selectOperations": "extend"}) or []
     except ZabbixError:
         return None
+    acts = [a for a in acts if str(a.get("eventsource", "2")) == "2"]
+    gids = {str(g.get("groupid")) for a in acts for o in a.get("operations") or []
+            if str(o.get("operationtype")) == OP_ADD_GROUP for g in o.get("opgroup") or []}
+    tids = {str(t.get("templateid")) for a in acts for o in a.get("operations") or []
+            if str(o.get("operationtype")) == OP_LINK_TEMPLATE for t in o.get("optemplate") or []}
+    gname, tname = {}, {}
+    try:
+        if gids:
+            gname = {str(g["groupid"]): g["name"] for g in c.call("hostgroup.get", {
+                "output": ["groupid", "name"], "groupids": sorted(gids)}) or []}
+        if tids:
+            tname = {str(t["templateid"]): t["host"] for t in c.call("template.get", {
+                "output": ["templateid", "host"], "templateids": sorted(tids)}) or []}
+    except ZabbixError:
+        pass
     out = []
     for a in acts:
-        if str(a.get("eventsource", "2")) != "2":
-            continue
         conds = (a.get("filter") or {}).get("conditions") or []
         flt = a.get("filter") or {}
+        ops = a.get("operations") or []
+        groups = [gname.get(str(g.get("groupid")), f"groupid {g.get('groupid')}") for o in ops
+                  if str(o.get("operationtype")) == OP_ADD_GROUP for g in o.get("opgroup") or []]
+        templates = [tname.get(str(t.get("templateid")), f"templateid {t.get('templateid')}") for o in ops
+                     if str(o.get("operationtype")) == OP_LINK_TEMPLATE for t in o.get("optemplate") or []]
         out.append({"name": hmlib.clean(a.get("name"), 128), "enabled": str(a.get("status")) == "0",
                     "eval": EVAL_TYPES.get(str(flt.get("evaltype", "0")), "and/or"),
                     **({"formula": hmlib.clean(flt.get("formula"), 255)} if str(flt.get("evaltype")) == "3" else {}),
                     "metadata": [{"op": METADATA_OPS.get(str(x.get("operator")), str(x.get("operator"))),
                                   "value": hmlib.clean(x.get("value"), 255)}
-                                 for x in conds if str(x.get("conditiontype")) == "24"]})
+                                 for x in conds if str(x.get("conditiontype")) == "24"],
+                    "adds": {"groups": sorted({hmlib.clean(g, 255) for g in groups}),
+                             "templates": sorted({hmlib.clean(t, 128) for t in templates})}})
     return out
 
 

@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -218,9 +219,10 @@ def discover(c: zbxlib.Client, cfg: dict, inv: dict[str, dict]) -> dict:
     }
 
 
-def agent_setup(data: dict) -> list[str]:
+def agent_setup(data: dict, inv: dict | None = None, cfg: dict | None = None) -> list[str]:
     """What the agent settings (zabbix.agent.mode, host_metadata) should follow, from what the managed hosts and
-    their templates use today and the server's autoregistration actions (GitHub issues #178, #179)."""
+    their templates use today and the server's autoregistration actions (GitHub issues #178, #179), and with
+    several sites, whether the actions can tell the sites' hosts apart (#304)."""
     hosts = [h for h in data["hosts"].values() if h.get("managed") and h.get("enabled")]
     checks = [h.get("checks") or {} for h in hosts]
     passive = sum(c.get("passive") == "available" for c in checks)
@@ -239,11 +241,107 @@ def agent_setup(data: dict) -> list[str]:
     else:
         join = {"and": " and ", "or": " or ", "and/or": " or ", "custom": " and "}
         conds = [f"{a['name']}: " + join.get(a.get("eval"), " or ").join(f"{c['op']} {c['value']!r}" for c in a["metadata"])
-                 + (f" (formula {a['formula']})" if a.get("formula") else "")
+                 + (f" (formula {a['formula']})" if a.get("formula") else "") + adds_text(a)
                  for a in ar if a["enabled"] and a["metadata"]]
         out.append("autoregistration host-metadata conditions: " + ("; ".join(conds) if conds else
                    "none visible (no autoregistration by HostMetadata, or its actions use groups or templates the "
                    "read-only user can't read)"))
+        out += site_metadata_advice(data, inv or {}, cfg or {})
+    return out
+
+
+def adds_text(a: dict) -> str:
+    """ → adds groups …; templates … of an autoregistration action (GitHub issue #304)."""
+    adds = a.get("adds") or {}
+    parts = ([f"groups {', '.join(adds['groups'])}"] if adds.get("groups") else []) + \
+            ([f"templates {', '.join(adds['templates'])}"] if adds.get("templates") else [])
+    return f" → adds {'; '.join(parts)}" if parts else ""
+
+
+# a placeholder of zabbix.agent.host_metadata ({os}, {virt}, …) or a Jinja expression the inventory hasn't rendered
+PLACEHOLDER = re.compile(r"\{\{.*?\}\}|\{[a-z_]+\}")
+
+
+def fixed_parts(pattern: str) -> set[str]:
+    """The colon-separated parts of a HostMetadata pattern without a placeholder: ':{os}:{virt}:ZR:' → {'ZR'}."""
+    return {p for p in pattern.split(":") if p and not PLACEHOLDER.search(p) and "{" not in p}
+
+
+def could_match(action: dict, pattern: str, tags: set[str] = frozenset()) -> bool:
+    """Can a value rendered from this HostMetadata pattern match the action's metadata conditions? False only when
+    the pattern rules it out: a `contains` site tag (one of `tags`, the parts only one site's patterns have) the
+    pattern lacks, a `not contains` value it has as a fixed part; other values may come from a placeholder."""
+    parts = fixed_parts(pattern)
+    fixed = not PLACEHOLDER.search(pattern)
+    res = []
+    for c in action.get("metadata") or []:
+        v = str(c["value"])
+        core = v.strip(":")
+        has = v in pattern if fixed else (core in parts or any(v in seg for seg in PLACEHOLDER.split(pattern)))
+        if c["op"] == "contains":
+            res.append(True if has else (False if fixed or core in tags else None))
+        elif c["op"] == "not contains":
+            res.append(False if has else (True if fixed or core in tags else None))
+        else:
+            res.append(None)
+    if not res:
+        return True
+    ok = [r is not False for r in res]
+    return all(ok) if action.get("eval") in ("and", "custom") else any(ok)
+
+
+def site_metadata_advice(data: dict, inv: dict, cfg: dict) -> list[str]:
+    """With two or more sites (GitHub issue #304): a site other than the default whose HostMetadata patterns have
+    no tag of their own (a fixed part no other site's patterns have, or {site}), and an action that could match
+    hosts of several sites but adds a group only one site's hosts are in: forcing new metadata would put the other
+    sites' hosts into that group."""
+    try:
+        default = hmlib.sites(cfg)[0]["name"] or "default"
+    except hmlib.ConfigError:
+        default = "default"
+    base = str(((cfg.get("zabbix") or {}).get("agent") or {}).get("host_metadata") or "")
+    site_of, patterns = {}, {}
+    for name, v in inv.items():
+        st = (hmlib.host_sites(v.get("_groups_all") or v.get("groups")) or [default])[0]
+        site_of[name] = st
+        pat = str(v.get("zabbix_agent_host_metadata") or base).replace("{site}", st)
+        if pat:
+            patterns.setdefault(st, set()).add(pat)
+    if len(patterns) < 2:
+        return []
+    tags = {}
+    for st, pats in patterns.items():
+        mine = set.intersection(*(fixed_parts(p) for p in pats))
+        others = set().union(*(fixed_parts(p) for o, ps in patterns.items() if o != st for p in ps))
+        tags[st] = mine - others
+    all_tags = set().union(*tags.values())
+    out = []
+    for st in sorted(patterns):
+        if st != default and not tags[st]:
+            out.append(f"site {st}: its hosts' HostMetadata ({', '.join(sorted(patterns[st]))}) has no tag of its "
+                       f"own, so autoregistration can't tell them from other sites' hosts: append one, e.g. "
+                       f":{st.upper()}: (zabbix_agent_host_metadata in its site group_vars), and exclude it in the "
+                       f"other sites' actions (host metadata does not contain)")
+    in_group: dict[str, set] = {}
+    for name, h in (data.get("hosts") or {}).items():
+        if name in site_of:
+            for g in h.get("groups") or []:
+                in_group.setdefault(g, set()).add(site_of[name])
+    for a in data.get("autoregistration") or []:
+        if not a.get("enabled") or not (a.get("adds") or {}).get("groups"):
+            continue
+        reach = sorted(st for st, pats in patterns.items() if any(could_match(a, p, all_tags) for p in pats))
+        if len(reach) < 2:
+            continue
+        for g in a["adds"]["groups"]:
+            users = in_group.get(g, set()) & set(reach)
+            if len(users) == 1:
+                user = next(iter(users))
+                others = [st for st in reach if st != user]
+                out.append(f"autoregistration action {a['name']}: could match hosts of sites {', '.join(reach)} "
+                           f"(by their HostMetadata patterns) and adds group {g}, which only site {user}'s hosts are "
+                           f"in: before forcing HostMetadata, exclude the tag of site {', '.join(others)} in it "
+                           f"(host metadata does not contain ':<SITE>:'), each site with actions of its own")
     return out
 
 
@@ -253,7 +351,8 @@ MAINT_PREFIX = "homelab-manager "
 def cmd_discover(a, cfg) -> int:
     root = Path(cfg["_root"])
     c = zbxlib.connect(cfg, "ro")
-    data = discover(c, cfg, inventory(root, cfg))
+    inv = inventory(root, cfg)
+    data = discover(c, cfg, inv)
     n = data["counts"]
     print(f"Zabbix {data['version']}: {n['zabbix_hosts']} hosts, {n['matched']} matched to the inventory "
           f"({n['managed']} managed), {n['not_monitored']} inventory hosts not monitored, "
@@ -261,7 +360,7 @@ def cmd_discover(a, cfg) -> int:
           f"{len(data['ambiguous'])} ambiguous, {len(data['problems'])} open problems on them.")
     for amb in data["ambiguous"]:
         print(f"  ambiguous: {amb['inventory']} → {', '.join(amb['candidates'])} ({amb['why']})")
-    for line in agent_setup(data):
+    for line in agent_setup(data, inv, cfg):
         print("  " + line)
     down = [n for n, h in data["hosts"].items() if h["managed"] and h["enabled"] and h["agent"] == "unavailable"]
     if down:

@@ -181,7 +181,11 @@ class DiscoverAgentTests(unittest.TestCase):   # GitHub issues #178, #179
                      {"itemid": "3", "hostid": "501", "type": "2"}]
         d["action"] = [{"actionid": "1", "name": "Linux autoreg", "status": "0", "eventsource": "2",
                         "filter": {"evaltype": "1", "conditions": [{"conditiontype": "24", "operator": "2", "value": ":Linux:"},
-                                                  {"conditiontype": "22", "operator": "2", "value": "x"}]}},
+                                                  {"conditiontype": "22", "operator": "2", "value": "x"}]},
+                        "operations": [{"operationtype": "2"},
+                                       {"operationtype": "4", "opgroup": [{"groupid": "100"}, {"groupid": "777"}]},
+                                       {"operationtype": "6", "optemplate": [{"templateid": "501"}]},
+                                       {"operationtype": "5", "opgroup": [{"groupid": "101"}]}]},
                        {"actionid": "2", "name": "Off", "status": "1", "eventsource": "2",
                         "filter": {"conditions": [{"conditiontype": "24", "operator": "8", "value": "^Win"}]}},
                        {"actionid": "3", "name": "Trigger action", "status": "0", "eventsource": "0", "filter": {}}]
@@ -189,15 +193,62 @@ class DiscoverAgentTests(unittest.TestCase):   # GitHub issues #178, #179
         self.assertEqual(data["hosts"]["web1"]["checks"], {"passive": "none", "active": "available"})
         self.assertEqual(data["hosts"]["db1"]["checks"]["passive"], "available")
         self.assertEqual(data["templates"]["Home Linux"]["agent_items"], {"agent": 0, "agent_active": 2})
-        self.assertEqual(data["autoregistration"], [
+        self.assertEqual(data["autoregistration"], [   # operations by name: add to group, link template (#304)
             {"name": "Linux autoreg", "enabled": True, "eval": "and",
-             "metadata": [{"op": "contains", "value": ":Linux:"}]},
-            {"name": "Off", "enabled": False, "eval": "and/or", "metadata": [{"op": "matches", "value": "^Win"}]}])
+             "metadata": [{"op": "contains", "value": ":Linux:"}],
+             "adds": {"groups": ["Home/KVM", "groupid 777"], "templates": ["Home Linux"]}},
+            {"name": "Off", "enabled": False, "eval": "and/or", "metadata": [{"op": "matches", "value": "^Win"}],
+             "adds": {"groups": [], "templates": []}}])
         setup = "\n".join(zabbix_api.agent_setup(data))
         self.assertIn("2 send active checks", setup)
         self.assertIn("zabbix.agent.mode: both", setup)               # db1 still answers passive checks
-        self.assertIn("Linux autoreg: contains ':Linux:'", setup)
+        self.assertIn("Linux autoreg: contains ':Linux:' → adds groups Home/KVM, groupid 777; templates Home Linux",
+                      setup)
         self.assertNotIn("^Win", setup)                               # disabled action
+
+    def test_site_metadata_advice(self):   # GitHub issue #304: several sites, one action for all of them
+        cfg = {"sites": [{"name": "home"}, {"name": "far"}, {"name": "lab"}],
+               "zabbix": {"agent": {"host_metadata": ":{os}:{os_tag}:{virt}:"}}}
+        inv = {"a1": {"groups": ["site_home"]}, "b1": {"groups": ["site_far"],
+                                                       "zabbix_agent_host_metadata": ":{os}:{os_tag}:{virt}:FAR:"},
+               "c1": {"groups": ["site_lab"]}}
+        data = {"hosts": {"a1": {"groups": ["Home/LXC"], "managed": True},
+                          "b1": {"groups": ["Far/LXC"], "managed": True}},
+                "autoregistration": [
+                    {"name": "Home LXC", "enabled": True, "eval": "and",
+                     "metadata": [{"op": "contains", "value": ":LXC:"}, {"op": "not contains", "value": ":FAR:"}],
+                     "adds": {"groups": ["Home/LXC"], "templates": []}},
+                    {"name": "Far LXC", "enabled": True, "eval": "and",
+                     "metadata": [{"op": "contains", "value": ":LXC:"}, {"op": "contains", "value": ":FAR:"}],
+                     "adds": {"groups": ["Far/LXC"], "templates": []}},
+                    {"name": "Any LXC", "enabled": True, "eval": "and", "metadata": [{"op": "contains", "value": ":LXC:"}],
+                     "adds": {"groups": ["Far/LXC"], "templates": []}}]}
+        advice = zabbix_api.site_metadata_advice(data, inv, cfg)
+        self.assertEqual(len(advice), 3, advice)
+        self.assertIn("site lab: its hosts' HostMetadata (:{os}:{os_tag}:{virt}:) has no tag of its own", advice[0])
+        self.assertIn("Home LXC: could match hosts of sites home, lab", advice[1])         # lab has no tag
+        self.assertIn("Any LXC: could match hosts of sites far, home, lab", advice[2])
+        self.assertIn("adds group Far/LXC, which only site far's hosts are in", advice[2])
+        self.assertIn("exclude the tag of site home, lab", advice[2])
+        # each site tagged ({site} counts), its tag excluded, the catch-all action gone: nothing to say; one site: never
+        inv["c1"]["zabbix_agent_host_metadata"] = ":{os}:{os_tag}:{virt}:{site}:"
+        self.assertEqual(len(zabbix_api.site_metadata_advice(data, inv, cfg)), 2)
+        data["autoregistration"][0]["metadata"].append({"op": "not contains", "value": ":lab:"})
+        data["autoregistration"].pop()
+        self.assertEqual(zabbix_api.site_metadata_advice(data, inv, cfg), [])
+        self.assertEqual(zabbix_api.site_metadata_advice(data, {"a1": inv["a1"]}, cfg), [])
+        self.assertIn(advice[0], zabbix_api.agent_setup({**data, "hosts": {}, "templates": {},
+                                                         "autoregistration": data["autoregistration"]},
+                                                        {**inv, "c1": {"groups": ["site_lab"]}}, cfg))
+
+    def test_could_match(self):   # GitHub issue #304
+        a = {"eval": "and", "metadata": [{"op": "contains", "value": ":LXC:"}, {"op": "not contains", "value": ":FAR:"}]}
+        self.assertTrue(zabbix_api.could_match(a, ":{os}:{virt}:"))                 # {virt} may be LXC
+        self.assertFalse(zabbix_api.could_match(a, ":{os}:{virt}:FAR:"))            # a fixed part it excludes
+        self.assertFalse(zabbix_api.could_match(a, ":Linux:KVM:"))                  # no placeholder: known
+        b = {"eval": "and", "metadata": [{"op": "contains", "value": ":FAR:"}]}
+        self.assertTrue(zabbix_api.could_match(b, ":{os}:{virt}:"))                 # FAR not known as a site tag
+        self.assertFalse(zabbix_api.could_match(b, ":{os}:{virt}:", {"FAR"}))        # another site's tag
 
     def test_no_action_access(self):
         class NoActions(FakeZabbix):
