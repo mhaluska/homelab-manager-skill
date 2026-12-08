@@ -104,11 +104,15 @@ hm_hardening_ssh_base:
   ssh_server_password_login: "{{ 'ssh-password-auth' is match(hm_hardening_skip_re) }}"
   ssh_x11_forwarding: "{{ 'ssh-x11-forwarding' is match(hm_hardening_skip_re) }}"
 # what devsec ssh_hardening (dev-sec/ansible-collection-hardening) gets wrong on some systems (GitHub issue #291):
-# - sshd built without PAM (Alpine's openssh-server: no /etc/pam.d/sshd): its Alpine vars still claim PAM support and
-#   its "Disable dynamic MOTD" task fails on the missing file
+# - its "Disable dynamic MOTD" task edits /etc/pam.d/sshd and fails when that file is missing:
+#   - sshd built without PAM (Alpine's openssh-server: no PAM file anywhere; its Alpine vars still claim PAM support):
+#     PAM off, as sshd has none
+#   - openSUSE 16 keeps the vendor file in /usr/lib/pam.d: that task is skipped (ssh_print_pam_motd) and PAM stays on;
+#     ssh_pam_support false would drop UsePAM from sshd_config, and sshd then runs without PAM
 # - openSUSE 16 keeps the vendor files in /usr/etc/ssh: its weak-moduli check reads /etc/ssh/moduli, which isn't there
 hm_hardening_ssh_os: >-
   {{ ({} if hm_hardening_sshd_files.results[0].stat.exists | default(true)
+      else {'ssh_print_pam_motd': true} if hm_hardening_sshd_files.results[3].stat.exists | default(false)
       else {'ssh_pam_support': false, 'ssh_use_pam': false})
      | combine({} if hm_hardening_sshd_files.results[1].stat.exists | default(true)
                   or not hm_hardening_sshd_files.results[2].stat.exists | default(false)

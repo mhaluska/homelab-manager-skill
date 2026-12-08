@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+A fix for SSH hardening on openSUSE Leap 16.
+
+### Fixed
+- **`hm_hardening` keeps PAM on for sshd on openSUSE Leap 16.** 0.79.0 took the missing `/etc/pam.d/sshd` for an
+  sshd without PAM and wrote `sshd_config` without `UsePAM`, so sshd ran without PAM sessions and limits; the role
+  now finds the vendor file in `/usr/lib/pam.d` and only skips devsec's MOTD edit there.
+  ([#291](https://github.com/mhaluska/homelab-manager-skill/issues/291))
+
+### Upgrading
+- A Leap 16 host hardened with 0.79.0 gets `UsePAM yes` back on the next `config.yml` run with the hardening class.
+
 ## 0.79.0 — 2026-12-08
 
 The configuration roles now work on Alpine, openSUSE Leap 16 and Arch Linux as well, and are tested there on every

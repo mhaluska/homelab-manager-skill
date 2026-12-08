@@ -56,7 +56,7 @@
     - name: PAM for sshd, and where its moduli file is
       ansible.builtin.stat:
         path: "{{ item }}"
-      loop: [/etc/pam.d/sshd, /etc/ssh/moduli, /usr/etc/ssh/moduli]
+      loop: [/etc/pam.d/sshd, /etc/ssh/moduli, /usr/etc/ssh/moduli, /usr/lib/pam.d/sshd]
       register: hm_hardening_sshd_files
       when: hm_hardening_ssh | bool
 

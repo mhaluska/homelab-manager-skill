@@ -35,6 +35,7 @@
           - "'passwordauthentication no' in hm_hardening_verify_t"
           - "'permitemptypasswords no' in hm_hardening_verify_t"
           - "'x11forwarding yes' in hm_hardening_verify_t"
+          - hm_hardening_verify_alpine.stat.exists or 'usepam yes' in hm_hardening_verify_t   # Alpine's sshd has no PAM
           - "'permitrootlogin without-password' in hm_hardening_verify_t
              or 'permitrootlogin prohibit-password' in hm_hardening_verify_t"
           - "'PasswordAuthentication no' in hm_hardening_verify_files.results[0].content | b64decode"
