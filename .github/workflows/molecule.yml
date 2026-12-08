@@ -101,11 +101,11 @@ jobs:
         if: matrix.role == 'hm_logging'
         run: |
           if [ -e /etc/apparmor.d/usr.sbin.rsyslogd ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true; fi
-      - name: molecule test (converge, idempotence, verify)
+      - name: molecule test (converge, idempotence, verify; every scenario)
         working-directory: ${{ env.TEMPLATE }}/roles/${{ matrix.role }}
         env:
           MOLECULE_IMAGE: ${{ matrix.distro.image }}
           ANSIBLE_ROLES_PATH: ${{ github.workspace }}/${{ env.TEMPLATE }}/roles   # converge.yml names the role
           PY_COLORS: "1"
           ANSIBLE_FORCE_COLOR: "1"
-        run: molecule test
+        run: molecule test --all   # every scenario of the role (hm_hardening: default, no-include)
