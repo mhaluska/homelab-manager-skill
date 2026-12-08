@@ -24,7 +24,10 @@
 # the whole directory only: ipa-client on EL8 adds `Include /etc/ssh/sshd_config.d/04-ipa.conf`, which reads that one
 # file and none of the drop-ins (GitHub issue #266)
 - name: Does sshd_config include sshd_config.d?
-  ansible.builtin.command: grep -qiE '^[[:space:]]*Include[[:space:]]+(.*[[:space:]])?(/etc/ssh/)?sshd_config\.d/\*(\.conf)?([[:space:]]|$)' /etc/ssh/sshd_config
+  ansible.builtin.shell: |
+    f=/etc/ssh/sshd_config
+    [ -e "$f" ] || f=/usr/etc/ssh/sshd_config   # openSUSE 16: only the vendor file, in /usr/etc
+    grep -qiE '^[[:space:]]*Include[[:space:]]+(.*[[:space:]])?(/etc/ssh/)?sshd_config\.d/\*(\.conf)?([[:space:]]|$)' "$f"
   register: sshd_dropin_include
   changed_when: false
   failed_when: sshd_dropin_include.rc > 1

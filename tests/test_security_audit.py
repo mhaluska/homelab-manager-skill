@@ -1059,8 +1059,11 @@ class TemplateTests(unittest.TestCase):
         pbs = TEMPLATE / "ansible/playbooks"
         found = set()
         for f in ("tasks/sshd-dropin.yml", "dist-upgrade-el.yml"):
-            m = re.search(r"grep -qiE '(\^\[\[:space:\]\]\*Include.*?)' /etc/ssh/sshd_config", (pbs / f).read_text())
+            text = (pbs / f).read_text()
+            m = re.search(r"grep -qiE '(\^\[\[:space:\]\]\*Include.*?)' (/etc/ssh/sshd_config|\"\$f\")", text)
             self.assertIsNotNone(m, f)
+            if m.group(2) == '"$f"':                                      # openSUSE 16: only the vendor file
+                self.assertIn('[ -e "$f" ] || f=/usr/etc/ssh/sshd_config', text, f)
             found.add(m.group(1))
         self.assertEqual(len(found), 1)                                    # one check in both places
         pattern = found.pop()
