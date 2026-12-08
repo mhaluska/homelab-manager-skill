@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Moving off Rudder needs far less hand work: the migration understands the techniques a real Rudder setup uses,
+puts shared defaults into inventory groups once, and turns old whole-file copies into small override files.
+
+### New
+- **Old whole-file copies become override files.** Rudder setups often replace a whole config file (`/etc/vimrc`,
+  `/etc/vim/vimrc`) that today's distributions extend with an override file. `cm_migrate.py rudder dropins` reads
+  the stock file on one host per OS and drafts `vimrc.local` with only what your copy adds; the handover puts the
+  distribution's file back. ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+- **Lists in parts.** `hm_packages_present__base` in one group and `hm_packages_present__backup` in another now
+  both apply to a host in both groups: `config.yml` adds every `hm_<var>__<part>` list to its list.
+  ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+- **More sshd settings without taking over sshd_config.** `hm_hardening_sshd_settings` puts keywords such as
+  `MaxAuthTries` or `LoginGraceTime` into the skill's sshd drop-in, after the audit fixes, checked with `sshd -T`.
+  ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+
+### Improved
+- **`cm_migrate.py rudder map` maps what Rudder setups actually use.** SSH server settings, services, the time
+  zone, CA certificates, the locale, plain files and the MOTD (as a template with Ansible facts) become data
+  instead of "map by hand". Rudder's own agent and repository are left out, and the drafts say what to check.
+  ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+- **Shared defaults land in groups, not in every host file.** A value the hosts of an inventory group share goes
+  to that group once, e.g. the base packages of each OS; hosts that only a Rudder rule groups get a proposed new
+  group. ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+
 ## 0.80.0 — 2026-12-08
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a run that stopped after distro-sync picks up where it left off,

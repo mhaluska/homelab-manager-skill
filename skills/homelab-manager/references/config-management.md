@@ -108,18 +108,44 @@ recorded in the job (`scheduled_check.py status` shows them).
 From Rudder (API with a read-only account: Administration → API accounts, read-only; secret
 `rudder-ro: {service: homelab/rudder-ro, kind: env, env: RUDDER_RO_TOKEN}`, `config_management.rudder.url`):
 1. `with_secrets.py rudder-ro -- python3 $HM/scripts/cm_migrate.py rudder read` → `discovery/rudder.json`.
-2. `cm_migrate.py rudder map` → drafts in `ansible/migration/rudder/`: `group_vars/linux.yml` (values every mapped
-   host shares), `host_vars/<host>.yml`, `ownership-excerpt.yml` (those classes stay `rudder`), `unmapped.md`.
-   Known techniques (packages, users, SSH keys, sudo, NTP, DNS, services) become variables; variable names differ
-   between Rudder releases, so anything not recognised is listed for a manual mapping, never guessed. Review with
-   the user, move the data into the inventory and the excerpt into ownership.yml, commit.
+2. `cm_migrate.py rudder map` → drafts in `ansible/migration/rudder/`, nothing in the inventory changes:
+   - `group_vars/<group>.yml`: a value goes once to the inventory group whose Rudder hosts are exactly the hosts
+     that share it (Linux groups only; the one with the fewest other hosts). A list comes in parts, one per
+     directive (`hm_packages_present__centos9_base_packages`, see Data), so the base packages of an OS and the
+     backup packages of a backup rule live side by side. Hosts no group matches but one Rudder rule targets get a
+     new group named after the rule (`inventory-groups.yml`); a single host and values that would meet on a host
+     through two groups stay in `host_vars/<host>.yml`. A group's header names the hosts Rudder does not manage:
+     nothing changes there while ownership.yml gives their classes to nobody.
+   - Known techniques become variables: packages, users, SSH keys, sudo, NTP/time zone, DNS, services, sshd
+     (`hm_hardening_fix`, `hm_users_root_ssh`, `hm_hardening_sshd_settings` for values that differ from OpenSSH's
+     defaults), file content by path (CA certificates → `hm_certificates_ca_trust`, `/etc/locale.conf` →
+     `hm_locale_lang`, other files → `hm_files`), `/etc/localtime` → `hm_time_timezone`, the MOTD →
+     `templates/<name>.j2` (Rudder's variables as facts; its own policy-server lines left out).
+   - Never carried over: Rudder's agent package and repository files, and variable-only directives
+     (`genericCommandVariableDefinition`).
+   - `unmapped.md`: what to map by hand (variable names differ between Rudder releases: anything not recognised is
+     listed, never guessed), what to check (sshd values distributions set themselves, renamed CA files, MOTD
+     variables), the full files to turn into overrides, what is not carried over and the new groups.
+   - `ownership-excerpt.yml`: those classes stay `rudder`.
+   Review with the user, move the data into the inventory, the templates into `ansible/templates/` and the excerpt
+   into ownership.yml, commit.
+   **Full files become overrides.** Old Rudder setups replace whole files (`/etc/vimrc`, `/etc/vim/vimrc`,
+   `/etc/sysconfig/sshd`) from before the distribution read an override. Don't port them 1:1:
+   `cm_migrate.py rudder dropins [--host H]` reads the stock file on one host per OS (over SSH: the package is
+   downloaded to a temporary directory and removed, nothing is installed; EL needs `dnf download`, i.e.
+   dnf-plugins-core, and cpio) and drafts `dropins/<file>--<os>.yml`: an `hm_files__<part>` entry for the override
+   (`/etc/vimrc.local`, `/etc/vim/vimrc.local`) with the statements of Rudder's file the stock file lacks (blocks
+   such as `if`/`endif` stay whole), and the stock statements Rudder's file dropped, for the user to decide. A file
+   with no override (`/etc/sysconfig/sshd`) lists what Rudder adds, to settle by hand. Review it (a block that
+   differs a little is copied whole), move it to the group_vars of those hosts.
 3. `config_plan.py --parity -l <hosts>`: check mode over the skill's and Rudder's classes; then
    `cm_migrate.py rudder parity`: per host and class Rudder's compliance and the skill's check. Every line must say
    ready (Rudder at 100 % and the skill compliant); a mismatch means the data differs from what Rudder enforces.
 4. `cm_migrate.py rudder handover --host <h> [--class <c>]` prints the batch's steps, each with approval: stop the
    directive in Rudder (audit, then disable, or take the hosts out of the rule's groups), set the classes to
-   `skill` in ownership.yml, plan (no changes), apply, and when Rudder manages nothing more on a host, remove
-   `rudder-agent` and its leftovers and delete the node in Rudder. A few hosts per batch.
+   `skill` in ownership.yml, put the full files back to the package's version (kept as `<file>.rudder`; the
+   override comes with the apply), plan (no changes but the agreed ones), apply, and when Rudder manages nothing
+   more on a host, remove `rudder-agent` and its leftovers and delete the node in Rudder. A few hosts per batch.
 
 Other tools (Puppet, Salt, Chef, CFEngine): no reader; the same steps by hand. List what the tool manages per host
 (`puppet resource`, the catalog, `salt-call state.show_top` / `pillar.items`, `knife node show -r`, CFEngine

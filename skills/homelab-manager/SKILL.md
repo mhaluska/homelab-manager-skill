@@ -248,7 +248,7 @@ Scripts (all in `$HM/scripts/`):
 | `issues.py add\|list\|show\|report\|resolve\|fixed\|compact` | note problems with / ideas for this skill; report them (sanitised) to the plugin repo | `skill_issues.md` |
 | `tofu_init.py [--site N] [--print]` | `tofu init` with the state backend from homelab.yaml (local or S3) | `.terraform/` |
 | `zabbix_api.py discover\|problems\|plan\|apply\|maintenance\|gate\|ack\|report\|export\|templates\|audit …`; reads `get\|groups\|history\|trends\|events\|alerts\|auditlog` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
-| `config_plan.py [-l H] [--tags C] [--parity]` / `--status`; `cm_migrate.py rudder read\|map\|parity\|handover` | Linux desired state: check-mode plan, compliance; migrate from Rudder (references/config-management.md) | `discovery/compliance.json` |
+| `config_plan.py [-l H] [--tags C] [--parity]` / `--status`; `cm_migrate.py rudder read\|map\|dropins\|parity\|handover` | Linux desired state: check-mode plan, compliance; migrate from Rudder (references/config-management.md) | `discovery/compliance.json` |
 
 ## 10. Delegating to subagents (cheaper models)
 
