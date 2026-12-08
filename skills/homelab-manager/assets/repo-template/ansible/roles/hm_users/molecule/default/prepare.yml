@@ -26,6 +26,6 @@
       ansible.builtin.command: ssh-keygen -A
       changed_when: false
 
-    - name: Root's groups before the role (verify compares, #295)
+    - name: Root's groups before the role (verify compares them)
       ansible.builtin.shell: id -Gn root > /root/.hm-root-groups
       changed_when: false
