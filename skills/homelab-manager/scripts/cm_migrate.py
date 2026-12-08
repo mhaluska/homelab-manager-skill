@@ -204,6 +204,13 @@ RUDDER_FILE = re.compile(r"^/etc/(apt/sources\.list\.d|yum\.repos\.d|zypp/repos\
 # back and only the differences go to the override; None: no override, restore the stock file and settle by hand
 DROPIN_PAIRS = {"/etc/vimrc": "/etc/vimrc.local", "/etc/vim/vimrc": "/etc/vim/vimrc.local",
                 "/etc/sysconfig/sshd": None, "/etc/default/ssh": None}
+# what Rudder's copy of a file without override does that the stock file must not: (pattern, why)
+RESTORE_FINDINGS = {"/etc/sysconfig/sshd": [
+    (re.compile(r"(?m)^\s*CRYPTO_POLICY=\s*$"), "CRYPTO_POLICY= (empty), which opts sshd out of the system-wide crypto "
+     "policy on EL8 (sshd then offers OpenSSH's built-in algorithms); EL9 no longer reads it. The stock file puts "
+     "the crypto policy back in force"),
+    (re.compile(r"(?m)^\s*CRYPTO_POLICY=\S"), "CRYPTO_POLICY=..., which replaces the crypto policy's algorithms for sshd "
+     "on EL8; set the policy itself (update-crypto-policies) instead")]}
 CA_DIRS = ("/etc/pki/ca-trust/source/anchors/", "/usr/local/share/ca-certificates/", "/etc/pki/trust/anchors/",
            "/etc/ca-certificates/trust-source/anchors/")
 # sshConfiguration variable -> sshd keyword
@@ -225,9 +232,13 @@ SSHD_DEFAULTS = {"AddressFamily": "any", "AllowAgentForwarding": "yes", "AllowTc
                  "PermitTunnel": "no", "PermitUserEnvironment": "no", "PrintLastLog": "yes",
                  "PubkeyAuthentication": "yes", "StrictModes": "yes", "TCPKeepAlive": "yes", "UseDNS": "no",
                  "ClientAliveInterval": "0", "ClientAliveCountMax": "3", "MaxStartups": "10:30:100"}
-# keywords distributions set in their own sshd_config or drop-ins: what Rudder wrote is not necessarily what sshd
-# uses (EL's 50-redhat.conf sets SyslogFacility AUTHPRIV first), so the value is shown, never carried over blindly
-SSHD_DISTRO = {"SyslogFacility", "PrintMotd", "UsePAM", "Banner"}
+# keywords the distribution sets on purpose in its own sshd_config or drop-ins: Rudder's sshConfiguration writes a
+# value for every option not set to "dontchange", mostly OpenSSH's defaults, which nobody chose. The distribution's
+# value wins (EL: SyslogFacility AUTHPRIV, i.e. /var/log/secure, readable by root only; PAM; its MOTD handling), so
+# Rudder's is not carried over (GitHub issue #292)
+SSHD_DISTRO = {"SyslogFacility": "EL logs to authpriv (/var/log/secure, root only), Debian to auth (auth.log)",
+               "PrintMotd": "PAM prints the MOTD where the distribution has sshd leave it to PAM",
+               "UsePAM": "the distribution's sshd depends on its PAM setting", "Banner": "the distribution's choice"}
 SSHD_OBSOLETE = {"PROTOCOL", "USEPRIVILEGESEPARATION", "CONFFILE", "PORTSEDIT", "ADDRESSESEDIT"}
 # Rudder variables in a MOTD -> Ansible facts; Rudder's own (policy server, last update) lines are left out
 MOTD_FACTS = {"sys.host": "ansible_facts.hostname", "sys.uqhost": "ansible_facts.hostname",
@@ -294,7 +305,7 @@ def motd_template(text: str) -> tuple[str, list[str]]:
 def _ssh_settings(p: dict) -> tuple[dict, set, list[str], list[str]]:
     """sshConfiguration -> ({hm_ variable: value}, used variables, left, notes)."""
     data: dict = {}
-    fixes, settings, left, notes, defaults = [], {}, [], [], []
+    fixes, settings, left, notes, defaults, distro = [], {}, [], [], [], []
     used = set()
     for k, v in sorted(p.items()):
         name = k.upper().replace("OPENSSH_SERVER_", "", 1)
@@ -334,14 +345,16 @@ def _ssh_settings(p: dict) -> tuple[dict, set, list[str], list[str]]:
             else:
                 left.append(f"{k} ({val}: hm_users_root_ssh takes no or prohibit-password)")
         elif kw in SSHD_DISTRO:
-            notes.append(f"sshd {kw} {val}: distributions set their own value; compare `sshd -T` on a host before "
-                         "adding it to hm_hardening_sshd_settings")
+            distro.append(f"{kw} {val} ({SSHD_DISTRO[kw]})")
         elif SSHD_DEFAULTS.get(kw, "").lower() == low:
             defaults.append(f"{kw} {val}")
         else:
             settings[kw] = val
     if defaults:
         notes.append("sshd values equal to OpenSSH's defaults, not carried over: " + ", ".join(defaults))
+    if distro:
+        notes.append("sshd values the distribution sets on purpose, not carried over (its value applies): "
+                     + "; ".join(distro))
     if "ssh-password-auth" in fixes:      # the fix turns keyboard-interactive off too
         settings.pop("KbdInteractiveAuthentication", None)
     if fixes:
@@ -394,6 +407,9 @@ def _file_rows(d: dict, p: dict) -> tuple[dict, set, list[str], dict]:
         elif path in DROPIN_PAIRS:
             dropins.append({"path": path, "override": DROPIN_PAIRS[path], "content": body, "hook": hook,
                             "directive": d.get("name")})
+            for rx, why in RESTORE_FINDINGS.get(path, []):
+                if rx.search(body):
+                    notes.append(f"{path}: Rudder's copy sets {why}")
         else:
             f = {"path": path, "content": body}
             for key, n in (("owner", "GENERIC_FILE_CONTENT_OWNER"), ("group", "GENERIC_FILE_CONTENT_GROUP")):
@@ -810,7 +826,7 @@ def drafts(plan: dict, server: str, when: str, managed: dict | None = None) -> d
                 "Rudder replaces these files whole. Each host gets the distribution's file back and, where it reads "
                 "one, an override with only the differences: `cm_migrate.py rudder dropins` reads the stock file from "
                 "a host per OS and drafts the override; the handover restores the stock file.", ""]
-        man += [f"- {clean(d, 120)}: {p} → {o or 'no override: restore the stock file, settle the differences by hand'}"
+        man += [f"- {clean(d, 120)}: {p} → {o or 'the stock file only (the distribution file is the target: what Rudder adds is dropped)'}"
                 f" ({len(hs)} host(s))" for (d, p, o), hs in sorted(dropins.items())]
     if plan.get("_dropped"):
         man += ["", "## Not carried over", ""] + [f"- {clean(d, 120)}: {r}" for d, r in sorted(plan["_dropped"].items())]
@@ -1039,8 +1055,10 @@ def dropin_drafts(plan: dict, managed: dict, os_of: dict, fetch=fetch_stock,
         name = f"dropins/{slug(path, '-')}--{slug(os_name, '-')}.yml"
         lines = [f"# Draft from cm_migrate.py rudder dropins: {path} on {os_name} ({len(hs)} host(s): {', '.join(hs)}).",
                  f"# Stock file read on {src}. The handover restores the stock file; " +
-                 (f"{override} holds what Rudder's file adds:" if override else "it has no override file:"),
-                 "# move the entry below into the group_vars of these hosts (hm_files__<part>)."]
+                 (f"{override} holds what Rudder's file adds:" if override else
+                  "the file has no override: the stock file is the target, nothing of Rudder's copy is kept."),
+                 "# move the entry below into the group_vars of these hosts (hm_files__<part>)." if override else
+                 "# Nothing to move into the inventory."]
         if missing:
             lines += [f"# {len(missing)} statement(s) of the stock file are not in Rudder's file; they stay in effect "
                       "(the override, read later, can set them back). First lines:"]
@@ -1051,8 +1069,10 @@ def dropin_drafts(plan: dict, managed: dict, os_of: dict, fetch=fetch_stock,
         elif override:
             lines.append("# Rudder's file adds nothing to the stock file: no override needed.")
         else:
-            lines += ["# Rudder's file adds these lines; settle them by hand (e.g. a systemd drop-in):"] + \
+            lines += ["# Rudder's copy added these lines, dropped with the restore:"] + \
                      [f"#   {x}" for x in body.splitlines()]
+            lines += [f"# Why that is better: Rudder's copy sets {why}" for rx, why in RESTORE_FINDINGS.get(path, [])
+                      if rx.search(rudder)]
         files[name] = "\n".join(lines) + "\n"
         report.append(f"- {path} ({os_name}, {len(hs)} host(s)): {name}"
                       + (f"; {len(missing)} stock statement(s) Rudder's file did not have" if missing else ""))

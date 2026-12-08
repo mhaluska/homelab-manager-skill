@@ -217,7 +217,10 @@ class TechniqueTests(unittest.TestCase):
                                                                "MaxAuthTries": "3"}})
         self.assertEqual((cls, left), ("hardening", []))
         notes = "\n".join(extra["notes"])
-        self.assertIn("SyslogFacility AUTH: distributions set their own value", notes)
+        # Rudder writes OpenSSH's default; EL sets AUTHPRIV on purpose: the distribution's value applies
+        self.assertIn("the distribution sets on purpose, not carried over (its value applies): SyslogFacility AUTH",
+                      notes)
+        self.assertNotIn("SyslogFacility", str(data))
         self.assertIn("OpenSSH's defaults, not carried over: MaxSessions 10", notes)
         other = cm.map_directive(directive("p", "sshConfiguration", OPENSSH_SERVER_PORTS=["22", "2222"],
                                            OPENSSH_SERVER_PORTSEDIT="true", OPENSSH_SERVER_PERMITROOTLOGIN="yes"))
@@ -269,6 +272,11 @@ class TechniqueTests(unittest.TestCase):
         loc = file_directive("020-locale", [{"GENERIC_FILE_CONTENT_PATH": "/etc/locale.conf",
                                              "GENERIC_FILE_CONTENT_PAYLOAD": "LANG=en_US.utf8"}])
         self.assertEqual(cm.map_directive(loc)[:2], ("locale", {"hm_locale_lang": "en_US.utf8"}))
+        sysconfig = file_directive("020-sshd", [{"GENERIC_FILE_CONTENT_PATH": "/etc/sysconfig/sshd",
+                                                 "GENERIC_FILE_CONTENT_PAYLOAD": "SSH_USE_STRONG_RNG=0\r\nCRYPTO_POLICY="}])
+        cls, data, left, extra = cm.map_directive(sysconfig)
+        self.assertEqual((data, extra["dropins"][0]["override"]), ({}, None))
+        self.assertIn("opts sshd out of the system-wide crypto policy", extra["notes"][0])
         vim = file_directive("500-vimrc", [{"GENERIC_FILE_CONTENT_PATH": "/etc/vimrc",
                                             "GENERIC_FILE_CONTENT_PAYLOAD": "set background=dark"}])
         cls, data, left, extra = cm.map_directive(vim)
@@ -399,7 +407,10 @@ class DropinTests(unittest.TestCase):
         self.assertIn("Stock file read on b.", rocky)
         self.assertIn('hm_files__etc_vimrc: [{"path": "/etc/vimrc.local", "content": "\\" mine', rocky)
         self.assertIn("3 statement(s) of the stock file are not in Rudder's file", rocky)
-        self.assertIn("#   SSH_USE_STRONG_RNG=0", files["dropins/etc-sysconfig-sshd--rocky-9.yml"])
+        sshd = files["dropins/etc-sysconfig-sshd--rocky-9.yml"]
+        self.assertIn("the stock file is the target, nothing of Rudder's copy is kept", sshd)
+        self.assertIn("#   SSH_USE_STRONG_RNG=0", sshd)
+        self.assertNotIn("hm_files", sshd)
         self.assertEqual(len(report), 3)
 
     def test_handover_restores_the_stock_file(self):

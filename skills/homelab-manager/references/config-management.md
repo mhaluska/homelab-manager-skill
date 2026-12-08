@@ -118,14 +118,15 @@ From Rudder (API with a read-only account: Administration → API accounts, read
      nothing changes there while ownership.yml gives their classes to nobody.
    - Known techniques become variables: packages, users, SSH keys, sudo, NTP/time zone, DNS, services, sshd
      (`hm_hardening_fix`, `hm_users_root_ssh`, `hm_hardening_sshd_settings` for values that differ from OpenSSH's
-     defaults), file content by path (CA certificates → `hm_certificates_ca_trust`, `/etc/locale.conf` →
+     defaults; Rudder writes a value for every option, so OpenSSH's defaults and the options the distribution sets
+     on purpose, such as EL's `SyslogFacility AUTHPRIV`, are not carried over), file content by path (CA certificates → `hm_certificates_ca_trust`, `/etc/locale.conf` →
      `hm_locale_lang`, other files → `hm_files`), `/etc/localtime` → `hm_time_timezone`, the MOTD →
      `templates/<name>.j2` (Rudder's variables as facts; its own policy-server lines left out).
    - Never carried over: Rudder's agent package and repository files, and variable-only directives
      (`genericCommandVariableDefinition`).
    - `unmapped.md`: what to map by hand (variable names differ between Rudder releases: anything not recognised is
-     listed, never guessed), what to check (sshd values distributions set themselves, renamed CA files, MOTD
-     variables), the full files to turn into overrides, what is not carried over and the new groups.
+     listed, never guessed), what to check (sshd values left to OpenSSH or the distribution, renamed CA files,
+     MOTD variables), the full files to turn into overrides, what is not carried over and the new groups.
    - `ownership-excerpt.yml`: those classes stay `rudder`.
    Review with the user, move the data into the inventory, the templates into `ansible/templates/` and the excerpt
    into ownership.yml, commit.
@@ -136,7 +137,8 @@ From Rudder (API with a read-only account: Administration → API accounts, read
    dnf-plugins-core, and cpio) and drafts `dropins/<file>--<os>.yml`: an `hm_files__<part>` entry for the override
    (`/etc/vimrc.local`, `/etc/vim/vimrc.local`) with the statements of Rudder's file the stock file lacks (blocks
    such as `if`/`endif` stay whole), and the stock statements Rudder's file dropped, for the user to decide. A file
-   with no override (`/etc/sysconfig/sshd`) lists what Rudder adds, to settle by hand. Review it (a block that
+   with no override (`/etc/sysconfig/sshd`) goes back to the stock file and keeps nothing of Rudder's copy: the
+   distribution's values are the target (Rudder's `CRYPTO_POLICY=` took sshd out of the crypto policy on EL8). Review it (a block that
    differs a little is copied whole), move it to the group_vars of those hosts.
 3. `config_plan.py --parity -l <hosts>`: check mode over the skill's and Rudder's classes; then
    `cm_migrate.py rudder parity`: per host and class Rudder's compliance and the skill's check. Every line must say

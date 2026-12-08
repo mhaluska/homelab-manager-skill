@@ -9,7 +9,8 @@ puts shared defaults into inventory groups once, and turns old whole-file copies
 - **Old whole-file copies become override files.** Rudder setups often replace a whole config file (`/etc/vimrc`,
   `/etc/vim/vimrc`) that today's distributions extend with an override file. `cm_migrate.py rudder dropins` reads
   the stock file on one host per OS and drafts `vimrc.local` with only what your copy adds; the handover puts the
-  distribution's file back. ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
+  distribution's file back. A file with no override, such as `/etc/sysconfig/sshd`, simply goes back to stock,
+  which also undoes an old `CRYPTO_POLICY=` that took sshd out of the system crypto policy on EL8. ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
 - **Lists in parts.** `hm_packages_present__base` in one group and `hm_packages_present__backup` in another now
   both apply to a host in both groups: `config.yml` adds every `hm_<var>__<part>` list to its list.
   ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
@@ -20,7 +21,8 @@ puts shared defaults into inventory groups once, and turns old whole-file copies
 ### Improved
 - **`cm_migrate.py rudder map` maps what Rudder setups actually use.** SSH server settings, services, the time
   zone, CA certificates, the locale, plain files and the MOTD (as a template with Ansible facts) become data
-  instead of "map by hand". Rudder's own agent and repository are left out, and the drafts say what to check.
+  instead of "map by hand". Rudder's own agent and repository are left out, and so are sshd values Rudder only
+  wrote as defaults (EL keeps logging logins to `/var/log/secure`); the drafts say what to check.
   ([#292](https://github.com/mhaluska/homelab-manager-skill/issues/292))
 - **Shared defaults land in groups, not in every host file.** A value the hosts of an inventory group share goes
   to that group once, e.g. the base packages of each OS; hosts that only a Rudder rule groups get a proposed new
