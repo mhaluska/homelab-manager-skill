@@ -1660,6 +1660,8 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                                 "--status": F, "--from-json": V, "--apply-run": F}),
     "cm_migrate.py": Cmd(sub={"rudder": Cmd(sub={   # Rudder API GETs; map drafts into ansible/migration/rudder/
         "read": Cmd(opts={"--no-write": F}), "map": Cmd(opts={"--out": O, "--host": V}),
+        # reads stock files on hosts (the package unpacked in a temporary directory, nothing installed); drafts
+        "dropins": Cmd(opts={"--out": O, "--host": V}),
         "parity": Cmd(opts={"--host": V}), "handover": Cmd(opts={"--host": V, "--class": V})})}),   # prints steps
     "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
     "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),

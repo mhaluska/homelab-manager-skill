@@ -6,10 +6,18 @@ Rudder, over its REST API with a read-only token (secret rudder-ro: kind env, en
                     rules, directives, groups, nodes and node compliance -> discovery/rudder.json
     cm_migrate.py rudder map [--out DIR] [--host H ...]
                     each directive -> setting class and hm_* variables with Rudder's current values, as drafts:
-                    DIR/group_vars/linux.yml (values every mapped host shares), DIR/host_vars/<host>.yml, an
-                    ownership.yml excerpt that keeps the classes on rudder for now, and unmapped.md (directives or
-                    values to map by hand). DIR defaults to ansible/migration/rudder; nothing under inventory/ is
+                    DIR/group_vars/<group>.yml (values the hosts of an inventory group share; list variables in
+                    parts per directive, hm_packages_present__<directive>, which config.yml adds up),
+                    DIR/host_vars/<host>.yml, inventory-groups.yml (a group per Rudder rule no inventory group
+                    matches), templates/ (the MOTD), an ownership.yml excerpt that keeps the classes on rudder for
+                    now, and unmapped.md (to map by hand, to check, full files to turn into overrides, what is not
+                    carried over: Rudder's own agent and repository). DIR defaults to ansible/migration/rudder; nothing under inventory/ is
                     touched: moving the reviewed data there is a normal, reviewed edit.
+    cm_migrate.py rudder dropins [--host H ...] [--out DIR]
+                    for each file Rudder replaces whole that the distribution's file can include an override for
+                    (vimrc -> vimrc.local, ...): reads the stock file on one host per OS (ssh; the package is
+                    downloaded to a temporary directory and removed, nothing is installed) and drafts the override
+                    with what Rudder's file adds: DIR/dropins/*.yml
     cm_migrate.py rudder parity [--host H ...]
                     per host and class: Rudder's compliance (rudder.json) next to the skill's check-mode result
                     for the same class (`config_plan.py --parity` first: it checks the classes Rudder owns too)
@@ -30,7 +38,9 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -186,18 +196,268 @@ def _yes(v) -> bool:
     return str(v).strip().lower() in ("true", "yes", "1", "on", "enabled", "running")
 
 
-def map_directive(d: dict) -> tuple[str | None, dict, list[str]]:
-    """(class, {hm_ variable: value}, [variables or notes left for a manual mapping]) of one directive. Built-in
-    technique variable names differ between Rudder releases: what is not recognised is listed, never guessed."""
+# Rudder's own setup: never carried over (the agent and its repository go at the decommission)
+RUDDER_PACKAGE = re.compile(r"^rudder(-agent|-server.*|-relay.*|-inventory.*)?$")
+RUDDER_FILE = re.compile(r"^/etc/(apt/sources\.list\.d|yum\.repos\.d|zypp/repos\.d)/rudder[^/]*$"
+                         r"|^/etc/apt/trusted\.gpg\.d/rudder[^/]*$|^/etc/pki/rpm-gpg/RPM-GPG-KEY-[Rr]udder")
+# a file Rudder replaces whole whose distribution file reads an override (GitHub issue #292): the stock file comes
+# back and only the differences go to the override; None: no override, restore the stock file and settle by hand
+DROPIN_PAIRS = {"/etc/vimrc": "/etc/vimrc.local", "/etc/vim/vimrc": "/etc/vim/vimrc.local",
+                "/etc/sysconfig/sshd": None, "/etc/default/ssh": None}
+CA_DIRS = ("/etc/pki/ca-trust/source/anchors/", "/usr/local/share/ca-certificates/", "/etc/pki/trust/anchors/",
+           "/etc/ca-certificates/trust-source/anchors/")
+# sshConfiguration variable -> sshd keyword
+SSHD_KEYWORDS = {"ADDRESSFAMILY": "AddressFamily", "ALLOWAGENTFORWARDING": "AllowAgentForwarding",
+                 "ALLOWTCPFORWARDING": "AllowTcpForwarding", "BANNER": "Banner",
+                 "CHALLENGERESPONSEAUTHENTICATION": "KbdInteractiveAuthentication",
+                 "KBDINTERACTIVEAUTHENTICATION": "KbdInteractiveAuthentication", "LOGINGRACETIME": "LoginGraceTime",
+                 "LOGLEVEL": "LogLevel", "MAXAUTHTRIES": "MaxAuthTries", "MAXSESSIONS": "MaxSessions",
+                 "MAXSTARTUPS": "MaxStartups", "PASSWORDAUTHENTICATION": "PasswordAuthentication",
+                 "PERMITEMPTYPASSWORDS": "PermitEmptyPasswords", "PERMITROOTLOGIN": "PermitRootLogin",
+                 "PERMITTUNNEL": "PermitTunnel", "PERMITUSERENVIRONMENT": "PermitUserEnvironment",
+                 "PRINTLASTLOG": "PrintLastLog", "PRINTMOTD": "PrintMotd", "PUBKEYAUTHENTICATION": "PubkeyAuthentication",
+                 "STRICTMODES": "StrictModes", "SYSLOGFACILITY": "SyslogFacility", "TCPKEEPALIVE": "TCPKeepAlive",
+                 "USEDNS": "UseDNS", "X11FORWARDING": "X11Forwarding", "CLIENTALIVEINTERVAL": "ClientAliveInterval",
+                 "CLIENTALIVECOUNTMAX": "ClientAliveCountMax"}
+# OpenSSH's own defaults: a value equal to one changes nothing and is not carried over
+SSHD_DEFAULTS = {"AddressFamily": "any", "AllowAgentForwarding": "yes", "AllowTcpForwarding": "yes",
+                 "LoginGraceTime": "120", "LogLevel": "INFO", "MaxAuthTries": "6", "MaxSessions": "10",
+                 "PermitTunnel": "no", "PermitUserEnvironment": "no", "PrintLastLog": "yes",
+                 "PubkeyAuthentication": "yes", "StrictModes": "yes", "TCPKeepAlive": "yes", "UseDNS": "no",
+                 "ClientAliveInterval": "0", "ClientAliveCountMax": "3", "MaxStartups": "10:30:100"}
+# keywords distributions set in their own sshd_config or drop-ins: what Rudder wrote is not necessarily what sshd
+# uses (EL's 50-redhat.conf sets SyslogFacility AUTHPRIV first), so the value is shown, never carried over blindly
+SSHD_DISTRO = {"SyslogFacility", "PrintMotd", "UsePAM", "Banner"}
+SSHD_OBSOLETE = {"PROTOCOL", "USEPRIVILEGESEPARATION", "CONFFILE", "PORTSEDIT", "ADDRESSESEDIT"}
+# Rudder variables in a MOTD -> Ansible facts; Rudder's own (policy server, last update) lines are left out
+MOTD_FACTS = {"sys.host": "ansible_facts.hostname", "sys.uqhost": "ansible_facts.hostname",
+              "sys.fqhost": "ansible_facts.fqdn", "sys.domain": "ansible_facts.domain",
+              "sys.ipv4": "ansible_facts.default_ipv4.address | default('')", "sys.arch": "ansible_facts.architecture",
+              "sys.os": "ansible_facts.system", "sys.release": "ansible_facts.kernel",
+              "sys.cpus": "ansible_facts.processor_vcpus",
+              # generic command variables (genericCommandVariableDefinition), translated by their usual names
+              "generic_cmd_var_def.osname": "ansible_facts.distribution",
+              "generic_cmd_var_def.osrelease": "ansible_facts.distribution_version",
+              "generic_cmd_var_def.osdetail": "ansible_facts.distribution ~ ' ' ~ ansible_facts.distribution_version",
+              "generic_cmd_var_def.machinetype": "ansible_facts.virtualization_type"}
+MOTD_RUDDER_ONLY = ("sys.policy_hub", "sys.last_policy_update")
+# list variables merged by name (a user and its keys from two directives are one entry): never split into parts
+BY_NAME = {"hm_users_users"}
+
+
+def slug(name, sep: str = "_") -> str:
+    """A directive or rule name as a variable part / file name: no leading order number, a-z0-9 and sep."""
+    s = re.sub(r"^[0-9]+[-_ ]+", "", str(name or "").strip().lower())
+    return re.sub(r"[^a-z0-9]+", sep, s).strip(sep) or "directive"
+
+
+def var_class(var: str) -> str | None:
+    """The setting class of an hm_<class>_... variable (the longest class name that matches)."""
+    name = var.split("__", 1)[0]
+    return max((c for c in cmlib.CLASSES if name == f"hm_{c}" or name.startswith(f"hm_{c}_")), key=len, default=None)
+
+
+def _text(v) -> str:
+    """A Rudder text value with Unix line ends and one final newline."""
+    s = str(v or "").replace("\r\n", "\n").replace("\r", "\n")
+    return s if s.endswith("\n") else s + "\n"
+
+
+def _mode(v) -> str | None:
+    v = str(v or "").strip()
+    return ("0" + v if len(v) == 3 else v) if re.fullmatch(r"[0-7]{3,4}", v) else None
+
+
+def motd_template(text: str) -> tuple[str, list[str]]:
+    """(Jinja template, notes) of a Rudder MOTD: known variables become facts, lines that show Rudder's own
+    state are left out, 'managed by Rudder' says Ansible; unknown variables stay as a comment to settle."""
+    notes, out = [], []
+    for line in _text(text).splitlines():
+        if any("${" + v + "}" in line for v in MOTD_RUDDER_ONLY):
+            notes.append(f"line left out (Rudder's own state): {line.strip()}")
+            continue
+        line = re.sub(r"(?i)managed by rudder", "managed by Ansible", line)
+
+        def fact(m):
+            name = m.group(1)
+            if name in MOTD_FACTS:
+                if name.startswith("generic_cmd_var_def."):
+                    notes.append(f"${{{name}}} became {{{{ {MOTD_FACTS[name]} }}}} by its name: check the template")
+                return "{{ " + MOTD_FACTS[name] + " }}"
+            notes.append(f"${{{name}}} has no Ansible equivalent: replace it in the template")
+            return "{# rudder ${" + name + "} #}"
+        out.append(re.sub(r"\$\{([A-Za-z0-9_.\[\]]+)\}", fact, line))
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out).strip("\n"))     # no empty run where lines were left out
+    return text + "\n", notes
+
+
+def _ssh_settings(p: dict) -> tuple[dict, set, list[str], list[str]]:
+    """sshConfiguration -> ({hm_ variable: value}, used variables, left, notes)."""
+    data: dict = {}
+    fixes, settings, left, notes, defaults = [], {}, [], [], []
+    used = set()
+    for k, v in sorted(p.items()):
+        name = k.upper().replace("OPENSSH_SERVER_", "", 1)
+        val = next((x for x in v if x != ""), "")
+        if not k.upper().startswith("OPENSSH_SERVER_"):
+            continue
+        used.add(k.upper())
+        if name in SSHD_OBSOLETE:
+            continue
+        if name == "PORTS":
+            if _yes(_first(p, "OPENSSH_SERVER_PORTSEDIT", default="false")) and [x for x in v if x] != ["22"]:
+                left.append(f"{k} ({', '.join(x for x in v if x)}: Port lines in hm_hardening_sshd_settings can hold "
+                            "one port; more by hand)")
+            continue
+        if name == "ADDRESSES":
+            if _yes(_first(p, "OPENSSH_SERVER_ADDRESSESEDIT", default="false")):
+                left.append(f"{k} ({', '.join(x for x in v if x)}: ListenAddress)")
+            continue
+        kw = SSHD_KEYWORDS.get(name)
+        if not val or val.lower() == "dontchange":
+            continue
+        if not kw:
+            left.append(k)
+            continue
+        low = val.lower()
+        if kw == "PasswordAuthentication" and low == "no":
+            fixes.append("ssh-password-auth")
+        elif kw == "PermitEmptyPasswords" and low == "no":
+            fixes.append("ssh-empty-passwords")
+        elif kw == "X11Forwarding" and low == "no":
+            fixes.append("ssh-x11-forwarding")
+        elif kw == "PermitRootLogin":
+            if low in ("without-password", "prohibit-password"):
+                data["hm_users_root_ssh"] = "prohibit-password"
+            elif low == "no":
+                data["hm_users_root_ssh"] = "no"
+            else:
+                left.append(f"{k} ({val}: hm_users_root_ssh takes no or prohibit-password)")
+        elif kw in SSHD_DISTRO:
+            notes.append(f"sshd {kw} {val}: distributions set their own value; compare `sshd -T` on a host before "
+                         "adding it to hm_hardening_sshd_settings")
+        elif SSHD_DEFAULTS.get(kw, "").lower() == low:
+            defaults.append(f"{kw} {val}")
+        else:
+            settings[kw] = val
+    if defaults:
+        notes.append("sshd values equal to OpenSSH's defaults, not carried over: " + ", ".join(defaults))
+    if "ssh-password-auth" in fixes:      # the fix turns keyboard-interactive off too
+        settings.pop("KbdInteractiveAuthentication", None)
+    if fixes:
+        data["hm_hardening_fix"] = sorted(set(fixes))
+    if settings:
+        data["hm_hardening_sshd_settings"] = settings
+    return data, used, left, notes
+
+
+def _file_rows(d: dict, p: dict) -> tuple[dict, set, list[str], dict]:
+    """checkGenericFileContent rows -> ({hm_ variable: value}, used, left, extra) by path: CA certificates, the
+    locale, the time zone, a full file with an override (drop-in), Rudder's own files, any other file."""
+    names = ["GENERIC_FILE_CONTENT_PATH", "GENERIC_FILE_CONTENT_PAYLOAD", "GENERIC_FILE_CONTENT_OWNER",
+             "GENERIC_FILE_CONTENT_GROUP", "GENERIC_FILE_CONTENT_PERM", "GENERIC_FILE_CONTENT_ENFORCE",
+             "GENERIC_FILE_CONTENT_SECTION_MANAGEMENT", "GENERIC_FILE_CONTENT_MODIFICATION_BOOLEAN",
+             "GENERIC_FILE_CONTENT_DELETION_BOOLEAN", "GENERIC_FILE_CONTENT_POST_HOOK_RUN",
+             "GENERIC_FILE_CONTENT_POST_HOOK_COMMAND"]
+    data: dict = {}
+    left, notes, dropins, dropped = [], [], [], []
+    handled = 0
+    rows = _rows(p, *names)
+    for row in rows:
+        path = row["GENERIC_FILE_CONTENT_PATH"].strip()
+        if not path:
+            continue
+        if RUDDER_FILE.search(path):
+            dropped.append(path)
+            handled += 1
+            continue
+        whole = (_yes(row["GENERIC_FILE_CONTENT_ENFORCE"] or "true")
+                 and not any(_yes(row[n]) for n in ("GENERIC_FILE_CONTENT_SECTION_MANAGEMENT",
+                                                    "GENERIC_FILE_CONTENT_MODIFICATION_BOOLEAN",
+                                                    "GENERIC_FILE_CONTENT_DELETION_BOOLEAN")))
+        if not whole:
+            left.append(f"{path} (only part of the file: lines, a section or deletions)")
+            continue
+        body = _text(row["GENERIC_FILE_CONTENT_PAYLOAD"])
+        hook = row["GENERIC_FILE_CONTENT_POST_HOOK_COMMAND"].strip() if _yes(row["GENERIC_FILE_CONTENT_POST_HOOK_RUN"]) else ""
+        handled += 1
+        if path.startswith(CA_DIRS) and "BEGIN CERTIFICATE" in body:
+            name = re.sub(r"\.(crt|pem|cer)$", "", path.rsplit("/", 1)[1])
+            data.setdefault("hm_certificates_ca_trust", []).append({"name": name, "content": body, "state": "present"})
+            if not path.endswith(f"/{name}.crt"):
+                notes.append(f"CA {name}: hm_certificates writes {name}.crt next to Rudder's {path}; remove "
+                             f"{path} after the handover (the same certificate twice does no harm meanwhile)")
+        elif path in ("/etc/locale.conf", "/etc/default/locale") and re.fullmatch(r"(?s)\s*LANG=\S+\s*", body):
+            data["hm_locale_lang"] = body.split("=", 1)[1].strip().strip('"')
+        elif path == "/etc/timezone" and re.fullmatch(r"\s*\S+\s*", body):
+            data["hm_time_timezone"] = body.strip()
+        elif path in DROPIN_PAIRS:
+            dropins.append({"path": path, "override": DROPIN_PAIRS[path], "content": body, "hook": hook,
+                            "directive": d.get("name")})
+        else:
+            f = {"path": path, "content": body}
+            for key, n in (("owner", "GENERIC_FILE_CONTENT_OWNER"), ("group", "GENERIC_FILE_CONTENT_GROUP")):
+                if row[n] and row[n] != "root":
+                    f[key] = row[n]
+            m = _mode(row["GENERIC_FILE_CONTENT_PERM"])
+            if m and m != "0644":
+                f["mode"] = m
+            data.setdefault("hm_files", []).append(f)
+            if "${" in body:
+                notes.append(f"{path} contains Rudder variables (${{...}}): turn them into a template")
+            if hook:
+                notes.append(f"{path}: Rudder ran `{clean(hook, 120)}` after a change; hm_files does not: run it "
+                             "by hand after the first apply, or make it a handler")
+    if not rows or handled < len([r for r in rows if r["GENERIC_FILE_CONTENT_PATH"].strip()]):
+        if not rows:
+            left.append("the whole directive")
+    return data, set(names) if handled else set(), left, {"notes": notes, "dropins": dropins, "dropped": dropped}
+
+
+def map_directive(d: dict) -> tuple[str | None, dict, list[str], dict]:
+    """(class, {hm_ variable: value}, [variables or notes left for a manual mapping], extra) of one directive;
+    extra: {notes: [...], dropins: [{path, override, content, hook, directive}], templates: {file: text},
+    dropped: reason or None (Rudder's own setup, or a directive only other directives used)}. Built-in technique
+    variable names differ between Rudder releases: what is not recognised is listed, never guessed."""
     tech = str(d.get("technique") or "").lower()
     p = d.get("params") or {}
     cls = technique_class(tech)
     data: dict = {}
+    extra: dict = {"notes": [], "dropins": [], "templates": {}, "dropped": None}
+    used: set = set()
+    left_extra: list[str] = []
+    if "genericcommandvariable" in tech or "variabledefinition" in tech or "variablestring" in tech:
+        extra["dropped"] = "defines variables for other directives (e.g. the MOTD) only"
+        return None, {}, [], extra
     if "package" in tech and _all(p, "PACKAGE_LIST", "PACKAGE_NAME"):
         state = str(_first(p, "PACKAGE_STATE", "PACKAGE_ACTION", default="present")).lower()
         names = [x.strip() for v in _all(p, "PACKAGE_LIST", "PACKAGE_NAME") for x in re.split(r"[,\s]+", v) if x.strip()]
+        own = [n for n in names if RUDDER_PACKAGE.match(n)]
+        names = [n for n in names if n not in own]
+        if own and not names:
+            extra["dropped"] = f"Rudder's own package ({', '.join(own)})"
+            return None, {}, [], extra
+        if own:
+            extra["notes"].append(f"left out Rudder's own package {', '.join(own)}")
         data["hm_packages_absent" if state in ("absent", "delete", "remove") else "hm_packages_present"] = names
         used = {"PACKAGE_LIST", "PACKAGE_NAME", "PACKAGE_STATE", "PACKAGE_ACTION"}
+        # defaults that change nothing: any version, the default manager, no options, no hook
+        for k, v in p.items():
+            ku = k.upper()
+            vals = {x.lower() for x in v if x != ""}
+            if ku in ("PACKAGE_VERSION",) and vals <= {"any", "latest"}:
+                used.add(ku)
+                if "latest" in vals:
+                    extra["notes"].append("Rudder kept these packages at the latest version; hm_packages installs them "
+                                          "(updates come from patching)")
+            elif ku in ("PACKAGE_MANAGER",) and vals <= {"default", "apt", "yum", "dnf", "zypper"}:
+                used.add(ku)
+            elif ku in ("PACKAGE_ARCHITECTURE", "PACKAGE_ARCHITECTURE_SPECIFIC", "PACKAGE_VERSION_SPECIFIC",
+                        "PACKAGE_MANAGER_OPTIONS", "PACKAGE_POST_HOOK_COMMAND", "PACKAGE_MANAGER_ALLOW_UNTRUSTED") \
+                    and vals <= {"", "default", "false", "no"}:
+                used.add(ku)
+            elif ku == "PACKAGE_POST_HOOK_COMMAND" and all(RUDDER_PACKAGE.match(n) for n in own) and own:
+                used.add(ku)
     elif "usermanagement" in tech and _all(p, "USERGROUP_USER_LOGIN"):
         users = []
         for row in _rows(p, "USERGROUP_USER_LOGIN", "USERGROUP_USER_NAME", "USERGROUP_USER_SHELL",
@@ -225,7 +485,10 @@ def map_directive(d: dict) -> tuple[str | None, dict, list[str]]:
         flush = _yes(_first(p, "SSH_KEY_DISTRIBUTION_FLUSH", default="false"))
         data["hm_users_users"] = [{"name": n, "authorized_keys": k, "exclusive_keys": flush, "state": "present"}
                                   for n, k in sorted(keys.items())]
-        used = {"SSH_KEY_DISTRIBUTION_NAME", "SSH_KEY_DISTRIBUTION_KEY", "SSH_KEY_DISTRIBUTION_FLUSH"}
+        used = {"SSH_KEY_DISTRIBUTION_NAME", "SSH_KEY_DISTRIBUTION_KEY", "SSH_KEY_DISTRIBUTION_FLUSH",
+                "SSH_KEY_DISTRIBUTION_TAG"}
+        if {x.lower() for x in _all(p, "SSH_KEY_DISTRIBUTION_EDIT_TYPE")} <= {"add", "false", ""}:
+            used.add("SSH_KEY_DISTRIBUTION_EDIT_TYPE")     # keys added, others kept: exclusive_keys false
     elif "sudo" in tech and _all(p, "SUDO_NAME"):
         rules = []
         for row in _rows(p, "SUDO_NAME", "SUDO_TYPE", "SUDO_NOPASSWD", "SUDO_ALL", "SUDO_COMMAND"):
@@ -237,6 +500,11 @@ def map_directive(d: dict) -> tuple[str | None, dict, list[str]]:
         data["hm_users_sudo_rules"] = [{"name": "rudder-" + re.sub(r"[^a-z0-9]+", "-", str(d.get("name")).lower())
                                         .strip("-"), "content": "\n".join(rules)}]
         used = {"SUDO_NAME", "SUDO_TYPE", "SUDO_NOPASSWD", "SUDO_ALL", "SUDO_COMMAND"}
+    elif "sshconfiguration" in tech or any(k.upper().startswith("OPENSSH_SERVER_") for k in p):
+        data, used, left_extra, notes = _ssh_settings(p)
+        extra["notes"] += notes
+        if not data and not left_extra:
+            extra["notes"].append("every value is OpenSSH's default or left to the distribution: nothing to carry over")
     elif "ntp" in tech and (_all(p, "NTP_SERVER") or _first(p, "NTP_TIMEZONE", "TIMEZONE")):
         if _all(p, "NTP_SERVER"):
             data["hm_time_servers"] = _all(p, "NTP_SERVER")
@@ -249,26 +517,62 @@ def map_directive(d: dict) -> tuple[str | None, dict, list[str]]:
         if _all(p, "DNS_SEARCHLIST", "DNS_SEARCH"):
             data["hm_resolver_search"] = _all(p, "DNS_SEARCHLIST", "DNS_SEARCH")
         used = {"DNS_RESOLVERS", "DNS_RESOLVER", "DNS_SEARCHLIST", "DNS_SEARCH"}
-    elif "service" in tech and _all(p, "SERVICE_MANAGEMENT_NAME", "SERVICE_NAME"):
+    elif "service" in tech and _all(p, "SERVICE_MANAGEMENT_NAME", "SERVICE_NAME", "SERVICE_MANAGED_NAME"):
         svcs = []
-        for row in _rows(p, "SERVICE_MANAGEMENT_NAME", "SERVICE_NAME", "SERVICE_MANAGEMENT_STATUS",
-                         "SERVICE_STATUS", "SERVICE_MANAGEMENT_BOOT", "SERVICE_BOOT"):
-            name = row["SERVICE_MANAGEMENT_NAME"] or row["SERVICE_NAME"]
+        cols = ("SERVICE_MANAGEMENT_NAME", "SERVICE_NAME", "SERVICE_MANAGED_NAME", "SERVICE_MANAGEMENT_STATUS",
+                "SERVICE_STATUS", "PROCESS_MANAGED_RUNNING", "SERVICE_MANAGEMENT_BOOT", "SERVICE_BOOT",
+                "PROCESS_MANAGED_BOOTSTART")
+        for row in _rows(p, *cols):
+            name = row["SERVICE_MANAGEMENT_NAME"] or row["SERVICE_NAME"] or row["SERVICE_MANAGED_NAME"]
             if not name:
                 continue
-            status = (row["SERVICE_MANAGEMENT_STATUS"] or row["SERVICE_STATUS"] or "running").lower()
-            boot = row["SERVICE_MANAGEMENT_BOOT"] or row["SERVICE_BOOT"]
+            status = (row["SERVICE_MANAGEMENT_STATUS"] or row["SERVICE_STATUS"] or "").lower()
+            if not status and row["PROCESS_MANAGED_RUNNING"]:
+                status = "running" if _yes(row["PROCESS_MANAGED_RUNNING"]) else "stopped"
+            boot = row["SERVICE_MANAGEMENT_BOOT"] or row["SERVICE_BOOT"] or row["PROCESS_MANAGED_BOOTSTART"]
             svcs.append({"name": name, "state": "stopped" if status in ("stopped", "stop", "disabled") else "started",
                          "enabled": not boot or _yes(boot)})
         data["hm_services"] = svcs
-        used = {"SERVICE_MANAGEMENT_NAME", "SERVICE_NAME", "SERVICE_MANAGEMENT_STATUS", "SERVICE_STATUS",
-                "SERVICE_MANAGEMENT_BOOT", "SERVICE_BOOT"}
+        used = set(cols) | {"PROCESS_MANAGED_NAME", "PROCESS_MANAGED_KILLING_METHOD"}
+        if not _yes(_first(p, "PROCESS_MANAGED_CHECK_RANGE", default="false")):
+            used |= {"PROCESS_MANAGED_CHECK_RANGE", "PROCESS_MANAGED_MIN_INSTANCES", "PROCESS_MANAGED_MAX_INSTANCES"}
+    elif "filemanagement" in tech and _first(p, "FILE_AND_FOLDER_MANAGEMENT_PATH") == "/etc/localtime" \
+            and str(_first(p, "FILE_AND_FOLDER_MANAGEMENT_ACTION", default="")).lower() == "symlink" \
+            and str(_first(p, "FILE_AND_FOLDER_MANAGEMENT_SYMLINK_SOURCE", default="")).startswith("/usr/share/zoneinfo/"):
+        data["hm_time_timezone"] = _first(p, "FILE_AND_FOLDER_MANAGEMENT_SYMLINK_SOURCE")[len("/usr/share/zoneinfo/"):]
+        cls = "time"
+        used = {k.upper() for k in p if k.upper().startswith("FILE_AND_FOLDER_")}
+    elif "checkgenericfilecontent" in tech or "filecontent" in tech:
+        data, used, left_extra, ex = _file_rows(d, p)
+        extra["notes"] += ex["notes"]
+        extra["dropins"] = ex["dropins"]
+        if ex["dropped"] and not data and not ex["dropins"] and not left_extra:
+            extra["dropped"] = f"Rudder's own file ({', '.join(ex['dropped'])})"
+            return None, {}, [], extra
+        used |= {k.upper() for k in p if k.upper().startswith(("GENERIC_FILE_CONTENT_", "GENERIC_FILE_SECTION_"))}
+        if ex["dropins"] and not data:
+            cls = "files"
+    elif "motd" in tech and _first(p, "MOTD"):
+        name = f"{slug(d.get('name'), '-')}.j2"
+        text, notes = motd_template(_first(p, "MOTD"))
+        extra["templates"][name] = text
+        extra["notes"] += notes
+        data["hm_files"] = [{"path": "/etc/motd", "template": name}]
+        used = {"MOTD", "MOTD_EMPTY", "MOTD_LOCATION"}
+        if not _yes(_first(p, "MOTD_EMPTY", default="true")):
+            extra["notes"].append("Rudder added its text to the existing MOTD; the template replaces /etc/motd: add "
+                                  "the lines to keep")
+        if not _yes(_first(p, "MOTD_BANNER", default="false")):
+            used.add("MOTD_BANNER")
     else:
         used = set()
-    left = sorted(k for k in p if k.upper() not in used)
-    if not data:
+    data_classes = [var_class(k) for k in data if var_class(k)]
+    if data_classes and cls not in data_classes:      # e.g. file content that turned out to be CA certificates
+        cls = max(set(data_classes), key=data_classes.count)
+    left = sorted(k for k in p if k.upper() not in used) + left_extra
+    if not data and not extra["dropins"] and not extra["notes"]:
         left = ["the whole directive"] + left
-    return cls, data, left
+    return cls, data, left, extra
 
 
 def rule_nodes(rule: dict, groups: dict[str, set], all_nodes: set) -> set:
@@ -330,34 +634,122 @@ def merge_value(old, new):
 
 
 def host_plan(doc: dict, managed: dict) -> dict:
-    """{host: {data: {var: value}, classes: {class: [directive names]}, manual: [(directive, class, [vars])]}},
-    and the nodes no inventory host matched under '_unmatched'."""
+    """{host: {data: {var: value}, classes: {class: [directive names]}, manual: [(directive, technique, class,
+    [vars])], notes: {directive: [notes]}, dropins: [...], templates: {file: text}, rules: [rule names]}};
+    '_unmatched': nodes no inventory host matched, '_dropped': {directive: reason} not carried over. A list
+    variable comes in parts, one per directive (hm_packages_present__<directive>: config.yml adds the parts up),
+    so the directives can land in different groups; hm_users_users stays one list merged by user name."""
     groups = {g["id"]: set(g.get("nodes") or []) for g in doc.get("groups") or []}
     all_nodes = {n["id"] for n in doc.get("nodes") or []}
     directives = {d["id"]: d for d in doc.get("directives") or []}
     match = inventory_match(doc.get("nodes") or [], managed)
     plan: dict = {"_unmatched": sorted(n.get("hostname") or n["id"] for n in doc.get("nodes") or []
-                                       if n["id"] not in match and n["id"] != "root")}
+                                       if n["id"] not in match and n["id"] != "root"),
+                  "_dropped": {}, "_rules": {}, "_part_rules": {}}
+    mapped = {}
     for r in doc.get("rules") or []:
         if not r.get("enabled", True):
             continue
-        for nid in sorted(rule_nodes(r, groups, all_nodes)):
-            h = match.get(nid)
-            if not h:
-                continue
-            e = plan.setdefault(h, {"data": {}, "classes": {}, "manual": [], "node": nid})
+        hosts = sorted({match[n] for n in rule_nodes(r, groups, all_nodes) if n in match})
+        plan["_rules"][r.get("name") or r.get("id")] = hosts
+        for h in hosts:
+            e = plan.setdefault(h, {"data": {}, "classes": {}, "manual": [], "notes": {}, "dropins": [],
+                                    "templates": {}, "rules": [],
+                                    "node": next(n for n, x in match.items() if x == h)})
+            e["rules"].append(r.get("name"))
             for did in r.get("directives") or []:
                 d = directives.get(did)
                 if not d or not d.get("enabled", True):
                     continue
-                cls, data, left = map_directive(d)
-                if cls:
-                    e["classes"].setdefault(cls, []).append(d["name"])
+                if did not in mapped:
+                    mapped[did] = map_directive(d)
+                cls, data, left, extra = mapped[did]
+                if extra.get("dropped"):
+                    plan["_dropped"][d["name"]] = extra["dropped"]
+                    continue
+                for c in {cls, *(var_class(k) for k in data)} - {None}:
+                    names = e["classes"].setdefault(c, [])
+                    if d["name"] not in names:
+                        names.append(d["name"])
+                part = slug(d.get("name"))
+                plan["_part_rules"].setdefault(part, set()).add(r.get("name") or r.get("id"))
                 for k, v in data.items():
-                    e["data"][k] = merge_value(e["data"].get(k), v) if k in e["data"] else v
-                if left:
+                    key = f"{k}__{part}" if isinstance(v, list) and k not in BY_NAME else k
+                    e["data"][key] = merge_value(e["data"].get(key), v) if key in e["data"] else v
+                if left and (d["name"], d.get("technique"), cls, left) not in e["manual"]:
                     e["manual"].append((d["name"], d.get("technique"), cls, left))
+                if extra.get("notes"):
+                    e["notes"][d["name"]] = extra["notes"]
+                for x in extra.get("dropins") or []:
+                    if x not in e["dropins"]:
+                        e["dropins"].append(x)
+                e["templates"].update(extra.get("templates") or {})
     return plan
+
+
+# --------------------------------------------------------------------------- placement in groups
+
+def placement(plan: dict, managed: dict) -> dict:
+    """Where each variable goes: {'group_vars': {group: {var: value}}, 'host_vars': {host: {var: value}},
+    'new_groups': {group: [hosts]}, 'extra_hosts': {group: [hosts Rudder does not manage]}}.
+    Hosts that share a value get it once, in the inventory group whose Rudder-managed members are exactly those
+    hosts (only groups of Linux hosts; the one with the fewest other hosts wins; a group of that one host alone is
+    no better than host_vars). Without such a group, hosts that
+    one Rudder rule targets get a new group named after the rule; one host keeps it in host_vars. A variable whose
+    values would meet on a host through two groups (no Ansible order between them) goes to host_vars instead."""
+    hosts = {h: e for h, e in plan.items() if not h.startswith("_")}
+    members: dict[str, set] = {}
+    for h, v in managed.items():
+        for g in v.get("_groups_all") or v.get("groups") or []:
+            members.setdefault(g, set()).add(h)
+    linux = members.get("linux")
+    cands = {g: m for g, m in members.items()
+             if g not in ("all", "ungrouped") and m and (linux is None or m <= linux)}
+    rules = {r: set(hs) for r, hs in (plan.get("_rules") or {}).items() if hs}
+    rudder = set(hosts)
+    out = {"group_vars": {}, "host_vars": {}, "new_groups": {}, "extra_hosts": {}}
+
+    def group_for(s: set, prefer: set = frozenset()) -> str | None:
+        fit = [g for g, m in cands.items() if m & rudder == s and (len(s) > 1 or len(m) > 1)]   # one host: host_vars
+        if fit:
+            return min(fit, key=lambda g: (len(cands[g] - rudder), len(cands[g]), len(g), g))
+        if len(s) < 2:
+            return None
+        rule = min((r for r, hs in rules.items() if hs == s), key=lambda r: (r not in prefer, len(r), r),
+                   default=None)
+        if rule is None:
+            return None
+        name = slug(rule)
+        while name in members and members[name] & rudder != s:
+            name += "_rudder"
+        out["new_groups"][name] = sorted(s)
+        cands[name] = set(s)
+        members[name] = set(s)
+        return name
+
+    keys = sorted({k for e in hosts.values() for k in e["data"]})
+    for k in keys:
+        buckets: dict[str, set] = {}
+        values = {}
+        for h, e in hosts.items():
+            if k in e["data"]:
+                j = json.dumps(e["data"][k], sort_keys=True)
+                buckets.setdefault(j, set()).add(h)
+                values[j] = e["data"][k]
+        prefer = (plan.get("_part_rules") or {}).get(k.split("__", 1)[1], set()) if "__" in k else set()
+        chosen = {j: group_for(s, prefer) for j, s in sorted(buckets.items(), key=lambda x: -len(x[1]))}
+        seen: set = set()
+        for j, g in sorted(chosen.items(), key=lambda x: -len(buckets[x[0]])):
+            if g and not (cands[g] & seen):
+                out["group_vars"].setdefault(g, {})[k] = values[j]
+                seen |= cands[g]
+                extra = cands[g] - rudder
+                if extra:
+                    out["extra_hosts"][g] = sorted(extra)
+            else:
+                for h in buckets[j]:
+                    out["host_vars"].setdefault(h, {})[k] = values[j]
+    return out
 
 
 # --------------------------------------------------------------------------- drafts
@@ -367,23 +759,33 @@ def yaml_lines(data: dict) -> list[str]:
     return [f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in sorted(data.items())]
 
 
-def drafts(plan: dict, server: str, when: str) -> dict[str, str]:
+def drafts(plan: dict, server: str, when: str, managed: dict | None = None) -> dict[str, str]:
     """{relative path: text} of the draft files."""
     hosts = {h: e for h, e in plan.items() if not h.startswith("_")}
     head = [f"# Draft from cm_migrate.py rudder map ({server}, read {when}): Rudder's current values. Review, then",
             "# move it into ansible/inventory/managed/ (a reviewed edit); ownership.yml keeps these classes on",
             "# rudder until the parity check and the handover (references/config-management.md \"Migration\")."]
     files: dict = {}
-    keys = sorted({k for e in hosts.values() for k in e["data"]})
-    common = {k: hosts[next(iter(hosts))]["data"][k] for k in keys
-              if hosts and all(k in e["data"] and e["data"][k] == hosts[next(iter(hosts))]["data"][k]
-                               for e in hosts.values())} if len(hosts) > 1 else {}
-    if common:
-        files["group_vars/linux.yml"] = "\n".join(head + ["# Values every mapped host shares."] + yaml_lines(common)) + "\n"
-    for h, e in sorted(hosts.items()):
-        own = {k: v for k, v in e["data"].items() if k not in common}
-        if own:
-            files[f"host_vars/{h}.yml"] = "\n".join(head + yaml_lines(own)) + "\n"
+    place = placement(plan, managed if managed is not None else {h: {} for h in hosts})
+    for g, data in sorted(place["group_vars"].items()):
+        extra = place["extra_hosts"].get(g)
+        note = ([f"# Also in group {g}, not managed by Rudder: {', '.join(extra)}. Nothing changes there while",
+                 "# ownership.yml gives their classes to nobody; once handed to the skill, these values apply."]
+                if extra else [])
+        files[f"group_vars/{g}.yml"] = "\n".join(head + note + yaml_lines(data)) + "\n"
+    for h, data in sorted(place["host_vars"].items()):
+        files[f"host_vars/{h}.yml"] = "\n".join(head + yaml_lines(data)) + "\n"
+    if place["new_groups"]:
+        lines = ["# New inventory groups (cm_migrate.py rudder map): the hosts one Rudder rule targets, where no",
+                 "# group of the inventory has exactly those hosts. Add them under linux: in hosts.yml (any name).",
+                 "linux:", "  children:"]
+        for g, hs in sorted(place["new_groups"].items()):
+            lines += [f"    {g}:", "      hosts:"] + [f"        {h}:" for h in hs]
+        files["inventory-groups.yml"] = "\n".join(lines) + "\n"
+    templates = {n: x for e in hosts.values() for n, x in e["templates"].items()}
+    for n, x in sorted(templates.items()):
+        files[f"templates/{n}"] = ("{# Draft from cm_migrate.py rudder map: Rudder's MOTD as a template. Goes to "
+                                   "ansible/templates/ (hm_files template:). #}\n" + x)
     own_lines = ["# ownership.yml excerpt (cm_migrate.py rudder map): the classes Rudder manages on each host stay",
                  "# rudder until `cm_migrate.py rudder handover` says otherwise. Merge it into ansible/ownership.yml.",
                  "hosts:"]
@@ -396,6 +798,25 @@ def drafts(plan: dict, server: str, when: str) -> dict[str, str]:
            "class on Rudder.", ""]
     rows = sorted({(d, t, c or "?", ", ".join(v)) for e in hosts.values() for d, t, c, v in e["manual"]})
     man += [f"- {clean(d, 120)} (technique `{clean(t, 60)}`, class {c}): {clean(v, 400)}" for d, t, c, v in rows] or ["None."]
+    notes = sorted({(d, n) for e in hosts.values() for d, ns in e["notes"].items() for n in ns})
+    if notes:
+        man += ["", "## Check", ""] + [f"- {clean(d, 120)}: {clean(n, 300)}" for d, n in notes]
+    dropins = {}
+    for h, e in hosts.items():
+        for x in e["dropins"]:
+            dropins.setdefault((x["directive"], x["path"], x["override"]), []).append(h)
+    if dropins:
+        man += ["", "## Full files to turn into overrides", "",
+                "Rudder replaces these files whole. Each host gets the distribution's file back and, where it reads "
+                "one, an override with only the differences: `cm_migrate.py rudder dropins` reads the stock file from "
+                "a host per OS and drafts the override; the handover restores the stock file.", ""]
+        man += [f"- {clean(d, 120)}: {p} → {o or 'no override: restore the stock file, settle the differences by hand'}"
+                f" ({len(hs)} host(s))" for (d, p, o), hs in sorted(dropins.items())]
+    if plan.get("_dropped"):
+        man += ["", "## Not carried over", ""] + [f"- {clean(d, 120)}: {r}" for d, r in sorted(plan["_dropped"].items())]
+    if place["new_groups"]:
+        man += ["", "## New groups", "", "inventory-groups.yml: " + ", ".join(
+            f"{g} ({len(hs)} hosts)" for g, hs in sorted(place["new_groups"].items())) + "."]
     if plan.get("_unmatched"):
         man += ["", "Rudder nodes without an inventory host (add them to the inventory first, or leave them): "
                 + ", ".join(clean(n, 80) for n in plan["_unmatched"]) + "."]
@@ -435,13 +856,28 @@ def parity(doc: dict, plan: dict, comp: dict, hosts: list[str] | None = None) ->
     return lines or ["No mapped host: run `cm_migrate.py rudder map` first."], bad
 
 
+# a full file back to the package's version: remove it, reinstall its package (a modified Debian conffile only comes
+# back with --force-confmiss); the package name comes from the package database, which keeps it after the removal
+RESTORE_CMD = ("p={path}; if command -v rpm >/dev/null 2>&1 && pkg=$(rpm -qf --qf '%{{NAME}}' \"$p\" 2>/dev/null); "
+               "then cp -p \"$p\" \"$p.rudder\" && rm -f \"$p\" && dnf -y -q reinstall \"$pkg\"; "
+               "elif pkg=$(dpkg -S \"$p\" 2>/dev/null | cut -d: -f1 | head -n1) && [ -n \"$pkg\" ]; "
+               "then cp -p \"$p\" \"$p.rudder\" && rm -f \"$p\" && apt-get install -y -q --reinstall "
+               "-o Dpkg::Options::=--force-confmiss \"$pkg\"; else echo \"no package owns $p\" >&2; exit 1; fi")
+
+
+def restore_command(path: str) -> str:
+    return RESTORE_CMD.format(path=shlex.quote(path))
+
+
 def handover(hosts: list[str], classes: list[str], plan: dict) -> list[str]:
     """The approved steps of one batch."""
     classes = classes or sorted({c for h in hosts for c in (plan.get(h) or {}).get("classes", {})},
                                 key=cmlib.CLASSES.index)
     names = sorted({n for h in hosts for c in classes for n in (plan.get(h) or {}).get("classes", {}).get(c, [])})
     hl, cl = ",".join(hosts), ",".join(classes)
-    return [
+    dropins = sorted({(x["path"], x["override"]) for h in hosts for x in (plan.get(h) or {}).get("dropins", [])}
+                     ) if "files" in classes else []
+    steps = [
         f"# Handover of {', '.join(classes) or 'nothing'} on {', '.join(hosts)}", "",
         "Each step changes something: show it and wait for the user's yes before the next.", "",
         f"1. Parity: `config_plan.py --parity -l {hl}`, then `cm_migrate.py rudder parity --host ...`: every line "
@@ -452,7 +888,16 @@ def handover(hosts: list[str], classes: list[str], plan: dict) -> list[str]:
         "shows it took effect).",
         f"3. ansible/ownership.yml: under hosts:, set {', '.join(f'{c}: skill' for c in classes)} for "
         f"{', '.join(hosts)}; commit.",
-        f"4. Plan: `config_plan.py -l {hl} --tags {cl}` must show no changes (or only the ones agreed).",
+    ]
+    if dropins:
+        steps.append("3a. Full files back to the distribution's version (the overrides from `cm_migrate.py rudder "
+                     "dropins` are in the data by now; Rudder's copy stays as <file>.rudder), one host first: "
+                     + "; ".join(f"`ansible {hl} -b -m ansible.builtin.shell -a {shlex.quote(restore_command(p))}`"
+                                 f" ({p}{' → ' + o if o else ''})" for p, o in dropins)
+                     + ". Then check what the file is for still works (vim, sshd -t)." )
+    steps += [
+        f"4. Plan: `config_plan.py -l {hl} --tags {cl}` must show no changes (or only the ones agreed"
+        + (", such as the new override files" if dropins else "") + ").",
         f"5. Apply: `ansible-playbook playbooks/config.yml -l {hl} --tags {cl}` (one host first), then "
         "`config_plan.py -l ...` again: compliant.",
         "6. When Rudder manages nothing more on a host: remove its agent (approval, per batch): "
@@ -461,6 +906,157 @@ def handover(hosts: list[str], classes: list[str], plan: dict) -> list[str]:
         "/etc/cron.d/rudder-agent) and the node in Rudder (Node management: delete).",
         "7. Regenerate OVERVIEW.md and commit.",
     ]
+    return steps
+
+
+# --------------------------------------------------------------------------- drop-ins (stock file vs Rudder's)
+
+# Prints a file as its package ships it, on the host: the package is downloaded into a temporary directory that is
+# removed afterwards; nothing is installed or changed. $1: the path. Exit 3: no package owns it, 4: no download.
+STOCK_SCRIPT = r"""set -u
+p=$1; d=$(mktemp -d) || exit 4; trap 'rm -rf "$d"' EXIT; cd "$d" || exit 4
+if command -v rpm >/dev/null 2>&1 && pkg=$(rpm -qf --qf '%{NAME}\n' "$p" 2>/dev/null); then
+  { dnf -q download "$pkg" || yumdownloader -q "$pkg"; } >/dev/null 2>&1 || exit 4
+  command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1 || exit 4
+  rpm2cpio ./*.rpm | cpio -i --quiet --to-stdout ".$p"
+elif pkg=$(dpkg -S "$p" 2>/dev/null | cut -d: -f1 | head -n1) && [ -n "$pkg" ]; then
+  apt-get download -q "$pkg" >/dev/null 2>&1 || exit 4
+  dpkg-deb --fsys-tarfile ./*.deb | tar -xO ".$p"
+else
+  exit 3
+fi
+"""
+
+
+_OPEN = re.compile(r"^\s*(if|while|for|function!?|fu!?|try)\b|^\s*augroup\s+(?!END\b)", re.I)
+_CLOSE = re.compile(r"^\s*(endif|en|endwhile|endw|endfor|endfo|endfunction|endf|endtry)\b|^\s*augroup\s+END\b", re.I)
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith(("#", '"'))
+
+
+def units(text: str) -> list[list[str]]:
+    """The statements of a config file as units of lines: a block (if/endif, while, for, function, try, augroup in
+    vim; shell if/fi and case/esac count too) and its continuation lines stay one unit; blank and comment lines
+    are units of their own. An override can only add or replace whole units, never part of a block."""
+    out: list[list[str]] = []
+    depth = 0
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        s = line.strip()
+        cont = s.startswith("\\")              # vim continuation line
+        if depth or cont and out:
+            out[-1].append(line)
+        else:
+            out.append([line])
+        if not s or _is_comment(s):
+            continue
+        s = re.sub(r"^(silent!?|sil!?)\s+", "", s)
+        if _OPEN.match(s) or re.match(r"^\s*(case)\b", s) or (re.match(r"^\s*if\b", s) and s.endswith("then")):
+            if not (re.search(r"\|\s*(endif|en)\s*$", s) or re.search(r";\s*fi\s*$", s)):   # one-line block
+                depth += 1
+        elif _CLOSE.match(s) or re.match(r"^\s*(fi|esac)\b", s):
+            depth = max(0, depth - 1)
+    return out
+
+
+def _norm(unit: list[str]) -> str:
+    return "\n".join(" ".join(x.split()) for x in unit if x.strip())
+
+
+def override_draft(stock: str, rudder: str) -> tuple[str, list[str]]:
+    """(override text, first lines of the stock file's statements Rudder's file does not have): the statements of
+    Rudder's file the stock file lacks, in Rudder's order, each with the comments of Rudder's file the stock file
+    lacks right before it. A stock statement Rudder's file dropped stays in effect: the user decides on those."""
+    st = units(stock)
+    ru = units(rudder)
+    have = {_norm(u) for u in st if u[0].strip() and not _is_comment(u[0])}
+    want = {_norm(u) for u in ru if u[0].strip() and not _is_comment(u[0])}
+    stock_lines = {" ".join(x.split()) for x in stock.splitlines()}
+    out, comment = [], []
+    for u in ru:
+        s = u[0].strip()
+        if not s:
+            comment = []
+        elif _is_comment(s):
+            if " ".join(s.split()) not in stock_lines:      # the distribution's own comments stay in its file
+                comment.append(u[0])
+        else:
+            if _norm(u) not in have:
+                out += comment + u
+            comment = []
+    missing = [u[0].strip() for u in st if u[0].strip() and not _is_comment(u[0]) and _norm(u) not in want]
+    return ("\n".join(out) + "\n") if out else "", missing
+
+
+def fetch_stock(host: str, hv: dict, path: str, timeout: int = 120) -> tuple[str | None, str]:
+    """(stock text or None, why not) of path on host, over ssh as the inventory's user with become by sudo."""
+    user = hv.get("ansible_user")
+    user = None if user and "{{" in str(user) else user
+    addr = str(hv.get("ansible_host") or host)
+    sudo = [] if user in (None, "root") else ["sudo", "-n"]
+    try:
+        cmd = hmlib.ssh_cmd(addr, sudo + ["sh", "-s", "--", shlex.quote(path)], user=user,
+                            port=hv.get("ansible_port"), timeout=15)
+    except ValueError as e:
+        return None, str(e)
+    try:
+        r = subprocess.run(cmd, input=STOCK_SCRIPT, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, clean(str(e), 160)
+    if r.returncode == 0:
+        return r.stdout, ""
+    why = {3: "no package owns the file", 4: "the package could not be downloaded or unpacked (dnf download, "
+           "rpm2cpio/cpio, apt-get download)", 255: "ssh failed"}.get(r.returncode, f"exit {r.returncode}")
+    return None, why + (f": {clean(r.stderr.strip(), 160)}" if r.stderr.strip() else "")
+
+
+def dropin_drafts(plan: dict, managed: dict, os_of: dict, fetch=fetch_stock,
+                  only: list[str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """({relative path: text}, report lines): per file Rudder replaces whole and OS release, the stock file read on
+    one host of that release and the override draft (hm_files) with what Rudder's file adds."""
+    jobs: dict = {}
+    for h, e in plan.items():
+        if h.startswith("_") or (only and h not in only):
+            continue
+        for x in e["dropins"]:
+            jobs.setdefault((x["path"], x["override"], x["directive"], os_of.get(h) or "?"), []).append(h)
+    files, report = {}, []
+    for (path, override, directive, os_name), hs in sorted(jobs.items()):
+        hs = sorted(hs)
+        stock, why = None, ""
+        for h in hs[:3]:
+            stock, why = fetch(h, managed.get(h) or {}, path)
+            if stock is not None:
+                src = h
+                break
+        if stock is None:
+            report.append(f"- {path} ({os_name}, {len(hs)} host(s)): stock file not read — {why}")
+            continue
+        rudder = next(x["content"] for x in plan[hs[0]]["dropins"] if x["path"] == path)
+        body, missing = override_draft(stock, rudder)
+        name = f"dropins/{slug(path, '-')}--{slug(os_name, '-')}.yml"
+        lines = [f"# Draft from cm_migrate.py rudder dropins: {path} on {os_name} ({len(hs)} host(s): {', '.join(hs)}).",
+                 f"# Stock file read on {src}. The handover restores the stock file; " +
+                 (f"{override} holds what Rudder's file adds:" if override else "it has no override file:"),
+                 "# move the entry below into the group_vars of these hosts (hm_files__<part>)."]
+        if missing:
+            lines += [f"# {len(missing)} statement(s) of the stock file are not in Rudder's file; they stay in effect "
+                      "(the override, read later, can set them back). First lines:"]
+            lines += [f"#   {clean(m, 160)}" for m in missing[:15]] + (["#   ..."] if len(missing) > 15 else [])
+        if override and body:
+            lines.append("hm_files__" + slug(path) + ": " + json.dumps([{"path": override, "content": body}],
+                                                                       ensure_ascii=False))
+        elif override:
+            lines.append("# Rudder's file adds nothing to the stock file: no override needed.")
+        else:
+            lines += ["# Rudder's file adds these lines; settle them by hand (e.g. a systemd drop-in):"] + \
+                     [f"#   {x}" for x in body.splitlines()]
+        files[name] = "\n".join(lines) + "\n"
+        report.append(f"- {path} ({os_name}, {len(hs)} host(s)): {name}"
+                      + (f"; {len(missing)} stock statement(s) Rudder's file did not have" if missing else ""))
+    return files, report or ["No file to turn into an override: run `cm_migrate.py rudder map` first."]
 
 
 # --------------------------------------------------------------------------- main
@@ -477,6 +1073,9 @@ def main(argv=None) -> int:
     m.add_argument("--host", action="append")
     pa = rs.add_parser("parity")
     pa.add_argument("--host", action="append")
+    di = rs.add_parser("dropins")
+    di.add_argument("--host", action="append")
+    di.add_argument("--out", help=f"draft folder (default {DRAFTS})")
     ho = rs.add_parser("handover")
     ho.add_argument("--host", action="append", required=True)
     ho.add_argument("--class", dest="classes", action="append", choices=cmlib.CLASSES)
@@ -527,7 +1126,7 @@ def main(argv=None) -> int:
     if a.cmd == "map":
         if a.host:
             plan = {h: e for h, e in plan.items() if h in a.host or h.startswith("_")}
-        files = drafts(plan, server, when)
+        files = drafts(plan, server, when, managed)
         out = Path(a.out) if a.out else root / DRAFTS
         for rel, text in files.items():
             f = out / rel
@@ -538,7 +1137,21 @@ def main(argv=None) -> int:
               + ", ".join(sorted(files)) + ".")
         for h, e in sorted(mapped.items()):
             print(f"- {h}: classes {', '.join(c for c in cmlib.CLASSES if c in e['classes']) or '–'}; "
-                  f"{len(e['data'])} variable(s); {len(e['manual'])} to map by hand")
+                  f"{len(e['data'])} variable(s); {len(e['manual'])} to map by hand"
+                  + (f"; {len(e['dropins'])} full file(s) to turn into overrides" if e["dropins"] else ""))
+        if plan.get("_dropped"):
+            print(f"Not carried over: {len(plan['_dropped'])} directive(s) (unmapped.md).")
+        return 0
+    if a.cmd == "dropins":
+        os_of = {h: next((n.get("os") for n in doc.get("nodes") or [] if n["id"] == e["node"]), None)
+                 for h, e in plan.items() if not h.startswith("_")}
+        files, report = dropin_drafts(plan, managed, os_of, only=a.host)
+        out = Path(a.out) if a.out else root / DRAFTS
+        for rel, text in files.items():
+            f = out / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            hmlib.atomic_write(f, text)
+        print("\n".join(["# Overrides instead of full files (stock file read on a host per OS)", "", *report]))
         return 0
     if a.cmd == "parity":
         lines, bad = parity(doc, plan, cmlib.load_compliance(root), a.host)
