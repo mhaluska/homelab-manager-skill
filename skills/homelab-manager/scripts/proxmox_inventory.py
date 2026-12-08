@@ -107,7 +107,7 @@ class PVE:
                                "the privilege (HomelabProvisioner role in docs/proxmox-tokens.md, granted to the "
                                "token and its user).")
             if e.code == 403:
-                raise PveError(f"Proxmox API refused {path} (403). " + self.permission_hint())
+                raise PveError(f"Proxmox API refused {path} (403). " + self.permission_hint(path))
             try:
                 detail = json.loads(body or b"{}")
             except ValueError:
@@ -124,14 +124,25 @@ class PVE:
         except ValueError:
             raise PveError(f"Proxmox API {path}: the answer is not valid JSON")
 
-    def permission_hint(self) -> str:
-        """Explain a 403 using the token's effective permissions (GET /access/permissions needs no privilege)."""
+    def permission_hint(self, path: str = "") -> str:
+        """Explain a 403 on a GET: an endpoint that needs more than read-only rights by design (BEYOND_READ_ONLY),
+        else from the token's effective permissions (GET /access/permissions needs no privilege): auditor
+        privileges on / mean the endpoint needs more (GitHub issue #290), none mean the token lacks them."""
+        for pattern, priv, instead in BEYOND_READ_ONLY:
+            if re.fullmatch(pattern, path):
+                return (f"{path} needs {priv} by design, more than a read-only token has (PVEAuditor is not the "
+                        f"problem). Read-only instead: {instead}.")
         user = self.token_id.split("!", 1)[0]
         need = "The read-only token needs PVEAuditor on /"
         try:
             perms = self._get("/access/permissions")
         except (urllib.error.URLError, ValueError, OSError):
             perms = None
+        root = perms.get("/") if isinstance(perms, dict) else None
+        if isinstance(root, dict) and AUDITOR_PRIVS <= {k for k, v in root.items() if v}:
+            return (f"The token has PVEAuditor's privileges on /, so this endpoint needs a privilege beyond read-only "
+                    f"(by design, not a missing grant). Read the same data another read-only way, or with the user's "
+                    f"yes through the provisioning token.")
         if perms == {} or (isinstance(perms, dict) and not any(perms.values())):
             return (f"The token {self.token_id!r} has no effective permissions at all. With privilege separation a "
                     f"token gets only what both it and its user have, so grant the role to the user too: "
@@ -143,6 +154,15 @@ class PVE:
                     f"{self.token_id.split('!', 1)[-1]}")
         return f"{need}, granted to both the token and its user {user} (privilege separation)."
 
+
+# GET endpoints that need more than read-only rights by design (GitHub issue #290): (path pattern, privilege,
+# read-only alternatives)
+BEYOND_READ_ONLY = [
+    (r"/storage/[^/]+", "Datastore.Allocate",
+     "the /storage list (every storage's configuration, Datastore.Audit), /nodes/<node>/storage/<id>/status, and "
+     "the snapshot's storage entries (discovery/proxmox.json: type, pool, path, mountpoint, server, export)"),
+]
+AUDITOR_PRIVS = {"Sys.Audit", "VM.Audit", "Datastore.Audit"}   # what PVEAuditor gives on /
 
 AGENT_PRIV = "VM.GuestAgent.Audit (Proxmox VE 9; VM.Monitor on 8.x)"
 
@@ -712,7 +732,7 @@ def collect(pve: PVE, details: bool, jobs: int = 8, pbs=None) -> dict:
     servers = {s.get("storage"): s for s in get("/storage", "storage configuration", [])}
     for s in storage:
         conf = servers.get(s["storage"]) or {}
-        for key in ("server", "export", "datastore", "share"):
+        for key in ("server", "export", "datastore", "share", "pool", "path", "mountpoint"):   # pool: zfspool
             if conf.get(key):
                 s[key] = clean(conf[key])
 

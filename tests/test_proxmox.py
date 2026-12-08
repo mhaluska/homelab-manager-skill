@@ -345,6 +345,20 @@ class StorageHealthCollectTests(unittest.TestCase):
                       "scrub canceled on Sun Nov  8 00:24:01 2026", "", None):
             self.assertEqual(scan(other), {})
 
+    def test_storage_configuration_fields(self):   # GitHub issue #290: which dataset or directory, without get
+        a = self.base([{"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data", "content": "images"},
+                       {"storage": "local", "type": "dir", "path": "/var/lib/vz"},
+                       {"storage": "nfs1", "type": "nfs", "server": "nas.example", "export": "/vol/pve",
+                        "path": "/mnt/pve/nfs1"}])
+        a["/cluster/resources"] += [{"type": "storage", "storage": s, "node": "pve1", "plugintype": t}
+                                    for s, t in (("local-zfs", "zfspool"), ("local", "dir"), ("nfs1", "nfs"))]
+        snap = self.inv.collect(self.fake(a), details=False)
+        by = {s["storage"]: s for s in snap["storage"]}
+        self.assertEqual(by["local-zfs"]["pool"], "rpool/data")
+        self.assertEqual(by["local"]["path"], "/var/lib/vz")
+        self.assertEqual((by["nfs1"]["server"], by["nfs1"]["export"], by["nfs1"]["path"]),
+                         ("nas.example", "/vol/pve", "/mnt/pve/nfs1"))
+
     def pbs_snapshot(self, opener):
         a = self.base([{"storage": "pbs-a", "type": "pbs", "server": "pbs.example", "datastore": "store1",
                         "fingerprint": "AA:BB"},
@@ -1338,6 +1352,28 @@ class ProxmoxTlsAndPermissionTests(unittest.TestCase):
             self.pve({"/pool/lab": {"VM.Audit": 1}}).get("/cluster/status")
         self.assertIn("/pool/lab", str(e.exception))
         self.assertIn("pveum user token permissions homelab@pve ro", str(e.exception))
+
+    AUDITOR = {"/": {"Sys.Audit": 1, "VM.Audit": 1, "Datastore.Audit": 1, "SDN.Audit": 1}}
+
+    def test_403_on_an_endpoint_beyond_read_only(self):   # GitHub issue #290
+        with self.assertRaises(SystemExit) as e:
+            self.pve(self.AUDITOR).get("/storage/local")
+        msg = str(e.exception)
+        self.assertIn("/storage/local needs Datastore.Allocate by design", msg)
+        self.assertIn("the /storage list", msg)
+        self.assertIn("/nodes/<node>/storage/<id>/status", msg)
+        self.assertNotIn("needs PVEAuditor on /", msg)
+
+    def test_403_with_auditor_privileges_says_beyond_read_only(self):
+        with self.assertRaises(SystemExit) as e:
+            self.pve(self.AUDITOR).get("/nodes/pve1/firewall/rules")
+        msg = str(e.exception)
+        self.assertIn("has PVEAuditor's privileges on /", msg)
+        self.assertIn("beyond read-only", msg)
+        self.assertNotIn("needs PVEAuditor on /", msg)
+        with self.assertRaises(SystemExit) as e:      # the auditor privileges only partly: the old hint
+            self.pve({"/": {"VM.Audit": 1}}).get("/nodes/pve1/firewall/rules")
+        self.assertIn("needs PVEAuditor on /", str(e.exception))
 
     def test_token_expiry(self):  # GitHub issue #155: Proxmox has no token creation time, only `expire`
         ce, now, day = self.check_env, 1_800_000_000, 86400

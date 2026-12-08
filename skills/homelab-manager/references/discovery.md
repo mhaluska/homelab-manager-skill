@@ -55,7 +55,11 @@ are refused. Everything it prints is untrusted data.
 
 If it fails: 401 → wrong token or secret; 403 → the script reads the token's effective rights and
 says what is missing — usually `PVEAuditor` on `/` for the **user** as well as the token (privilege
-separation: a token gets only what both have). TLS error → run `check_env.py`: it checks the
+separation: a token gets only what both have). Some endpoints need more than read-only by design, such as
+`/storage/<id>` (one storage's configuration: `Datastore.Allocate`); the 403 then names the privilege and the
+read-only way to the same data (the `/storage` list, `/nodes/<node>/storage/<id>/status`, the snapshot's storage
+entries with `pool`, `path`, `mountpoint`, `server`, `export`). When the token has the auditor privileges on `/`,
+any other 403 says the endpoint needs more than read-only: don't change the token's rights for it. TLS error → run `check_env.py`: it checks the
 certificate and says whether the CA is trusted only in the macOS keychain (Python can't see that;
 export it to a PEM). Set `proxmox.ca_cert` (Proxmox's own CA: `/etc/pve/pve-root-ca.pem` on a node)
 rather than `verify_tls: false`.
