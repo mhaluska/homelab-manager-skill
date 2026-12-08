@@ -29,6 +29,18 @@
         name: hm_ownership
       tags: [always]
 
+    # Ansible replaces a list set in two groups: the later group wins. A list in parts adds up instead:
+    # hm_packages_present__base in group_vars/rocky9.yml and hm_packages_present__backup in group_vars/backup.yml
+    # both end up in hm_packages_present (after its own value, parts in name order, duplicates dropped).
+    - name: List parts added to their list (hm_<var>__<part>)
+      ansible.builtin.set_fact:
+        "{{ item }}": >-
+          {{ ((lookup('ansible.builtin.vars', item, default=[]) or [])
+              + (query('ansible.builtin.vars', *(query('ansible.builtin.varnames', '^' ~ item ~ '__.+$') | sort))
+                 | flatten)) | unique }}
+      loop: "{{ query('ansible.builtin.varnames', '^hm_[a-z0-9_]+?__.+$') | map('regex_replace', '__.*$', '') | unique | sort }}"
+      tags: [always]
+
     # A finding the user accepted on a host (security_audit_accept, security_audit_accept_<name>) is an exception
     # for the hardening class there too: the setting with that id stays as it is (references/config-management.md).
     - name: Accepted audit findings are hardening exceptions

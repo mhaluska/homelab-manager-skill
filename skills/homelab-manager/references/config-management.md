@@ -43,7 +43,10 @@ Variables go in the managed inventory, merged in this order (later wins):
 `hosts.yml` declares those groups with `ansible_group_priority: 10`, so they win over `site_<name>` and other
 top-level groups. A child group (`debian`, `el8` under `linux`) is deeper and wins over both: Ansible's own rule.
 Ansible replaces lists and mappings, it doesn't merge them: a host that needs one more package repeats the
-group's list in its host_vars (some roles add an `_extra` variable for that, see their README).
+group's list in its host_vars (some roles add an `_extra` variable for that, see their README), or the list
+comes in parts: `config.yml` adds every `hm_<var>__<part>` list to `hm_<var>` (after its own value, parts in name
+order, duplicates dropped), so `hm_packages_present__base` in `group_vars/rocky9.yml` and
+`hm_packages_present__backup` in `group_vars/backup.yml` both apply to a host in both groups.
 Secrets (backup repository passwords) never go in the data: the role reads the environment variable
 `with_secrets.py` fills (`hm_backup_password_env`), and the run goes under `with_secrets.py <names> --`.
 

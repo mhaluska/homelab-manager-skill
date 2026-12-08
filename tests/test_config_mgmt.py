@@ -111,6 +111,14 @@ class AuditLinkTests(unittest.TestCase):
         self.assertIn("hm_hardening_exceptions: >-", text)
         self.assertIn("'^security_audit_accept_.+'", text)
 
+    def test_playbook_adds_list_parts_to_their_list(self):
+        # hm_<var>__<part> lists from several groups add up instead of the later group replacing the list
+        text = (cmlib.TEMPLATE / "ansible" / "playbooks" / "config.yml").read_text()
+        self.assertIn("'^hm_[a-z0-9_]+?__.+$'", text)
+        self.assertIn("'^' ~ item ~ '__.+$'", text)
+        pre, roles = text.split("  roles:", 1)
+        self.assertIn("List parts added to their list", pre)
+
 
 class PlanTests(unittest.TestCase):
     def doc(self):
