@@ -797,9 +797,22 @@ class DiscoveryLayoutTests(unittest.TestCase):  # GitHub issue #73
             "rpm": r"""
 echo "rpm $*" >> "$LOG"
 case "$1" in
+  # a scratch database of a repository's keys (the dry run's signature check, GitHub issue #266)
+  --dbpath) kd=$2; shift 2
+    case "$1" in
+      --initdb) mkdir -p "$kd" ;;
+      --import) sed -n 's/^KEYID //p' "$2" >> "$kd/keys" ;;
+      -K) case "$2" in *ffmpeg*) echo "$2: digests SIGNATURES NOT OK" ;; *) echo "$2: digests signatures OK" ;; esac ;;
+      -q) cat "$kd/keys" 2>/dev/null ;;
+    esac
+    exit 0 ;;
   -qf) case "${4##*/}" in Rocky-*|rocky*) echo rocky-repos ;; epel*) echo epel-release ;;
          *) echo "file $4 is not owned by any package"; exit 1 ;; esac ;;
-  -qp) printf 'python3-six\t3145728\n' ;;
+  -qp) case "$*" in
+         *SIZE*) printf 'python3-six\t3145728\n' ;;
+         *RSAHEADER*) echo 'RSA/SHA256, Mon 01 Dec 2025, Key ID 1234567808efa7dd' ;;
+         *) for f; do :; done; f=${f##*/}; echo "${f%%-[0-9]*}" ;;
+       esac ;;
   -qa) case "$*" in
          *MODULARITYLABEL*) printf 'nodejs\t18.20.4\tnodejs:18:8100020240807161023:9b6ee0ec\n'
                             printf 'npm\t10.7.0\tnodejs:18:8100020240807161023:9b6ee0ec\n'
@@ -846,6 +859,7 @@ case "$1" in
       printf '\tfile /usr/bin/bsondump from install of mongodb-database-tools-100.20.1-1.x86_64 conflicts with file from package mongodb-database-tools-100.20.1-1.x86_64\n'
       printf '\tfile /usr/bin/t from install of tools-2-1.x86_64 conflicts with file from package tools-1-1.x86_64\n' ;;
   -q) case "$2" in
+        --nosignature) case "$*" in *nginx) echo 1.24.0 ;; esac ;;
         iptables-ebtables) [ -f "$D/ebtables-gone" ] && exit 1; exit 0 ;;
         --requires) [ "$3" = kerio ] && printf 'libcrypt.so.1()(64bit)\nlibc.so.6()(64bit)\nlibssl.so.1.1()(64bit)\n'; exit 0 ;;
         --whatprovides) echo "$3" ;;
@@ -911,7 +925,8 @@ Install     1 Package
 Operation aborted.
 EOF
     exit 1 ;;
-  *--downloadonly*) mkdir -p "$dir"; head -c 2097152 /dev/zero > "$dir/python3-six-1.15.0-9.el9.noarch.rpm" ;;
+  *--downloadonly*) mkdir -p "$dir"; head -c 2097152 /dev/zero > "$dir/python3-six-1.15.0-9.el9.noarch.rpm"
+                    : > "$dir/ffmpeg-libs-6.1.2-1.el9.x86_64.rpm" ;;
   *--installed*) printf 'gone-pkg rpmfusion-free-updates\niptables baseos\n' ;;
   *repoquery*) echo "stdin [$(cat)]" >> "$LOG"   # a prompt would read this: empty (GitHub #266)
                echo https://dl.example/rpmfusion-free-release-9-1.noarch.rpm
@@ -1085,6 +1100,49 @@ case "$1" in list-units) printf '{rows}' ;; esac
         self.assertIn("tasks/el-upgrade.sh repochanges {{ hm_el_backup_base | quote }}", pb)
         self.assertIn("repositories_changed:", pb)
 
+    def test_el_upgrade_release_package_sections(self):  # GitHub issue #266: zabbix-non-supported gone in el9
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        root, bin_ = d / "root", d / "bin"
+        (root / "etc/yum.repos.d").mkdir(parents=True)
+        bin_.mkdir()
+        (root / "etc/yum.repos.d/zabbix.repo").write_text(
+            "[zabbix]\nbaseurl=https://repo.zabbix.com/zabbix/7.0/rhel/8/$basearch/\nenabled=1\n\n"
+            "[zabbix-non-supported]\nbaseurl=https://repo.zabbix.com/non-supported/rhel/8/$basearch/\nenabled=1\n\n"
+            "[zabbix-unstable]\nbaseurl=https://repo.zabbix.com/zabbix/7.1/rhel/8/$basearch/\nenabled=0\n")
+        stubs = {
+            "rpm": """case "$*" in
+  *nosignature*VERSION*) printf 'zabbix-release\\t7.0-5.el8.noarch\\nfping\\t5.2-1.el8.x86_64\\n' ;;
+  *"%{NAME} "*) echo 'zabbix-release fping ' ;;
+  "-ql zabbix-release") printf '/etc/yum.repos.d/zabbix.repo\\n/etc/pki/rpm-gpg/RPM-GPG-KEY-ZABBIX\\n' ;;
+  -qf*) exit 1 ;;
+esac
+exit 0""",
+            "dnf": """case "$*" in
+  *--assumeno*) printf 'Dependencies resolved.\\nNothing to do.\\n' ;;
+  *--installed*) printf 'fping zabbix-non-supported\\nzabbix-agent2 zabbix\\n' ;;
+  *--location*zabbix-release*) echo https://repo.zabbix.com/zabbix/7.0/rocky/9/x86_64/zabbix-release-7.0-5.el9.noarch.rpm ;;
+esac
+exit 0""",
+            "curl": 'while [ $# -gt 1 ]; do [ "$1" = -o ] && : > "$2"; shift; done',
+            "rpm2cpio": "exit 0",
+            "cpio": "mkdir -p etc/yum.repos.d; printf '[zabbix]\\nenabled=1\\n[zabbix-tools]\\nenabled=1\\n[zabbix-third-party]\\nenabled=0\\n'"
+                    " > etc/yum.repos.d/zabbix.repo",
+        }
+        for n, b in stubs.items():
+            (bin_ / n).write_text("#!/bin/sh\n" + b + "\n")
+            (bin_ / n).chmod(0o755)
+        script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
+        r = subprocess.run(["sh", str(script), "dryrun", "8", "9", "rocky", ""], capture_output=True, text=True, check=True,
+                           stdin=subprocess.DEVNULL, timeout=30,
+                           env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HM_EL_ROOT": str(root),
+                                "HM_EL_TMP": str(d)})
+        self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("relrepo\t")], [
+            "relrepo\tzabbix-release\tzabbix-non-supported\tgone\tfping",      # enabled on 8, not in the el9 package
+            "relrepo\tzabbix-release\tzabbix-third-party\tnew\t-",             # a disabled EL8 section is not "gone"
+            "relrepo\tzabbix-release\tzabbix-tools\tnew\t-"])
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["bin", "root"])     # the temporary root is gone
+
     def test_el_upgrade_removed_by_upgrade(self):  # GitHub issue #266: leapp lists removals only in its log
         d, sh = self._el_rpm({"bash": "5.1.8-9.el9.x86_64", "python3-slip-dbus-new": "1-1.el9.noarch"},
                              provides=["python3-slip-dbus"])
@@ -1097,7 +1155,7 @@ case "$1" in list-units) printf '{rows}' ;; esac
     def test_el_upgrade_selinux_after_leapp(self):  # GitHub issue #266: leapp leaves SELinux permissive
         script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/el-upgrade.sh"
 
-        def run(before, now, conf, denials, *extra, report=False, ausearch=True):
+        def run(before, now, conf, denials, *extra, report=False, ausearch=True, leapp=0):
             d = Path(tempfile.mkdtemp())
             self.addCleanup(shutil.rmtree, d)
             for p in ("etc/selinux", "bin", "tmp", "var/log/leapp"):
@@ -1109,8 +1167,12 @@ case "$1" in list-units) printf '{rows}' ;; esac
                 (d / "var/log/leapp/leapp-report.json").write_text('{"entries": [{"title": "SElinux will be set to permissive mode"}]}')
             stubs = {"getenforce": f"echo {now}", "setenforce": f'echo "setenforce $*" >> {d}/log'}
             if ausearch:
-                stubs["ausearch"] = ("echo '<no matches>' >&2; exit 1" if denials == 0 else
-                                     "".join(f"echo 'type=AVC msg=audit(1.{i}): avc: denied'; " for i in range(denials)))
+                avc = ("type=AVC msg=audit(1.{i}): avc:  denied  {{ read }} for  pid=1 comm=\\\"{c}\\\" name=x "
+                       "scontext=system_u:system_r:{s}:s0 tcontext=system_u:object_r:var_t:s0 tclass=file permissive=1")
+                lines = ([avc.format(i=i, c="httpd", s="httpd_t") for i in range(denials)]
+                         + [avc.format(i=i, c=c, s="init_t") for i, c in zip(range(leapp), ["leapp3", "(leapp3)", "leapp"] * 9)])
+                stubs["ausearch"] = ("echo '<no matches>' >&2; exit 1" if not lines else
+                                     "".join(f'echo "----"; echo "type=SYSCALL msg=x comm=y"; echo "{l}"; ' for l in lines))
             for n, b in stubs.items():
                 (d / "bin" / n).write_text("#!/bin/sh\n" + b + "\n")
                 (d / "bin" / n).chmod(0o755)
@@ -1122,19 +1184,25 @@ case "$1" in list-units) printf '{rows}' ;; esac
             log = (d / "log").read_text() if (d / "log").exists() else ""
             return r.stdout.strip(), (d / "etc/selinux/config").read_text(), log
 
-        self.assertEqual(run("Enforcing", "Permissive", "permissive", 0)[0], "permissive permissive permissive 0")
+        self.assertEqual(run("Enforcing", "Permissive", "permissive", 0)[0], "permissive permissive permissive 0 0")
         out, conf, log = run("Enforcing", "Permissive", "permissive", 0, "fix")
-        self.assertEqual((out, log), ("restored permissive permissive", "setenforce 1\n"))
+        self.assertEqual((out, log), ("restored permissive permissive 0", "setenforce 1\n"))
         self.assertEqual(conf, "# comment\nSELINUX=enforcing\nSELINUXTYPE=targeted\n")
         out, conf, log = run("Enforcing", "Permissive", "permissive", 3, "fix")      # denials: left to the user
-        self.assertEqual((out, log), ("permissive permissive permissive 3", ""))
+        self.assertEqual((out, log), ("permissive permissive permissive 3 0\n"
+                                      "denial 3 httpd system_u:system_r:httpd_t:s0 system_u:object_r:var_t:s0 file", ""))
         self.assertIn("SELINUX=permissive", conf)
+        # GitHub issue #266: leapp's own finishing step on the first boot doesn't count, and is counted apart
+        out, conf, log = run("Enforcing", "Permissive", "permissive", 0, "fix", leapp=23)
+        self.assertEqual((out, log), ("restored permissive permissive 23", "setenforce 1\n"))
+        self.assertEqual(run("Enforcing", "Permissive", "permissive", 1, leapp=4)[0].splitlines()[0],
+                         "permissive permissive permissive 1 4")
         self.assertEqual(run("Enforcing", "Permissive", "permissive", 0, "fix", ausearch=False)[0],
-                         "permissive permissive permissive ?")                   # no audit tools: not restored
+                         "permissive permissive permissive ? 0")                   # no audit tools: not restored
         self.assertEqual(run("Permissive", "Permissive", "permissive", 0)[0], "")   # as before
         self.assertEqual(run("Enforcing", "Enforcing", "enforcing", 0)[0], "")
         self.assertEqual(run("", "Permissive", "permissive", 0)[0], "")             # no record, no leapp report
-        self.assertEqual(run("", "Permissive", "permissive", 0, report=True)[0], "permissive permissive permissive 0")
+        self.assertEqual(run("", "Permissive", "permissive", 0, report=True)[0], "permissive permissive permissive 0 0")
         self.assertEqual(run("Disabled", "Disabled", "disabled", 0)[0], "")         # a container
 
     def test_el_upgrade_leapp_leftovers(self):  # GitHub issue #266: what leapp leaves after a VM upgrade
@@ -1302,14 +1370,19 @@ esac""",
         self.assertNotIn("rpm -qa --qf %{NAME}\t%{VERSION}", log.read_text())   # every rpm -qa reads --nosignature
         # the dry run: only the EL9 repositories (third-party ones rewritten, DISABLE switched off), the removals,
         # and the file conflicts of rpm --test minus those with packages the transaction removes anyway
+        (root / "etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-el-8").write_text("KEYID 158b3811\n")   # the repo's key
         out = sh("dryrun", "8", "9", "rocky", "old", "test", "nodejs:18,nodejs:20", "")
         # removals of packages from another repository (gone-pkg from RPM Fusion; iptables is the distribution's), and
         # the SHA-1 signed packages the transaction keeps (x264-libs; ffmpeg-libs is upgraded, oldsha replaced)
         lines = out.splitlines()
         self.assertEqual([l for l in lines if not l.startswith(("stream\t", "space\t"))],
                          ["remove\tiptables", "remove\tgone-pkg", "modular\t0", "result\tok",
+                          "downgrade\tnginx\t1.24.0\t1.20.1\thm-appstream",      # a plain downgrade (GitHub #266)
                           "foreign\tgone-pkg\trpmfusion-free-updates\tthird", "hidden\tx264-libs\t158b3811",
-                          "download\tok", "conflict\tpython39-six\tpython3-six",
+                          "download\tok",
+                          # a package the keys its repository lists don't verify (GitHub issue #266: fping, zabbix)
+                          "gpgfail\tffmpeg-libs\trpmfusion-free-updates\t08efa7dd\t158b3811",
+                          "conflict\tpython39-six\tpython3-six",
                           "conflict\ttools\ttools"])   # mongodb-database-tools against its own build: a reinstall
         # the space the run needs (GitHub issue #266): the 2 MB download, and 3 MB new minus the 2 MB the removed
         # packages free
@@ -1392,6 +1465,80 @@ esac""",
             "/etc/pam.d/crond.rpmnew (before the upgrade) (no package owns it)",
             "/etc/ssh/sshd_config.rpmnew (no package owns it)",
             "/etc/yum.repos.d/Rocky-PowerTools.repo.rpmsave"])
+
+    def test_el_upgrade_settle_pgdg_repo(self):  # GitHub issue #266: pgdg-redhat-repo's .rpmnew after 8 → 9
+        root, log, sh = self._el_fixture()
+        repos = root / "etc/yum.repos.d"
+        old = ("[pgdg-common]\nname=common\nbaseurl=https://download.postgresql.org/pub/repos/yum/common/redhat/rhel-$releasever-$basearch\n"
+               "enabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\nexclude=libpq5\n\n"
+               "[pgdg16]\nbaseurl=https://x/16/redhat/rhel-$releasever-$basearch\nenabled=1\n\n"
+               "[pgdg15]\nbaseurl=https://x/15/\nenabled=0\n\n"
+               "[pgdg-centos8-sysupdates]\nbaseurl=https://x/sysupdates/\nenabled=1\n")
+        new = ("[pgdg-common]\nname=common\nbaseurl=https://x/common/redhat/rhel-$releasever_major.$releasever_minor-$basearch\n"
+               "enabled=1\ngpgcheck=1\nrepo_gpgcheck = 1\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n\n"
+               "[pgdg17]\nbaseurl=https://x/17/\nenabled=1\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n\n"
+               "[pgdg16]\nbaseurl=https://x/16/\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n\n"
+               "[pgdg15]\nbaseurl=https://x/15/\nenabled=1\n")
+        (repos / "pgdg-redhat-all.repo").write_text(old)
+        (repos / "pgdg-redhat-all.repo.rpmnew").write_text(new)
+        pg = "/etc/yum.repos.d/pgdg-redhat-all.repo"
+        self.assertEqual(sh("settle", "vm").splitlines(), [
+            f"take {pg} (the EL9 file, enabled as before: pgdg-common,pgdg16; no EL9 section for pgdg-centos8-sysupdates; "
+            "exclude=/includepkgs= carried over)"])
+        self.assertFalse(log.exists() and "makecache" in log.read_text())     # read-only without fix
+        out = sh("settle", "vm", "fix").splitlines()
+        self.assertEqual(out, [f"took {pg} (the EL9 file, enabled as before: pgdg-common,pgdg16; no EL9 section for "
+                               "pgdg-centos8-sysupdates; exclude=/includepkgs= carried over; dnf makecache for pgdg ok, "
+                               f"its key imported; the old one: {pg}.rpmsave)"])
+        self.assertEqual((repos / "pgdg-redhat-all.repo").read_text(),
+                         "[pgdg-common]\nname=common\nbaseurl=https://x/common/redhat/rhel-$releasever_major.$releasever_minor-$basearch\n"
+                         "enabled=1\ngpgcheck=1\nrepo_gpgcheck = 1\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n"
+                         "exclude=libpq5\n\n"                                   # carried over
+                         "[pgdg17]\nbaseurl=https://x/17/\nenabled=0\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n\n"
+                         "[pgdg16]\nbaseurl=https://x/16/\ngpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL\n"
+                         "enabled=1\n\n"                                         # no enabled= line in the EL9 section
+                         "[pgdg15]\nbaseurl=https://x/15/\nenabled=0\n")
+        self.assertEqual((repos / "pgdg-redhat-all.repo.rpmsave").read_text(), old)
+        self.assertFalse((repos / "pgdg-redhat-all.repo.rpmnew").exists())
+        self.assertIn("dnf -y -q makecache --repo pgdg*", log.read_text())
+        # a key from the network is not imported without a look
+        (repos / "pgdg-redhat-all.repo").write_text(old)
+        (repos / "pgdg-redhat-all.repo.rpmsave").unlink()
+        (repos / "pgdg-redhat-all.repo.rpmnew").write_text(new.replace("file:///etc/pki/rpm-gpg/", "https://x/keys/"))
+        self.assertIn("a pgdg gpgkey is not a local file", sh("settle", "vm", "fix"))
+
+    def test_el_upgrade_review_credentials(self):  # GitHub issue #266: a plain diff printed pgbackrest's S3 key
+        root, log, sh = self._el_fixture()
+        etc = root / "etc"
+        (etc / "pgbackrest.conf").write_text("[global]\nrepo1-s3-key-secret=TopSecret1\nrepo1-path=/backup\n"
+                                              "[main]\npg1-path=/var/lib/pgsql/16/data\n")
+        (etc / "pgbackrest.conf.rpmnew").write_text("[global]\nrepo1-path=/var/lib/pgbackrest\n[demo]\npg1-path=/var/lib/pgsql/data\n")
+        (etc / "vimrc").write_text("set nocompatible\n")
+        (etc / "vimrc.rpmnew").write_text("set nocompatible\nset ruler\n")
+        (etc / "zabbix").mkdir()
+        (etc / "zabbix/agent.psk").write_text("0123abcd\n")
+        (etc / "zabbix/agent.psk.rpmsave").write_text("4567ef01\n")
+        (etc / "my.cnf.rpmnew").write_text("# password = commented\n[client]\n")
+        (etc / "my.cnf").write_text("[client]\n#password=\nuser=root\n")
+        (etc / "nsswitch.conf").write_text("passwd: files sss\nshadow: files\n")     # databases, not passwords
+        (etc / "nsswitch.conf.rpmnew").write_text("passwd: files\n")
+        out = sh("review", "/etc/os-release").splitlines()
+        marked = {l.split(" ")[0]: "(holds credentials)" in l for l in out}
+        self.assertEqual(marked, {"/etc/my.cnf.rpmnew": False, "/etc/nsswitch.conf.rpmnew": False,
+                                  "/etc/pgbackrest.conf.rpmnew": True,
+                                  "/etc/vimrc.rpmnew": False, "/etc/zabbix/agent.psk.rpmsave": True})
+        self.assertNotIn("TopSecret1", "\n".join(out))
+        diff = sh("rdiff", "/etc/pgbackrest.conf", "/etc/zabbix/agent.psk.rpmsave", "/etc/nothing")
+        self.assertNotIn("TopSecret1", diff)
+        self.assertNotIn("0123abcd", diff)
+        self.assertNotIn("4567ef01", diff)
+        self.assertIn("-repo1-s3-key-secret= <redacted>\n", diff)
+        self.assertIn("-repo1-path=/backup\n", diff)                                          # the rest as it is
+        self.assertIn("+repo1-path=/var/lib/pgbackrest\n", diff)
+        self.assertIn("== /etc/pgbackrest.conf (now) against /etc/pgbackrest.conf.rpmnew (values of credential settings redacted)", diff)
+        self.assertIn("== /etc/zabbix/agent.psk (now) against /etc/zabbix/agent.psk.rpmsave (values of credential "
+                      "settings redacted)\n(they differ only in redacted values)\n", diff)
+        self.assertIn("== /etc/nothing: no .rpmnew or .rpmsave next to it", diff)
 
     def test_el_upgrade_settle_known_rpmnew(self):  # GitHub issue #266: the LXC image's edits, settled
         root, log, sh = self._el_fixture()
@@ -1674,8 +1821,19 @@ esac""",
         calls = log.read_text().splitlines()
         self.assertIn("dnf -y --releasever=9 --allowerasing --setopt=deltarpm=false --exclude=iptables-legacy* distro-sync",
                       calls)
-        self.assertIn("dnf -y --releasever=9 --exclude=iptables-legacy* install libxcrypt-compat", calls)
-        self.assertEqual(calls[-1], "rpm --rebuilddb")
+        # the rpm database is converted before the compat install: EL9's rpm opens the EL8 one read-only (GitHub #266)
+        self.assertEqual(calls[-2:], ["rpm --rebuilddb", "dnf -y --releasever=9 --exclude=iptables-legacy* install libxcrypt-compat"])
+        self.assertTrue((root / "run/hm-dist-upgrade.synced").exists())                     # synced, not restarted
+        steps = [l for l in logf.read_text().splitlines() if l.startswith("homelab-manager:")]
+        self.assertEqual([" ".join(l.split()[1:3]) for l in steps],
+                         ["distro-sync to", "distro-sync finished", "step rpm", "step compat", "upgrade steps"])
+        # a resumed run (finish) appends to the log; a failing step is named and stops the script
+        (root.parent / "bin/dnf").write_text('#!/bin/sh\necho "dnf $*" >> "$LOG"\nexit 1\n')
+        with self.assertRaises(subprocess.CalledProcessError):
+            sh("finish", "9", str(logf), "openldap-compat")
+        steps = [l for l in logf.read_text().splitlines() if l.startswith("homelab-manager:")]
+        self.assertEqual(steps[0].split()[1:3], ["distro-sync", "to"])                      # appended, not truncated
+        self.assertEqual(steps[-1], "homelab-manager: failed compat packages openldap-compat")
 
     def test_dist_upgrade_playbook(self):  # GitHub issue #84
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-debian.yml").read_text()
@@ -1809,10 +1967,23 @@ esac""",
         self.assertIn("dist_upgrade_min_free_mb is defined or hm_el_space | length < 3", pre)
         # GitHub issue #266: the backup after the snapshot needs tar; the pre-flight reports it missing
         tools = pre[pre.index("- name: Tools the backup needs (tar, gzip)"):]
-        self.assertIn("when: hm_el_state != 'done'", tools[:tools.index("\n\n")])
+        self.assertIn("when: hm_el_state not in ['done', 'synced']", tools[:tools.index("\n\n")])
         self.assertIn("which the configuration backup '", pre[pre.index("- name: Findings that stop the upgrade"):])
         df = pre[pre.index("- name: Free space on / and /var"):]
-        self.assertIn("when: hm_el_state != 'done'", df[:df.index("\n\n")])
+        self.assertIn("when: hm_el_state not in ['done', 'synced']", df[:df.index("\n\n")])
+        # GitHub issue #266 (2026-12-07/08): leapp answers stored before the first preupgrade; a host synced but not
+        # restarted resumes with the steps after distro-sync instead of counting as done; failed units of an
+        # after-only run compared with the backup's units file; leapp's space failure says how to go on
+        self.assertIn("argv: [leapp, answer, --add, --section,", vm)
+        self.assertIn("else ('synced' if hm_synced.rc == 0 else 'done')", pre)
+        self.assertIn("tasks/el-upgrade.sh finish {{ target_release }} /var/log/hm-dist-upgrade.log", lxc)
+        self.assertLess(lxc.index("- name: Resume after distro-sync"), lxc.index("- name: Python for Ansible after the upgrade"))
+        self.assertIn("distro-sync finished, so the host is on", lxc)
+        self.assertIn("awk '$1 == \"unit\" && $4 == \"failed\" { print $2 }'", after)
+        self.assertLess(after.index("- name: Failed units before the upgrade, from the backup's units file"),
+                        after.index("- name: Failed systemd units after the upgrade"))
+        self.assertIn("not enough space|more space needed|disk requirements", vm)
+        self.assertIn("tasks/el-upgrade.sh rdiff {{ hm_el_diff_files", after)
         helper = (pbs / "tasks/el-upgrade.sh").read_text()
         self.assertIn("--exclude='iptables-legacy*'", helper)
         self.assertTrue(helper.startswith("#!/bin/sh"))
@@ -2062,6 +2233,108 @@ esac""",
             if all(":!windows:!appliances:!qnap" in h for h in plays):
                 self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
         self.assertEqual(len(takes), 21)
+
+    def _el_render(self, key, extra_vars, after=None):
+        """Render one expression of dist-upgrade-el.yml (the block of `key:`, the first one after `after`) with
+        ansible, extra_vars as -e; returns its value (JSON round trip)."""
+        pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/dist-upgrade-el.yml").read_text()
+        start = pb.index(after) if after else 0
+        m = re.compile(rf"\n( +){re.escape(key)}: ").search(pb, start)
+        indent = m.group(1)
+        rest = pb[m.start() + 1:]
+        end = re.search(rf"\n(?!{indent} )", rest[1:]).start() + 1          # the next line not indented deeper
+        block = textwrap.indent(textwrap.dedent(rest[:end]), " " * 8)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "t.yml").write_text("- hosts: localhost\n  gather_facts: false\n  tasks:\n    - ansible.builtin.set_fact:\n"
+                                 + block.replace(f"        {key}:", "        hm_out:", 1)
+                                 + f'\n    - ansible.builtin.copy:\n        dest: {d}/out.json\n'
+                                 + '        content: "{{ hm_out | to_json }}"\n')
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "t.yml"),
+                            "-e", json.dumps(extra_vars)],
+                           capture_output=True, text=True, cwd=d, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads((d / "out.json").read_text())
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_el_results_266(self):  # GitHub issue #266: the reports of 2026-12-07/08, as the user reads them
+        # leapp's own denials are left out and counted apart; the others grouped
+        res = "- name: Result\n"
+        sel = {"hm_el_selinux": {"stdout_lines": ["permissive permissive permissive 2 23",
+                                                  "denial 2 httpd system_u:system_r:httpd_t:s0 system_u:object_r:var_t:s0 file"]}}
+        self.assertEqual(self._el_render("selinux", sel, res),
+                         "permissive now, config permissive: enforcing before the upgrade (leapp sets permissive). "
+                         "2 denials since boot (23 of leapp's own, from its last step on the first boot, left out), by "
+                         "process, source and target context and class: httpd system_u:system_r:httpd_t:s0 "
+                         "system_u:object_r:var_t:s0 file (2×). Fix them (or judge them harmless and setenforce 1 by "
+                         "hand), then el_cleanup=true sets it back.")
+        sel["hm_el_selinux_fixed"] = {"stdout_lines": ["restored permissive permissive 23"]}
+        self.assertEqual(self._el_render("selinux", sel, res),
+                         "enforcing again (leapp had set permissive; no SELinux denials since boot (23 of leapp's own, "
+                         "from its last step on the first boot, left out))")
+        self.assertEqual(self._el_render("selinux", {"hm_el_selinux": {"stdout_lines": []}}, res), "as before the upgrade")
+        # failed units: without a record from before, "failed now", not "new"
+        self.assertEqual(self._el_render("failed_units", {"hm_el_failed_compared": False,
+                                                          "hm_new_failed_all": ["chronyd.service"]}, res),
+                         "failed now (not compared: no record of the units before the upgrade): chronyd.service")
+        self.assertEqual(self._el_render("failed_units", {"hm_el_failed_compared": True, "hm_failed_units_msg": ""}, res),
+                         "none new")
+        # credentials: the review says how to compare without printing them
+        out = self._el_render("review_config", {"hm_review": {"stdout_lines": [
+            "/etc/pgbackrest.conf.rpmnew (holds credentials)", "/etc/vimrc.rpmnew"]}}, res)
+        self.assertEqual(out[-1], "(holds credentials): compare with -e el_config_diff=<file>,… (values redacted), never a "
+                                  "plain diff")
+        self.assertEqual(len(out), 3)
+        # the dry run's downgrades and the vendor's EL9 release package against its EL8 repository files
+        pre = "- name: Pre-flight report\n"
+        self.assertEqual(self._el_render("downgrades", {"hm_el_downgrades": [
+            ["downgrade", "fping", "5.2", "5.1", "zabbix-non-supported"]]}, pre), ["fping 5.2 → 5.1 (zabbix-non-supported)"])
+        rel = [["relrepo", "zabbix-release", "zabbix-non-supported", "gone", "fping"],
+               ["relrepo", "zabbix-release", "zabbix-third-party", "new", "-"], ["relrepo", "foo-release", "-", "none", "-"]]
+        self.assertEqual(self._el_render("release_package_repositories", {"hm_el_relrepo": rel}, pre), [
+            "zabbix-non-supported: not in zabbix-release el9; installed from it: fping",
+            "zabbix-third-party: new in zabbix-release el9", "foo-release: no EL9 build found to compare with"])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_el_preflight_266(self):  # GitHub issue #266: signatures, vanished repositories, leapp's space
+        base = {"hm_df": {"stdout_lines": []}, "hm_el_need": {}, "hm_pending": {"stdout": "0"}, "hm_dnf_check": {"stdout": ""},
+                "hm_locks": {"stdout": "", "stdout_lines": []}, "hm_el_tools": {"stdout": ""}, "hm_sshd": {"rc": 0},
+                "hm_el_method": "distro-sync", "hm_el_state": "el8", "hm_el_python39": [], "hm_el_stop": [],
+                "hm_el_dry_ok": True, "hm_el_download": "download ok", "hm_el_conflicts": [], "hm_el_netscripts": "none",
+                "hm_el_streams": [], "hm_el_choose": [], "hm_el_allow_stream": [], "hm_el_protected": [],
+                "hm_el_foreign_left": [], "hm_el_hidden": [], "hm_el_allow": [], "hm_el_hidden_blocked": [],
+                "hm_el_disable": [], "hm_el_gpgfail": [], "hm_el_relrepo": [], "hm_el_stream_choices": {},
+                "hm_el_stream_dates": {}, "target_release": 9}
+        after = "- name: Findings that stop the upgrade\n"
+        self.assertEqual(self._el_render("hm_preflight", base, after), [])
+        out = self._el_render("hm_preflight", {**base, "hm_el_gpgfail": [
+            ["gpgfail", "fping", "zabbix-non-supported", "08efa7dd", "79ea5ed4"]]}, after)
+        self.assertEqual(len(out), 1)
+        self.assertIn('"GPG check FAILED": fping from zabbix-non-supported (signed with 08efa7dd, the repository lists '
+                      '79ea5ed4)', out[0])
+        rel = [["relrepo", "zabbix-release", "zabbix-non-supported", "gone", "fping"],
+               ["relrepo", "zabbix-release", "zabbix-third-party", "new", "-"]]
+        out = self._el_render("hm_preflight", {**base, "hm_el_relrepo": rel}, after)
+        self.assertEqual(out, ["repositories the vendor's EL9 release package no longer has: zabbix-non-supported (not in "
+                               "zabbix-release el9; installed from it: fping) — any dnf install from them fails on EL9: "
+                               "-e el_disable_repos=zabbix-non-supported (what came from it stays at its EL8 build until "
+                               "the repository with its EL9 build is set up, e.g. zabbix-third-party of the EL9 package)"])
+        self.assertEqual(self._el_render("hm_preflight", {**base, "hm_el_relrepo": rel,
+                                                          "hm_el_disable": ["zabbix-non-supported"]}, after), [])
+        # a resumed (synced) host: none of the container's pre-upgrade findings
+        self.assertEqual(self._el_render("hm_preflight", {**base, "hm_el_state": "synced", "hm_el_dry_ok": False,
+                                                          "hm_el_gpgfail": [["gpgfail", "a", "b", "c", "d"]]}, after), [])
+        # leapp: 1.5 × the installed packages, at least 6000 MB, on the file system of /var/lib/leapp
+        need = {"hm_df": {"stdout_lines": ["/dev/sda1 10000 5000 4733 52% /"]}, "hm_el_space": [],
+                "hm_el_method": "leapp", "hm_el_installed_mb": {"stdout": "2500"}}
+        self.assertEqual(self._el_render("hm_el_need", need), {"/": [6000, "leapp: installed packages 2500 MB × 1.5, at least 6000"]})
+        need["hm_el_installed_mb"] = {"stdout": "5000"}
+        self.assertEqual(self._el_render("hm_el_need", need)["/"][0], 7500)
+        need["hm_df"] = {"stdout_lines": ["/dev/sda1 10000 5000 4733 52% /", "/dev/sdb1 20000 5000 9000 30% /var"]}
+        self.assertEqual(self._el_render("hm_el_need", need), {"/": [3000, "flat"],
+                                                               "/var": [7500, "leapp: installed packages 5000 MB × 1.5, at least 6000"]})
+        self.assertEqual(self._el_render("hm_el_need", {**need, "dist_upgrade_min_free_mb": 4000}),
+                         {"/": [4000, "flat"], "/var": [4000, "flat"]})
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
     def test_el_stream_choices(self):  # GitHub issue #266: every supported EL9 stream with its end of support

@@ -24,6 +24,10 @@
 #                                                  <download MB> TAB <installed size change MB>. RETIRED: comma-separated
 #                                                  TO streams past their end of support (nodejs:20); CHOOSE: streams the
 #                                                  user picked (el_module_streams, nodejs:22)
+#                                                  Also: downgrade TAB <pkg> TAB <from> TAB <to> TAB <repo>, relrepo
+#                                                  lines (relrepos: the vendor's TO release package against its FROM
+#                                                  repository files), and with TEST gpgfail lines (gpgcheck: a
+#                                                  third-party package its repository's keys don't verify)
 #   el-upgrade.sh leftovers FROM                   packages still built for FROM (.el8, module+el8, .EL.8): <name> TAB
 #                                                  <version-release.arch> TAB <note>: hidden (SHA-1 signed header TO's rpm
 #                                                  skips), needed by <pkg>… (other installed packages need it), or empty
@@ -42,8 +46,9 @@
 #   el-upgrade.sh leappexclude [fix]               exclude <name>… of leapp's packages in dnf.conf's exclude=; fix
 #                                                  takes them out
 #   el-upgrade.sh selinux BACKUP [fix]             SELinux enforcing before (BACKUP.selinux) but not now: permissive
-#                                                  <now> <config> <AVC denials since boot|?>; fix, with none: enforcing
-#                                                  again, restored <now> <config>
+#                                                  <now> <config> <AVC denials since boot|?> <leapp's own, left out>,
+#                                                  then denial <count> <comm> <scontext> <tcontext> <tclass> lines;
+#                                                  fix, with none: enforcing again, restored <now> <config> <leapp's>
 #   el-upgrade.sh dropset REMOVES PKG…             the SHA-1 signed packages PKG… accepted for removal, with what needs
 #                                                  them when the upgrade removes that anyway (REMOVES, comma-separated):
 #                                                  drop TAB <pkg> per package; blocked TAB <pkg> TAB <needed by> when a
@@ -51,7 +56,9 @@
 #   el-upgrade.sh settle lxc|vm [fix]              the known .rpmnew files: take <file> (why) or keep <file>: reason;
 #                                                  fix puts the EL9 file in place: took <file> (…)
 #   el-upgrade.sh review SINCE                     *.rpmnew / *.rpmsave in /etc, marked (before the upgrade) when
-#                                                  older than SINCE (ctime), (no package owns it)
+#                                                  older than SINCE (ctime), (no package owns it), (holds credentials)
+#   el-upgrade.sh rdiff FILE…                      each FILE against its .rpmnew or .rpmsave, diff -u with the values
+#                                                  of credential settings replaced by <redacted>
 #
 # Changing (the upgrade itself, after the snapshot):
 #
@@ -65,8 +72,12 @@
 #                                                  rewritten, DISABLE switched off, CRB enabled, third-party
 #                                                  release packages (releasepkgs) dropped from the rpm database
 #                                                  only, so distro-sync can't upgrade them over files a role edits
-#   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then the
-#                                                  compat packages PKG… and rpm --rebuilddb; output to LOG (truncated)
+#   el-upgrade.sh sync TO LOG [PKG…]               dnf distro-sync to TO (run in a transient systemd unit), then
+#                                                  /run/hm-dist-upgrade.synced, rpm --rebuilddb and the compat packages
+#                                                  PKG…; output to LOG (truncated), "homelab-manager: step …" and
+#                                                  "homelab-manager: failed …" lines mark each step after distro-sync
+#   el-upgrade.sh finish TO LOG [PKG…]             the steps after distro-sync again, appended to LOG (a synced host
+#                                                  the run resumes: not restarted since)
 #   el-upgrade.sh leapp preupgrade|upgrade LOG     leapp in the transient unit (VMs: ELevate), output to LOG
 #   el-upgrade.sh leappfit FROM TO VENDOR EVR|-    leapp-data-VENDOR and the newest leapp-upgrade-elFROMtoelTO build
 #                                                  whose repomap format is the data's (or EVR): installed|kept <evr>
@@ -97,7 +108,7 @@ repodir=$root/etc/yum.repos.d
 mode=${1:-}
 [ $# -gt 0 ] && shift
 
-usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|releasepkgs|repochanges|review|settle|prepare|sync|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
+usage() { echo "usage: $0 modules|repos|conflicts|vendor|piptools|keys|dryrun|leftovers|hidden|removed|removable|releasepkgs|repochanges|review|rdiff|settle|prepare|sync|finish|leapp|leappfit|leappexclude|selinux …" >&2; exit 2; }
 
 # --- repository files ---------------------------------------------------------------------------------------------
 owner() { rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | head -n 1 || true; }
@@ -255,11 +266,15 @@ parse_dnf() {   # the output of dnf --assumeno distro-sync → result/modular/re
     sec ~ /^Removing/ && /^ [^ ]/ { print "remove\t" $1 }
     sec ~ /^(Upgrading|Downgrading|Reinstalling)/ && /^ [^ ]/ { print "change\t" $1 }
     # the version a package gets: name arch [epoch:]version-release repo size, a long name on a line of its own
+    # and the repository it comes from (repo TAB name TAB id; down TAB name for a downgrade, GitHub issue #266)
     sec ~ /^(Upgrading|Downgrading|Reinstalling|Installing)/ && sec !~ /module/ && /^ [^ ]/ {
-      if (NF >= 3) { v = $3; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" $1 "\t" v; pend = "" }
+      if (sec ~ /^Downgrading/) print "down\t" $1
+      if (NF >= 3) { v = $3; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" $1 "\t" v; pend = ""
+                     if (NF >= 4) print "repo\t" $1 "\t" $4 }
       else pend = $1
       next }
-    pend != "" && /^   +[^ ]/ && NF >= 2 { v = $2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" pend "\t" v; pend = ""; next }
+    pend != "" && /^   +[^ ]/ && NF >= 2 { v = $2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print "ver\t" pend "\t" v
+                                            if (NF >= 3) print "repo\t" pend "\t" $3; pend = ""; next }
     { pend = "" }
     END { print "modular\t" modular + 0; print "result\t" ((ok && !err) ? "ok" : "failed") }'
 }
@@ -347,11 +362,106 @@ stream_change() {
       } }' "$1" "$2" "${3:-/dev/null}"
 }
 
+section_ids() {   # FILE…: every section id, enabled or not
+  awk '/^[ \t]*\[[^]]+\][ \t]*$/ { s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); print s }' "$@" 2>/dev/null | sort -u
+}
+
+# The vendor's TO release package against its FROM repository files (GitHub issue #266: zabbix-release el9 has no
+# zabbix-non-supported any more, and fping came from it): relrepo TAB <pkg> TAB <section> TAB gone TAB <installed
+# from it, comma, or -> for an enabled FROM section the TO package doesn't have; relrepo TAB <pkg> TAB <section> TAB
+# new TAB - for one only TO has; relrepo TAB <pkg> TAB - TAB none TAB - when the TO repositories have no TO build
+relrepos() {   # FROM TO TMP DNFOPTS…
+  from=$1 to=$2 rt=$3/rel; shift 3
+  releasepkgs "$from" > "$rt.list" 2>/dev/null || true
+  [ -s "$rt.list" ] || return 0
+  mkdir -p "$rt"
+  while IFS="$(printf '\t')" read -r p files; do
+    url=$(LC_ALL=C dnf -q "$@" repoquery --latest-limit=1 --location "$p" 2>/dev/null | grep -E '^https?://' | head -n 1 || true)
+    if [ -z "$url" ]; then printf 'relrepo\t%s\t-\tnone\t-\n' "$p"; continue; fi
+    rm -rf "$rt/x" && mkdir -p "$rt/x"
+    curl -fsSL -o "$rt/p.rpm" "$url" 2>/dev/null &&
+      (cd "$rt/x" && rpm2cpio "$rt/p.rpm" | cpio -idm --quiet '*.repo' 2>/dev/null) || true
+    new=$(find "$rt/x" -name '*.repo' -type f 2>/dev/null)
+    [ -n "$new" ] || { printf 'relrepo\t%s\t-\tnone\t-\n' "$p"; continue; }
+    # shellcheck disable=SC2086
+    section_ids $new > "$rt/to"
+    : > "$rt/from"
+    for f in $files; do
+      case $f in *.repo) [ -f "$root$f" ] && sections "$root$f" | cut -f1 >> "$rt/from" ;; esac
+    done
+    sort -u -o "$rt/from" "$rt/from"
+    # shellcheck disable=SC2086
+    all=$(for f in $files; do case $f in (*.repo) [ -f "$root$f" ] && section_ids "$root$f" ;; esac; done | sort -u)
+    grep -vxF -f "$rt/to" "$rt/from" | while read -r s; do
+      [ -s "$rt/installed" ] || LC_ALL=C dnf -q --disablerepo='*' repoquery --installed --qf '%{name} %{from_repo}' \
+        2>/dev/null | sort -u > "$rt/installed" || true
+      inst=$(awk -v s="$s" '$2 == s { print $1 }' "$rt/installed" | paste -sd ',' -)
+      printf 'relrepo\t%s\t%s\tgone\t%s\n' "$p" "$s" "${inst:--}"
+    done
+    printf '%s\n' "$all" | grep -vxF -f - "$rt/to" | while read -r s; do printf 'relrepo\t%s\t%s\tnew\t-\n' "$p" "$s"; done
+  done < "$rt.list"
+}
+
+# GPG keys a repository lists: gpgcheck TAB 0|1, then key TAB <url> per key ($releasever, $basearch filled in)
+repo_keys() {   # DIR ID TO
+  for f in "$1"/*.repo; do
+    [ -f "$f" ] || continue
+    awk -v id="$2" -v rel="$3" -v arch="$(uname -m)" '
+      function out(v,   a, n, i) { gsub(/\$releasever/, rel, v); gsub(/\$basearch/, arch, v)
+                                    n = split(v, a, /[ \t,]+/); for (i = 1; i <= n; i++) if (a[i] != "") print "key\t" a[i] }
+      /^[ \t]*[#;]/ { next }
+      /^[ \t]*\[[^]]+\][ \t]*$/ { s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); in_s = (s == id); k = ""; next }
+      !in_s { next }
+      /^[ \t]*[A-Za-z_]+[ \t]*=/ {
+        k = $0; sub(/[ \t]*=.*/, "", k); gsub(/[ \t]/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v)
+        if (k == "gpgcheck") print "gpgcheck\t" ((v ~ /^(1|yes|true|True|on)/) ? 1 : 0)
+        if (k == "gpgkey") out(v)
+        next }
+      k == "gpgkey" && /^[ \t]+[^ \t]/ { out($0) }' "$f"
+  done
+}
+
+# the downloaded packages of third-party repositories that check signatures, each against the keys its repository
+# lists, in a scratch rpm database (the dry run runs --nogpgcheck: its root has no keys; GitHub issue #266):
+# gpgfail TAB <pkg> TAB <repo> TAB <the package's key id or unsigned> TAB <listed key ids, comma, or none>
+gpgcheck() {   # TMP TO
+  tmp=$1
+  for r in "$tmp"/rpms/*.rpm; do
+    [ -f "$r" ] || continue
+    n=$(rpm -qp --nosignature --nodigest --qf '%{NAME}' "$r" 2>/dev/null) || continue
+    repo=$(awk -F'\t' -v n="$n" '$1 == "repo" && $2 == n { print $3; exit }' "$tmp/parsed")
+    # the distribution's and EPEL's (hm-*): dnf checks them with their own keys; the rest are third-party
+    case $repo in ''|hm-*) continue ;; esac
+    kd=$tmp/keys/$repo
+    if [ ! -d "$kd" ]; then
+      mkdir -p "$kd"
+      repo_keys "$tmp/repos.d" "$repo" "$2" > "$kd.list"
+      rpm --dbpath "$kd" --initdb 2>/dev/null || true
+      i=0
+      awk -F'\t' '$1 == "key" { print $2 }' "$kd.list" | while read -r u; do
+        i=$((i + 1))
+        case $u in
+          file://*) cp "$root${u#file://}" "$kd.k$i" 2>/dev/null || continue ;;
+          http*://*) curl -fsSL -o "$kd.k$i" "$u" 2>/dev/null || continue ;;
+          *) continue ;;
+        esac
+        rpm --dbpath "$kd" --import "$kd.k$i" 2>/dev/null || true
+      done
+    fi
+    grep -q "^gpgcheck	0$" "$kd.list" && continue
+    LC_ALL=C rpm --dbpath "$kd" -K "$r" 2>/dev/null | grep -q 'signatures OK' && continue
+    id=$(rpm -qp --nosignature --nodigest --qf '%|RSAHEADER?{%{RSAHEADER:pgpsig}}:{%|DSAHEADER?{%{DSAHEADER:pgpsig}}:{(none)}|}|' "$r" 2>/dev/null |
+         sed -n 's/.*Key ID \([0-9a-fA-F]*\).*/\1/p' | awk '{ print tolower(substr($1, length($1) - 7)) }')
+    listed=$(rpm --dbpath "$kd" -q gpg-pubkey --qf '%{VERSION}\n' 2>/dev/null | grep -v 'not installed' | paste -sd ',' - || true)
+    printf 'gpgfail\t%s\t%s\t%s\t%s\n' "$n" "$repo" "${id:-unsigned}" "${listed:-none}"
+  done
+}
+
 dryrun() {   # FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
   tmp=$(mktemp -d "${HM_EL_TMP:-/var/tmp}/hm-el-dryrun.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
   targetrepos "$1" "$2" "$3" "$4" "$tmp/repos.d"
-  test=${5:-} retired=${6:-} choose=${7:-}
+  test=${5:-} retired=${6:-} choose=${7:-} from=$1 to=$2
   # a root of its own: EL8's dnf has no modulesdir option, so the module state the upgrade will have (the streams
   # reset, the kept or chosen ones enabled) lives in a copy; the host's rpm database and module state stay as they are
   r=$tmp/root
@@ -373,7 +483,14 @@ dryrun() {   # FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
   fi
   LC_ALL=C dnf "$@" --assumeno distro-sync > "$tmp/out" 2>&1 || true
   parse_dnf < "$tmp/out" > "$tmp/parsed"
-  grep -Ev '^(change|ver)	' "$tmp/parsed" || true
+  grep -Ev '^(change|ver|repo|down)	' "$tmp/parsed" || true
+  # a downgrade of a plain package (fping 5.2 el8 → 5.1 el9 from a third-party repository; GitHub issue #266)
+  awk -F'\t' '$1 == "down" { print $2 }' "$tmp/parsed" | sort -u | while read -r n; do
+    printf 'downgrade\t%s\t%s\t%s\t%s\n' "$n" "$(rpm -q --nosignature --nodigest --qf '%{VERSION}\n' "$n" 2>/dev/null | head -n 1)" \
+      "$(awk -F'\t' -v n="$n" '$1 == "ver" && $2 == n { print $3; exit }' "$tmp/parsed")" \
+      "$(awk -F'\t' -v n="$n" '$1 == "repo" && $2 == n { print $3; exit }' "$tmp/parsed")"
+  done
+  relrepos "$from" "$to" "$tmp" "$@"
   awk -F'\t' '$1 == "remove" { print $2 }' "$tmp/parsed" | sort -u > "$tmp/removed"
   [ ! -s "$tmp/enabled" ] || stream_change "$tmp/plan" "$tmp/parsed" "$tmp/removed"
   { awk -F'\t' '$1 == "remove" || $1 == "change" { print $2 }' "$tmp/parsed"; third_release; } | sort -u > "$tmp/changed"
@@ -400,6 +517,7 @@ dryrun() {   # FROM TO VENDOR DISABLE [TEST [RETIRED [CHOOSE]]]
   LC_ALL=C rpm -U --test --nodeps --nosignature --nodigest --noplugins --oldpackage --replacepkgs "$tmp"/rpms/*.rpm \
     > "$tmp/test" 2>&1 || true
   printf 'download\tok\n'
+  gpgcheck "$tmp" "$to"
   # the space the run needs: the downloaded set (dnf's cache in /var) and what the installed packages grow by
   # (the new set minus the packages it replaces or removes; obsoleted ones under another name are not subtracted)
   rpm -qp --nosignature --nodigest --qf '%{NAME}\t%{SIZE}\n' "$tmp"/rpms/*.rpm 2>/dev/null > "$tmp/newsize" || true
@@ -619,9 +737,77 @@ dropset() {   # REMOVES PKG…
 #   pam.d/login, pam.d/systemd-user (LXC only)   when its other lines are all in the EL9 file (pam_console is gone
 #                    on EL9): the EL9 file with pam_loginuid commented out as the image had it (unprivileged
 #                    containers can't set the login uid)
+#   yum.repos.d/pgdg-redhat-all.repo   (PostgreSQL's pgdg-redhat-repo, no el8 tag, so not dropped by prepare): the EL9
+#                    file with exactly the sections enabled before, each one's exclude=/includepkgs= carried over;
+#                    then dnf makecache for pgdg imports its key from the package's own key file (repo_gpgcheck=1
+#                    would ask otherwise); an enabled section EL9 has no more is named (GitHub issue #266)
 active() { grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '{ $1 = $1; print }' | sort -u; }
+
+# OLD NEW: NEW with OLD's enabled sections enabled (others off) and OLD's exclude=/includepkgs= per section;
+# "#hm-gone <ids>" first when OLD enables sections NEW lacks
+repo_merge() {
+  awk '
+    function sec(l,   s) { s = l; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); return s }
+    function kv(l,   k) { k = l; sub(/[ \t]*=.*/, "", k); gsub(/[ \t]/, "", k); return tolower(k) }
+    FILENAME == ARGV[1] {
+      if ($0 ~ /^[ \t]*\[[^]]+\][ \t]*$/) { s = sec($0); order[++n] = s; on[s] = 1; next }
+      if (s == "" || $0 ~ /^[ \t]*[#;]/) next
+      k = kv($0)
+      if (k == "enabled") { v = $0; sub(/^[^=]*=[ \t]*/, "", v); on[s] = (v ~ /^(1|yes|true|True|on)/) }
+      if (k == "exclude" || k == "excludepkgs" || k == "includepkgs") carry[s] = carry[s] $0 "\n"
+      next }
+    FNR == 1 { s = "" }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); s = sec($0); have[s] = 1; seen_en = 0; out = out $0 "\n"; next }
+    /^[ \t]*$/ { blank = blank $0 "\n"; next }   # trailing blank lines of a section stay after what flush() adds
+    { out = out blank; blank = "" }
+    s != "" && $0 !~ /^[ \t]*[#;]/ && kv($0) == "enabled" { out = out "enabled=" ((s in on && on[s]) ? 1 : 0) "\n"; seen_en = 1; next }
+    s != "" && (s in carry) && $0 !~ /^[ \t]*[#;]/ && (kv($0) == "exclude" || kv($0) == "excludepkgs" || kv($0) == "includepkgs") { next }
+    { out = out $0 "\n" }
+    function flush() {
+      if (s != "") {
+        if (!seen_en) out = out "enabled=" ((s in on && on[s]) ? 1 : 0) "\n"
+        if (s in carry) out = out carry[s]
+      }
+      out = out blank; blank = ""
+    }
+    END {
+      flush()
+      for (i = 1; i <= n; i++) if (on[order[i]] && !(order[i] in have)) gone = gone (gone == "" ? "" : ",") order[i]
+      if (gone != "") print "#hm-gone " gone
+      printf "%s", out }' "$1" "$2"
+}
+
 settle() {
   lxc=$1 fix=${2:-} t=$(mktemp)
+  pg=/etc/yum.repos.d/pgdg-redhat-all.repo old=$root$pg new=$root$pg.rpmnew
+  if [ -f "$new" ] && [ -f "$old" ]; then
+    if [ -e "$old.rpmsave" ]; then echo "keep $pg: $pg.rpmsave exists"
+    else
+      repo_merge "$old" "$new" > "$t"
+      ids=$(awk '/^#hm-gone /{ next } /^[ \t]*\[[^]]+\][ \t]*$/ { s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s) }
+                 /^enabled=1$/ { printf "%s%s", (n++ ? "," : ""), s }' "$t")
+      gone=$(sed -n 's/^#hm-gone //p' "$t")
+      carried=$(grep -Eic '^[[:space:]]*(exclude|excludepkgs|includepkgs)[[:space:]]*=' "$old" || true)
+      why="the EL9 file, enabled as before: ${ids:-none}${gone:+; no EL9 section for $gone}"
+      [ "$carried" = 0 ] || why="$why; exclude=/includepkgs= carried over"
+      if [ "$fix" = fix ]; then
+        cp -p "$old" "$old.rpmsave"
+        grep -v '^#hm-gone ' "$t" > "$old"
+        rm -f "$new"
+        # the key only from a local file (the package's own), never fetched: else no import, reported
+        if awk '/^[ \t]*\[/ { s = 1 } /^enabled=1$/ { e = 1 } /^[ \t]*gpgkey[ \t]*=/ && $0 !~ /=[ \t]*file:\/\// { remote = 1 }
+                END { exit remote }' "$old"; then
+          if LC_ALL=C dnf -y -q makecache --repo 'pgdg*' >/dev/null 2>&1; then mc="dnf makecache for pgdg ok, its key imported"
+          else mc="dnf makecache --repo 'pgdg*' failed: run it by hand"; fi
+        else
+          mc="a pgdg gpgkey is not a local file: import the key by hand (rpm --import), then dnf makecache"
+        fi
+        echo "took $pg ($why; $mc; the old one: $pg.rpmsave)"
+      else
+        echo "take $pg ($why)"
+      fi
+    fi
+  fi
   for f in /etc/vimrc /etc/sysconfig/sshd /etc/pam.d/login /etc/pam.d/systemd-user; do
     old=$root$f new=$root$f.rpmnew why="" tweak=""
     [ -f "$new" ] && [ -f "$old" ] || continue
@@ -665,7 +851,59 @@ review() {
     notes=""
     [ -n "$(find "$f" -newercc "$1" 2>/dev/null)" ] || notes=" (before the upgrade)"
     rpm -qf --qf '%{NAME}\n' "${f%.rpm*}" >/dev/null 2>&1 || notes="$notes (no package owns it)"
+    if creds "${f%.rpm*}" || creds "$f"; then notes="$notes (holds credentials)"; fi
     printf '%s%s\n' "${f#"$root"}" "$notes"
+  done
+}
+
+# A file that holds credentials (GitHub issue #266: a plain diff of pgbackrest.conf put its S3 key in a transcript):
+# by its name, or a setting whose name says secret, password, key, token or psk with a value. Only the match is
+# reported, never a value.
+secret_re='secret|passw|passphrase|psk|token|credential|api[-_]?key|access[-_]?key|private[-_]?key|[-_.]key$|^key$|pass$'
+creds() {   # FILE
+  [ -f "$1" ] || return 1
+  case ${1##*/} in
+    nsswitch.conf*) return 1 ;;   # "passwd:" there names the user database
+    .pgpass|*.psk|*.pem|*.key|.my.cnf|*credentials*|*secret*|shadow|gshadow|*.keytab) return 0 ;;
+  esac
+  awk -v re="$secret_re" '
+    /^[ \t]*[#;]/ { next }
+    match($0, /^[ \t]*[A-Za-z0-9_.-]+[ \t]*[=:]/) {
+      k = tolower(substr($0, RSTART, RLENGTH - 1)); gsub(/[ \t]/, "", k)
+      v = substr($0, RSTART + RLENGTH); gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", v)
+      if (k ~ re && v != "") { hit = 1; exit } }
+    END { exit !hit }' "$1" 2>/dev/null
+}
+
+redact() {   # FILE: the file with the values of credential settings (and whole lines of a key or .pgpass file) hidden
+  case ${1##*/} in
+    nsswitch.conf*) cat "$1"; return ;;
+    .pgpass|*.psk|*.pem|*.key|*.keytab|.pgpass.rpm*|*.psk.rpm*|*.pem.rpm*|*.key.rpm*)
+      sed 's/..*/<redacted line>/' "$1"; return ;;
+  esac
+  awk -v re="$secret_re" '
+    match($0, /^[ \t]*[#;]?[ \t]*[A-Za-z0-9_.-]+[ \t]*[=:]/) {
+      k = substr($0, RSTART, RLENGTH - 1); sub(/^[ \t]*[#;]?[ \t]*/, "", k); gsub(/[ \t]/, "", k)
+      v = substr($0, RSTART + RLENGTH); gsub(/^[ \t]+/, "", v)
+      if (tolower(k) ~ re && v != "") { print substr($0, 1, RSTART + RLENGTH - 1) " <redacted>"; next } }
+    { print }' "$1"
+}
+
+rdiff() {   # FILE…: each file against its .rpmnew or .rpmsave, credential values hidden
+  t=$(mktemp -d "${HM_EL_TMP:-/tmp}/hm-el-rdiff.XXXXXX")
+  trap 'rm -rf "$t"' EXIT INT TERM
+  for f in "$@"; do
+    f=${f%.rpmnew}; f=${f%.rpmsave}
+    other=""
+    for o in "$root$f.rpmnew" "$root$f.rpmsave"; do [ -f "$o" ] && { other=$o; break; }; done
+    if [ ! -f "$root$f" ] || [ -z "$other" ]; then echo "== $f: no .rpmnew or .rpmsave next to it"; continue; fi
+    redact "$root$f" > "$t/a"; redact "$other" > "$t/b"
+    echo "== $f (now) against ${other#"$root"} (values of credential settings redacted)"
+    if cmp -s "$t/a" "$t/b"; then
+      if cmp -s "$root$f" "$other"; then echo "(the same)"; else echo "(they differ only in redacted values)"; fi
+    else
+      diff -u "$t/a" "$t/b" | tail -n +3 || true
+    fi
   done
 }
 
@@ -764,10 +1002,32 @@ sync() {   # TO LOG [PKG…]
   exec > "$log" 2>&1   # truncated: a re-run after a failed transaction test starts a clean log
   echo "homelab-manager: distro-sync to EL$to started $(date '+%F %T')"
   dnf -y --releasever="$to" --allowerasing --setopt=deltarpm=false --exclude='iptables-legacy*' distro-sync
-  if [ $# -gt 0 ]; then dnf -y --releasever="$to" --exclude='iptables-legacy*' install "$@"; fi
   echo "homelab-manager: distro-sync finished $(date '+%F %T')"
-  # the EL8 rpm database (bdb) is read-only for EL9's rpm: convert it to sqlite; the playbook checks the result
-  rpm --rebuilddb || echo "homelab-manager: rpm --rebuilddb failed"
+  # the host is on TO from here; /run is emptied by the restart, so the marker says "synced, not restarted yet" and
+  # a failure below lets the next run resume (GitHub issue #266)
+  mkdir -p "$root/run" && : > "$root/run/hm-dist-upgrade.synced"
+  finish_steps "$to" "$@"
+}
+
+# after distro-sync: the EL8 rpm database (bdb) is read-only for EL9's rpm, so it is converted to sqlite before any
+# other transaction, then the compat packages (GitHub issue #266: a compat install first failed with bdb_ro)
+finish_steps() {   # TO [PKG…]
+  to=$1; shift
+  echo "homelab-manager: step rpm --rebuilddb"
+  rpm --rebuilddb || { echo "homelab-manager: failed rpm --rebuilddb"; exit 1; }
+  if [ $# -gt 0 ]; then
+    echo "homelab-manager: step compat packages $*"
+    dnf -y --releasever="$to" --exclude='iptables-legacy*' install "$@" ||
+      { echo "homelab-manager: failed compat packages $*"; exit 1; }
+  fi
+  echo "homelab-manager: upgrade steps finished $(date '+%F %T')"
+}
+
+finish() {   # TO LOG [PKG…]: the steps after distro-sync again (a run that resumes a synced host), appended to LOG
+  to=$1 log=$2; shift 2
+  exec >> "$log" 2>&1
+  echo "homelab-manager: resumed after distro-sync $(date '+%F %T')"
+  finish_steps "$to" "$@"
 }
 
 leapp_run() {   # preupgrade|upgrade LOG
@@ -870,19 +1130,28 @@ selinux() {   # BACKUP [fix]: nothing when the mode is as before; permissive <no
   fi
   [ "$before" = enforcing ] || return 0
   [ "$now" = enforcing ] && [ "$conf" = enforcing ] && return 0
+  t=$(mktemp "${HM_EL_TMP:-/tmp}/hm-el-selinux.XXXXXX")
+  trap 'rm -f "$t"' EXIT INT TERM
+  denials="?"
   if command -v ausearch >/dev/null 2>&1; then
-    denials=$(ausearch -m AVC,USER_AVC -ts boot 2>/dev/null | grep -c '^type=' || true)
-  else
-    denials="?"
+    # leapp's own finishing step on the first boot (comm leapp3, (leapp3)) is not the system's: left out, counted
+    # apart; the others grouped by process, source and target context and class (GitHub issue #266)
+    ausearch -m AVC,USER_AVC -ts boot 2>/dev/null | awk '
+      function f(k,   v) { if (match($0, " " k "=[^ ]+")) { v = substr($0, RSTART + length(k) + 2, RLENGTH - length(k) - 2); gsub(/"/, "", v); gsub(/\047/, "", v); return v } return "-" }
+      /^type=(AVC|USER_AVC) / {
+        c = f("comm"); if (c ~ /^[(]?leapp[0-9]*[)]?$/) { leapp++; next }
+        n++; g[c " " f("scontext") " " f("tcontext") " " f("tclass")]++ }
+      END { print "count " n + 0 " " leapp + 0; for (k in g) print "denial " g[k] " " k }' > "$t"
+    denials=$(awk '$1 == "count" { print $2 }' "$t")
   fi
+  leapp=$(awk '$1 == "count" { print $3 }' "$t")
   if [ "${2:-}" = fix ] && [ "$denials" = 0 ]; then
-    t=$(mktemp "${HM_EL_TMP:-/tmp}/hm-el-selinux.XXXXXX")
-    trap 'rm -f "$t"' EXIT INT TERM
     sed 's/^[[:space:]]*SELINUX=.*/SELINUX=enforcing/' "$cfg" > "$t" && cat "$t" > "$cfg"
     [ "$now" = enforcing ] || setenforce 1
-    echo "restored $now $conf"
+    echo "restored $now $conf ${leapp:-0}"
   else
-    echo "permissive $now $conf $denials"
+    echo "permissive $now $conf $denials ${leapp:-0}"
+    grep '^denial ' "$t" | sort -k2,2nr | head -n 10 || true
   fi
 }
 
@@ -953,6 +1222,8 @@ case $mode in
   settle) [ $# -ge 1 ] || usage; settle "$@" ;;
   prepare) [ $# -ge 4 ] || usage; prepare "$@" ;;
   sync) [ $# -ge 2 ] || usage; sync "$@" ;;
+  finish) [ $# -ge 2 ] || usage; finish "$@" ;;
+  rdiff) [ $# -ge 1 ] || usage; rdiff "$@" ;;
   leapp) [ $# -ge 2 ] || usage; case $1 in preupgrade|upgrade) leapp_run "$@" ;; *) usage ;; esac ;;
   leappfit) [ $# -ge 4 ] || usage; leappfit "$@" ;;
   leappexclude) leappexclude "$@" ;;

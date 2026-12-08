@@ -13,12 +13,14 @@
 #       -e leapp_upgrade=true (after the user's yes) upgrades, -e leapp_answers=<section.key=value>,… answers leapp,
 #       -e leapp_upgrade_version=<epoch:version-release> pins the leapp-upgrade build (by default the newest that reads
 #       the vendor's leapp-data)
-#   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks)
+#   afterwards again: -e el_after_only=true (a host already on 9: leftovers, keys, configuration review, checks),
+#       -e el_config_diff=<file>,… (each against its .rpmnew/.rpmsave, credential values redacted)
 #
 # --check (the guard lets it run without asking) is the pre-flight only, changing nothing on the host but the dnf
 # metadata cache: Rocky or AlmaLinux 8 (RHEL refused), target_release 9, free space on / and /var (in a container
-# what the conflict test's download and the packages' growth need plus a margin, 25 %, at least 500 MB; else, or
-# when dist_upgrade_min_free_mb is set, that flat figure, default 3000 MB), the current release fully patched
+# what the conflict test's download and the packages' growth need plus a margin, 25 %, at least 500 MB; a VM: the
+# file system of /var/lib/leapp 1.5 × the installed packages, at least 6000 MB; else, or when
+# dist_upgrade_min_free_mb is set, that flat figure, default 3000 MB), the current release fully patched
 # (patch-linux.yml first), `dnf check`, `sshd -t`, no version locks, tar and gzip (the backup). In a container also: the enabled module
 # streams, each mapped to EL9 (GitHub issue #266): the same stream when EL9 still supports it (enabled again
 # after the reset; support dates from the skill's support-dates.json, needs hm_scripts), else refused with the
@@ -35,7 +37,10 @@
 # against the EL9 repositories only, in a temporary root with a copy of the rpm database and the module streams
 # the run will have (deleted afterwards): the depsolve (`dnf --assumeno
 # distro-sync`, iptables-legacy excluded so iptables stays on nft), and, as the depsolve can't see file conflicts,
-# a download of the set and `rpm --test` (el_conflict_test). It refuses depsolve problems, unknown file conflicts,
+# a download of the set and `rpm --test` (el_conflict_test) with the signatures of third-party packages checked
+# against the keys their repository lists; downgrades listed, and a vendor's EL9 release package compared with its
+# EL8 repository sections. It refuses depsolve problems, unknown file conflicts, packages their repository's keys
+# don't verify, enabled repository sections the vendor's EL9 release package dropped (el_disable_repos),
 # removals matching autoremove_protect, removals of packages installed from a repository other than the
 # distribution's (EPEL, third-party: no EL9 build of them there), and SHA-1 signed packages the transaction leaves
 # as they are (EL9's rpm skips their headers: rpm and dnf no longer see them). el_allow_remove accepts one after a
@@ -48,8 +53,9 @@
 # kept or chosen streams enabled again, the conflicting packages removed, the release/repos/gpg-keys packages and epel-release swapped, repositories
 # rewritten, CRB on) and `dnf --allowerasing distro-sync` from a script in the transient unit hm-dist-upgrade (log
 # /var/log/hm-dist-upgrade.log, truncated each run), watched without Python and through SSH failing while the
-# libraries change (tasks/el-upgrade-wait.yml), then rpm --rebuilddb. A failed transaction test changes nothing:
-# fix it and run again, the run resumes after the swap. The VM run (leapp_upgrade=true): snapshot, backup,
+# libraries change (tasks/el-upgrade-wait.yml), then rpm --rebuilddb and the compat packages. A failed transaction
+# test changes nothing: fix it and run again, the run resumes after the swap. A failure after distro-sync leaves the
+# host on 9, not restarted (/run/hm-dist-upgrade.synced): the next run resumes there. The VM run (leapp_upgrade=true): snapshot, backup,
 # `leapp upgrade`, the reboot into the upgrade (leapp_reboot_timeout, default 5400 s).
 #
 # After either (or el_after_only=true; no space or pending-update check then): the module streams and the versions
@@ -101,13 +107,23 @@
       failed_when: false
       check_mode: false
 
+    # the sync script marks distro-sync done in /run (emptied by the restart): a failure after it (rpm --rebuilddb,
+    # the compat packages) leaves a host on 9 that was not restarted, and the run resumes there (GitHub issue #266)
+    - name: Stopped after distro-sync, before the restart? (/run/hm-dist-upgrade.synced)
+      ansible.builtin.command: test -e /run/hm-dist-upgrade.synced
+      register: hm_synced
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Where the host stands
       ansible.builtin.set_fact:
         hm_el_vendor: "{{ hm_el_vendors[ansible_facts.distribution] | default('') }}"
         hm_el_from: '8'
         hm_el_state: >-
           {{ 'el8' if ansible_facts.distribution_major_version | default('') == '8'
-             else ('swapped' if '.el8' in hm_glibc.stdout | default('') else 'done') }}
+             else ('swapped' if '.el8' in hm_glibc.stdout | default('')
+             else ('synced' if hm_synced.rc == 0 else 'done')) }}
         hm_el_method: >-
           {{ 'distro-sync' if ansible_facts.virtualization_type | default('') == 'lxc'
              and ansible_facts.virtualization_role | default('') == 'guest' else 'leapp' }}
@@ -145,7 +161,7 @@
           - ansible_facts.distribution_major_version | default('') in ['8', '9']
           - hm_el_state != 'done' or el_after_only | default(false) | bool
           - hm_el_state == 'done' or not el_after_only | default(false) | bool
-          - hm_el_state != 'swapped' or hm_el_method == 'distro-sync'
+          - hm_el_state not in ['swapped', 'synced'] or hm_el_method == 'distro-sync'
         fail_msg: >-
           {{ inventory_hostname }}: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}{{
           (" — RHEL (subscription repositories) is not covered: use Red Hat's leapp with the subscription")
@@ -154,6 +170,8 @@
             if hm_el_vendor | length == 0
           else (' — target_release 9 only (8 → 9)') if target_release | string != '9'
           else (' — already on 9: -e el_after_only=true runs the steps after the upgrade again') if hm_el_state == 'done'
+          else (' — distro-sync finished but the steps after it did not, and it was not restarted: run without '
+                ~ 'el_after_only, the run resumes there') if el_after_only | default(false) | bool and hm_el_state == 'synced'
           else (' — el_after_only is for a host already on 9') if el_after_only | default(false) | bool
           else (' — half upgraded (release packages of 9, packages of 8) but not a container') }}
 
@@ -162,7 +180,7 @@
       register: hm_df
       changed_when: false
       check_mode: false
-      when: hm_el_state != 'done'
+      when: hm_el_state not in ['done', 'synced']
 
     # leapp's own packages don't count: the run installs the leapp build that reads the vendor's data, not always the
     # newest (GitHub issue #266)
@@ -202,7 +220,7 @@
       register: hm_el_resolver
       changed_when: false
       check_mode: false
-      when: hm_el_method == 'distro-sync' and hm_el_state != 'done' and hm_el_stop | length > 0
+      when: hm_el_method == 'distro-sync' and hm_el_state in ['el8', 'swapped'] and hm_el_stop | length > 0
 
     # PostgreSQL's text indexes follow glibc's collation (2.28 → 2.34), MariaDB's system tables its version: the
     # Ready message says what the run and the user do about them (GitHub issue #266)
@@ -212,7 +230,7 @@
       register: hm_el_db
       changed_when: false
       check_mode: false
-      when: hm_el_state != 'done'
+      when: hm_el_state not in ['done', 'synced']
 
     # tasks/el-backup.yml runs after the snapshot: a minimal container image has no tar (GitHub issue #266)
     - name: Tools the backup needs (tar, gzip)
@@ -220,7 +238,7 @@
       register: hm_el_tools
       changed_when: false
       check_mode: false
-      when: hm_el_state != 'done'
+      when: hm_el_state not in ['done', 'synced']
 
     - name: sshd configuration (sshd -t)
       ansible.builtin.command: sshd -t
@@ -229,8 +247,16 @@
       failed_when: false
       check_mode: false
 
-    - name: Container (dnf distro-sync)
+    # also on a synced host: the compat packages the resumed run installs
+    - name: Packages needing a library EL9 dropped
+      ansible.builtin.script: tasks/el-upgrade.sh vendor
+      register: hm_vendor
+      changed_when: false
+      check_mode: false
       when: hm_el_method == 'distro-sync' and hm_el_state != 'done'
+
+    - name: Container (dnf distro-sync)
+      when: hm_el_method == 'distro-sync' and hm_el_state in ['el8', 'swapped']
       block:
         - name: Enabled module streams
           ansible.builtin.script: tasks/el-upgrade.sh modules
@@ -254,12 +280,6 @@
         - name: Known file conflicts (python39 stack, iptables-ebtables)
           ansible.builtin.script: tasks/el-upgrade.sh conflicts
           register: hm_conflicts
-          changed_when: false
-          check_mode: false
-
-        - name: Packages needing a library EL9 dropped
-          ansible.builtin.script: tasks/el-upgrade.sh vendor
-          register: hm_vendor
           changed_when: false
           check_mode: false
 
@@ -306,6 +326,14 @@
         - name: The last leapp report
           ansible.builtin.include_tasks: tasks/leapp-report.yml
 
+        # leapp builds its target userspace in /var/lib/leapp (with the downloaded packages) and then runs the RPM
+        # transaction: about 1.5 × the installed packages (GitHub issue #266: 4.7 GB free on / was 628 MB short)
+        - name: Size of the installed packages (MB; leapp's space need)
+          ansible.builtin.shell: rpm -qa --qf '%{SIZE}\n' 2>/dev/null | awk '{ s += $1 } END { printf "%d", s / 1048576 }'
+          register: hm_el_installed_mb
+          changed_when: false
+          check_mode: false
+
     - name: Findings
       ansible.builtin.set_fact:
         hm_el_repos: "{{ hm_repos.stdout_lines | default([]) | select | map('split', '\t') | list }}"
@@ -322,6 +350,11 @@
         hm_el_streams: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^stream\t') | map('split', '\t') | list }}"
         # space TAB download MB TAB installed size change MB (the conflict test)
         hm_el_space: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^space\t') | map('split', '\t') | first | default([]) }}"
+        # downgrade TAB pkg TAB from TAB to TAB repo; gpgfail TAB pkg TAB repo TAB key TAB listed keys; relrepo TAB
+        # release package TAB section TAB gone|new|none TAB installed from it (GitHub issue #266)
+        hm_el_downgrades: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^downgrade\t') | map('split', '\t') | list }}"
+        hm_el_gpgfail: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^gpgfail\t') | map('split', '\t') | list }}"
+        hm_el_relrepo: "{{ hm_dryrun.stdout_lines | default([]) | select('match', '^relrepo\t') | map('split', '\t') | list }}"
         hm_el_legacy_net: "{{ hm_netsvc.stdout | default('') is search('(?m)^network enabled$') }}"
         hm_el_nm: "{{ hm_netsvc.stdout | default('') is search('(?m)^NetworkManager enabled$') }}"
 
@@ -378,8 +411,14 @@
           {%- for line in hm_df.stdout_lines | default([]) if line.split() | length >= 6 -%}
             {%- set _ = ms.append(line.split()[5]) -%}
           {%- endfor -%}
+          {#- leapp: its userspace and the transaction on the file system that holds /var/lib/leapp -#}
+          {%- set leapp_fs = '/var' if '/var' in ms else '/' -%}
+          {%- set leapp_mb = (hm_el_installed_mb.stdout | default('0') | int * 1.5) | round(0, 'ceil') | int -%}
           {%- for m in ms | unique -%}
-            {%- if dist_upgrade_min_free_mb is defined or hm_el_space | length < 3 -%}
+            {%- if hm_el_method == 'leapp' and dist_upgrade_min_free_mb is not defined and m == leapp_fs -%}
+              {%- set _ = out.update({m: [[6000, leapp_mb] | max, 'leapp: installed packages '
+                                          ~ hm_el_installed_mb.stdout | default('?') ~ ' MB × 1.5, at least 6000']}) -%}
+            {%- elif dist_upgrade_min_free_mb is defined or hm_el_space | length < 3 -%}
               {%- set _ = out.update({m: [dist_upgrade_min_free_mb | default(3000) | int, 'flat']}) -%}
             {%- else -%}
               {%- set dl = hm_el_space[1] | int if m == '/var' or '/var' not in ms else 0 -%}
@@ -446,7 +485,7 @@
           {%- if hm_sshd.rc != 0 -%}
             {%- set _ = out.append('sshd -t fails: ' ~ (hm_sshd.stderr | trim | truncate(200))) -%}
           {%- endif -%}
-          {%- if hm_el_method == 'distro-sync' and hm_el_state != 'done' -%}
+          {%- if hm_el_method == 'distro-sync' and hm_el_state in ['el8', 'swapped'] -%}
             {%- if hm_el_python39 | length > 2 and hm_el_python39[2] != 'removable' -%}
               {%- set _ = out.append('the EL8 python39 stack conflicts with EL9 python3 (same files) and is ' ~ hm_el_python39[2]
                                      ~ ': remove or replace that first') -%}
@@ -471,6 +510,25 @@
             {%- if hm_el_conflicts | length > 0 -%}
               {%- set _ = out.append('file conflicts the transaction test would stop on (installed package, EL9 package): '
                                      ~ hm_el_conflicts | join(', ') ~ ' — remove or replace the installed one first') -%}
+            {%- endif -%}
+            {%- if hm_el_gpgfail | length > 0 -%}
+              {%- set _ = out.append('packages their repository\'s keys do not verify, so distro-sync would stop at "GPG check '
+                                     ~ 'FAILED": ' ~ hm_el_gpgfail | map('join', ' ') | map('regex_replace', '^gpgfail (\\S+) (\\S+) (\\S+) (\\S+)$',
+                                     '\\1 from \\2 (signed with \\3, the repository lists \\4)') | join(', ')
+                                     ~ ' — point the repository to the one that has these builds with its key (the vendor\'s EL9 '
+                                     ~ 'release package names it), or -e el_disable_repos=<id>') -%}
+            {%- endif -%}
+            {%- set gone = hm_el_relrepo | selectattr(3, 'equalto', 'gone') | rejectattr(2, 'in', hm_el_disable) | list -%}
+            {%- if gone | length > 0 -%}
+              {%- set _ = out.append('repositories the vendor\'s EL9 release package no longer has: '
+                                     ~ gone | map('join', ' ') | map('regex_replace', '^relrepo (\\S+) (\\S+) gone (\\S+)$',
+                                     '\\2 (not in \\1 el9; installed from it: \\3)') | join(', ')
+                                     ~ ' — any dnf install from them fails on EL9: -e el_disable_repos='
+                                     ~ gone | map(attribute=2) | unique | join(',') ~ ' (what came from it stays at its EL8 build'
+                                     ~ ' until the repository with its EL9 build is set up'
+                                     ~ ((', e.g. ' ~ hm_el_relrepo | selectattr(3, 'equalto', 'new') | map(attribute=2) | unique
+                                         | join(', ') ~ ' of the EL9 package') if hm_el_relrepo | selectattr(3, 'equalto', 'new') | list
+                                        else '') ~ ')') -%}
             {%- endif -%}
             {%- if hm_el_netscripts == 'risky' -%}
               {%- set _ = out.append('the upgrade removes network-scripts (EL9 has none), and ' ~ ('the legacy network '
@@ -610,8 +668,21 @@
           gpg_keys_to_remove: "{{ hm_el_keys | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
           dry_run: >-
             {{ ('ok' if hm_el_dry_ok else 'failed') ~ (', ' ~ hm_el_download if hm_el_download else '')
-               if hm_el_method == 'distro-sync' and hm_el_state != 'done' else 'none' }}
+               if hm_el_method == 'distro-sync' and hm_el_state in ['el8', 'swapped'] else 'none' }}
           removes: "{{ hm_el_removes }}"
+          downgrades: >-
+            {{ hm_el_downgrades | map('join', ' ') | map('regex_replace', '^downgrade (\S+) (\S*) (\S*) (\S*)$', '\1 \2 → \3 (\4)')
+               | list }}
+          release_package_repositories: >-
+            {{ hm_el_relrepo | map('join', ' ') | map('regex_replace', '^relrepo (\S+) (\S+) gone (\S+)$',
+                                                     '\2: not in \1 el9; installed from it: \3')
+               | map('regex_replace', '^relrepo (\S+) (\S+) new -$', '\2: new in \1 el9')
+               | map('regex_replace', '^relrepo (\S+) - none -$', '\1: no EL9 build found to compare with') | list }}
+          signatures: >-
+            {{ (hm_el_gpgfail | length ~ ' packages their repository\'s keys do not verify (see the findings)') if hm_el_gpgfail
+               else 'checked (third-party repositories, with the conflict test)' if hm_el_download is search('ok')
+               else 'not checked (no download: el_conflict_test=false)' if hm_el_method == 'distro-sync' and hm_el_state in ['el8', 'swapped']
+               else 'n/a' }}
           removes_from_other_repositories: "{{ hm_el_foreign | map('join', ' ') | map('regex_replace', '^foreign ', '') | list }}"
           sha1_signed_left_as_they_are: "{{ hm_el_hidden | map('join', ' ') | map('regex_replace', '^hidden ', '') | list }}"
           removed_before_the_upgrade: "{{ hm_el_hidden_rm }}"
@@ -635,7 +706,7 @@
         that: hm_scripts is defined
         fail_msg: "Pass -e hm_scripts=<skill dir>/scripts for the snapshot (or -e snapshot=false: the user's yes)."
       run_once: true
-      when: snapshot | default(true) | bool and hm_el_state != 'done'
+      when: snapshot | default(true) | bool and hm_el_state not in ['done', 'synced']
 
     - name: Can it be snapshotted? (pve_snapshot.py / lxd_snapshot.py check, read-only)
       ansible.builtin.command:
@@ -650,7 +721,7 @@
       become: false
       changed_when: false
       check_mode: false
-      when: snapshot | default(true) | bool and hm_el_state != 'done'
+      when: snapshot | default(true) | bool and hm_el_state not in ['done', 'synced']
 
     - name: Ready
       ansible.builtin.debug:
@@ -658,6 +729,7 @@
           {{ inventory_hostname }}: {{ ('on ' ~ target_release ~ ', the steps after the upgrade') if hm_el_state == 'done'
           else 'EL8 → ' ~ target_release }} ready ({{ hm_el_method }}){{
           ', resumes after the swap' if hm_el_state == 'swapped' else '' }}{{
+          ', resumes after distro-sync (rpm database, compat packages, restart)' if hm_el_state == 'synced' else '' }}{{
           ' (check mode: nothing changed)' if ansible_check_mode else '' }}.{{
           (' PostgreSQL: the new glibc changes its collation version, so text indexes need rebuilding after the run:'
            ~ ' the report lists the databases; -e el_pg_reindex=true runs reindexdb --all (it locks each index while'
@@ -691,25 +763,55 @@
       ansible.builtin.set_fact:
         snapshot_name: "{{ snapshot_name | default('predistupgrade-' ~ now().strftime('%Y%m%d')) }}"
         hm_backup: "/root/hm-dist-upgrade-el{{ hm_el_from }}-{{ now().strftime('%Y%m%d-%H%M') }}"
+      when: hm_el_state != 'synced'   # resumed: the after-steps take the newest backup, the one of the first run
+
+    # a host synced but not restarted (a step after distro-sync failed; GitHub issue #266): the steps after
+    # distro-sync again, then the restart and the after-steps as in a full run
+    - name: Resume after distro-sync (rpm --rebuilddb, compat packages; /var/log/hm-dist-upgrade.log)
+      when: hm_el_state == 'synced'
+      block:
+        - name: The steps after distro-sync
+          ansible.builtin.script: >-
+            tasks/el-upgrade.sh finish {{ target_release }} /var/log/hm-dist-upgrade.log {{ hm_el_compat | map('quote') | join(' ') }}
+          register: hm_el_finish
+      rescue:
+        - name: What failed
+          ansible.builtin.command: grep '^homelab-manager:' /var/log/hm-dist-upgrade.log
+          register: hm_el_steps
+          changed_when: false
+          failed_when: false
+
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }} is on {{ target_release }} (distro-sync finished) but not restarted, and the step
+              after it failed again: {{ hm_el_steps.stdout_lines | default([]) | select('match', '^homelab-manager: failed ')
+              | map('regex_replace', '^homelab-manager: failed ', '') | last | default('see the log') }}
+              (/var/log/hm-dist-upgrade.log). Fix it on the host and run the playbook again (it resumes there), or roll
+              back to the snapshot of the first run.
 
     - name: Failed systemd units before the upgrade
       ansible.builtin.include_tasks: tasks/failed-units.yml
       vars:
         failed_units_phase: before
+      when: hm_el_state != 'synced'
 
     - name: Listening ports before the upgrade
       ansible.builtin.include_tasks: tasks/el-ports.yml
       vars:
         hm_el_ports_phase: before
+      when: hm_el_state != 'synced'
 
     - name: systemd units before the upgrade (next to the backup; before stop_services)
       ansible.builtin.include_tasks: tasks/units-state.yml
       vars:
         units_phase: before
         hm_units_file: "{{ hm_backup }}.units"
+      when: hm_el_state != 'synced'
 
     # a failure after stop_services must not leave them stopped (GitHub issue #266)
     - name: Stop the data services, snapshot, back up, prepare (a failure starts the services again)
+      when: hm_el_state != 'synced'
       block:
         - name: Stop the data services (stop_services) for a consistent snapshot
           ansible.builtin.systemd_service:
@@ -765,52 +867,73 @@
               {{ ansible_failed_result.msg | default('the step failed') | trim }}{{
               ' The stopped services (' ~ hm_el_stop | join(', ') ~ ') were started again.' if hm_el_stop else '' }}
 
-    - name: The upgrade script (a file run by the transient unit, no inline shell)
-      ansible.builtin.copy:
-        src: tasks/el-upgrade.sh
-        dest: /root/hm-el-upgrade.sh
-        mode: "0700"
+    - name: The upgrade in the transient unit
+      when: hm_el_state != 'synced'
+      block:
+        - name: The upgrade script (a file run by the transient unit, no inline shell)
+          ansible.builtin.copy:
+            src: tasks/el-upgrade.sh
+            dest: /root/hm-el-upgrade.sh
+            mode: "0700"
 
-    - name: No earlier upgrade unit left
-      ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
-      changed_when: false
-      failed_when: false
+        - name: No earlier upgrade unit left
+          ansible.builtin.command: systemctl reset-failed hm-dist-upgrade
+          changed_when: false
+          failed_when: false
 
-    # A transient unit: SSH fails mid-transaction (a new bash against the old glibc); the unit keeps running.
-    # systemd-run returns once it started (a simple service); the next task waits for it.
-    - name: Upgrade to {{ target_release }} (dnf distro-sync; /var/log/hm-dist-upgrade.log)
-      ansible.builtin.command:
-        argv: >-
-          {{ ['systemd-run', '--unit=hm-dist-upgrade', '--description=homelab-manager EL release upgrade',
-              '/bin/sh', '/root/hm-el-upgrade.sh', 'sync', target_release | string, '/var/log/hm-dist-upgrade.log']
-             + hm_el_compat }}
+        # A transient unit: SSH fails mid-transaction (a new bash against the old glibc); the unit keeps running.
+        # systemd-run returns once it started (a simple service); the next task waits for it.
+        - name: Upgrade to {{ target_release }} (dnf distro-sync; /var/log/hm-dist-upgrade.log)
+          ansible.builtin.command:
+            argv: >-
+              {{ ['systemd-run', '--unit=hm-dist-upgrade', '--description=homelab-manager EL release upgrade',
+                  '/bin/sh', '/root/hm-el-upgrade.sh', 'sync', target_release | string, '/var/log/hm-dist-upgrade.log']
+                 + hm_el_compat }}
 
-    - name: Start waiting
-      ansible.builtin.set_fact:
-        hm_el_round: 0
-        hm_el_waited: false
+        - name: Start waiting
+          ansible.builtin.set_fact:
+            hm_el_round: 0
+            hm_el_waited: false
 
-    - name: Wait for the upgrade (up to dist_upgrade_timeout, default 5400 s; SSH may fail meanwhile)
-      ansible.builtin.include_tasks: tasks/el-upgrade-wait.yml
+        - name: Wait for the upgrade (up to dist_upgrade_timeout, default 5400 s; SSH may fail meanwhile)
+          ansible.builtin.include_tasks: tasks/el-upgrade-wait.yml
 
-    - name: The upgrade succeeded
-      ansible.builtin.assert:
-        that:
-          - hm_el_waited | default(false)
-          - "'Result=success' in hm_el_unit.stdout_lines | map('trim')"
-        fail_msg: >-
-          The upgrade to {{ target_release }} {{ 'failed (' ~ (hm_el_unit.stdout_lines | default([]) | map('trim') | join(' '))
-          ~ ')' if hm_el_waited | default(false) else 'could not be watched (SSH did not come back)' }}: see
-          /var/log/hm-dist-upgrade.log on {{ inventory_hostname }} (from the Proxmox node: pct exec <vmid> -- tail -n 30
-          /var/log/hm-dist-upgrade.log). A "Transaction test error" changed nothing: remove or replace the
-          conflicting package and run the playbook again (it resumes after the swap). Not rebooted; the snapshot
-          {{ snapshot_name if snapshot | bool else '(none taken)' }} is there to roll back to.{{ ' The stopped services ('
-          ~ hm_el_stop | join(', ') ~ ') are still stopped: start them once it is fixed or rolled back.' if hm_el_stop else '' }}
+        # the log's step lines (GitHub issue #266): after "distro-sync finished" the host is already on 9
+        - name: How far the upgrade got
+          ansible.builtin.raw: grep '^homelab-manager:' /var/log/hm-dist-upgrade.log 2>/dev/null; true
+          register: hm_el_steps
+          changed_when: false
+          failed_when: false
+          ignore_unreachable: true
 
-    - name: Forget the finished unit
-      ansible.builtin.raw: systemctl reset-failed hm-dist-upgrade
-      changed_when: false
-      failed_when: false
+        - name: The upgrade succeeded
+          ansible.builtin.assert:
+            that:
+              - hm_el_waited | default(false)
+              - "'Result=success' in hm_el_unit.stdout_lines | map('trim')"
+            fail_msg: >-
+              {%- set steps = hm_el_steps.stdout_lines | default([]) | map('trim') | list -%}
+              {%- set failed = steps | select('match', '^homelab-manager: failed ') | map('regex_replace', '^homelab-manager: failed ', '') | list -%}
+              The upgrade to {{ target_release }} {{ 'failed (' ~ (hm_el_unit.stdout_lines | default([]) | map('trim') | join(' '))
+              ~ ')' if hm_el_waited | default(false) else 'could not be watched (SSH did not come back)' }}: see
+              /var/log/hm-dist-upgrade.log on {{ inventory_hostname }} (from the Proxmox node: pct exec <vmid> -- tail -n 30
+              /var/log/hm-dist-upgrade.log).
+              {%- if steps | select('match', '^homelab-manager: distro-sync finished') | list %}
+              distro-sync finished, so the host is on {{ target_release }} but not restarted; the step after it failed:
+              {{ failed | last | default('see the log') }}. Fix that on the host and run the playbook again: it resumes there
+              (rpm database, compat packages, restart, the after-steps). Rolling back to the snapshot
+              {{ snapshot_name if snapshot | bool else '(none taken)' }} is the other way.
+              {%- else %}
+              A "Transaction test error" changed nothing: remove or replace the conflicting package and run the playbook
+              again (it resumes after the swap). Not rebooted; the snapshot {{ snapshot_name if snapshot | bool else
+              '(none taken)' }} is there to roll back to.
+              {%- endif %}{{ ' The stopped services (' ~ hm_el_stop | join(', ') ~ ') are still stopped: start them once it is fixed or rolled back.'
+              if hm_el_stop else '' }}
+
+        - name: Forget the finished unit
+          ansible.builtin.raw: systemctl reset-failed hm-dist-upgrade
+          changed_when: false
+          failed_when: false
 
     - name: Python for Ansible after the upgrade
       ansible.builtin.include_tasks: tasks/el-python.yml
@@ -826,8 +949,8 @@
         that: hm_rpmdb.rc == 0
         fail_msg: >-
           rpm --rebuilddb failed (/var/log/hm-dist-upgrade.log): the EL8 database is read-only for EL9's rpm. Run
-          `rpm --rebuilddb` on {{ inventory_hostname }} and follow its hint, then run the playbook with
-          -e el_after_only=true.
+          `rpm --rebuilddb` on {{ inventory_hostname }} and follow its hint, then run the playbook again (it resumes:
+          compat packages, restart, the after-steps).
 
     - name: Facts after the upgrade
       ansible.builtin.setup:
@@ -952,12 +1075,18 @@
           {%- set w = hm_leapp_pkgs.stdout_lines | last | split -%}
           leapp-upgrade {{ w[1] }} (repository mapping format {{ w[2] }})
 
-    - name: Answers for leapp (leapp_answers)
-      ansible.builtin.command:
-        argv: [leapp, answer, --section, "{{ item }}"]
-      loop: "{{ (hm_ans.split(',') if hm_ans is string else hm_ans) | map('trim') | select | list }}"
+    - name: The answers given
+      ansible.builtin.set_fact:
+        hm_leapp_answers: "{{ (hm_ans.split(',') if hm_ans is string else hm_ans) | map('trim') | select | list }}"
       vars:
         hm_ans: "{{ leapp_answers | default('', true) }}"
+
+    # --add: without it leapp only fills in sections of an answer file the first preupgrade writes, so on a fresh host
+    # the answer was silently dropped (GitHub issue #266); with it the section goes to answerfile.userchoices
+    - name: Answers for leapp (leapp_answers)
+      ansible.builtin.command:
+        argv: [leapp, answer, --add, --section, "{{ item }}"]
+      loop: "{{ hm_leapp_answers }}"
 
     - name: Before the upgrade itself
       when: hm_leapp_phase == 'upgrade'
@@ -1082,7 +1211,10 @@
           next: >-
             {{ 'leapp did not finish its checks (an error stopped them, so the inhibitors may be incomplete): fix the errors and run again.'
                if hm_leapp_errors | length > 0 else
-               'Fix each inhibitor (or answer it: -e leapp_answers=<section.key=value>) and run again.'
+               ('Fix each inhibitor (or answer it: -e leapp_answers=<section.key=value>) and run again.'
+                ~ (' The answers ' ~ hm_leapp_answers | join(', ') ~ ' were given but leapp still misses answers: check '
+                   ~ '/var/log/leapp/answerfile.userchoices and the section names in the inhibitor'
+                   if hm_leapp_answers and hm_leapp_inhibitors | select('search', 'Missing required answers') | list else ''))
                if hm_leapp_inhibitors | length > 0 else
                "No inhibitors: after the user's yes, run again with -e leapp_upgrade=true." }}
       when: hm_leapp_phase == 'preupgrade'
@@ -1115,7 +1247,13 @@
         fail_msg: >-
           leapp upgrade stopped ({{ hm_el_unit.stdout_lines | default([]) | map('trim') | join(' ') }}){{
           ': ' ~ (hm_leapp_errors + hm_leapp_inhibitors) | join(' | ') if hm_leapp_errors + hm_leapp_inhibitors else '' }}. Nothing was upgraded and the VM was
-          not rebooted: see /var/log/leapp/leapp-report.txt and /var/log/hm-dist-upgrade.log.
+          not rebooted: see /var/log/leapp/leapp-report.txt and /var/log/hm-dist-upgrade.log.{{
+          (' leapp found too little space (its target userspace in /var/lib/leapp and the transaction): free space or'
+           ~ ' grow the file system, run the pre-upgrade check again (without -e leapp_upgrade=true), then upgrade with'
+           ~ ' a new -e snapshot_name=<name> (the snapshot ' ~ (snapshot_name if snapshot | bool else '-') ~ ' of this run'
+           ~ ' stays: remove it with the user\'s yes, or keep it to roll back to).')
+          if (hm_leapp_errors + hm_leapp_inhibitors + hm_leapp_high) | select('search', '(?i)not enough space|more space needed|disk requirements') | list
+          else '' }}
 
     # leapp boots into its upgrade initramfs, runs the transaction there (no SSH) and boots EL9.
     - name: Reboot into the upgrade (up to leapp_reboot_timeout, default 5400 s)
@@ -1633,6 +1771,17 @@
       register: hm_review
       changed_when: false
 
+    # a plain diff of a file with credentials prints them (GitHub issue #266: pgbackrest.conf's S3 key): this one
+    # shows each file against its .rpmnew/.rpmsave with their values replaced by <redacted>
+    - name: Configuration files compared, credential values redacted (el_config_diff=<file>,…)
+      ansible.builtin.script: tasks/el-upgrade.sh rdiff {{ hm_el_diff_files | map('quote') | join(' ') }}
+      register: hm_el_rdiff
+      changed_when: false
+      when: hm_el_diff_files | length > 0
+      vars:
+        hm_el_diff_files: "{{ (hm_cd.split(',') if hm_cd is string else hm_cd) | map('trim') | select | list }}"
+        hm_cd: "{{ el_config_diff | default('', true) }}"
+
     - name: Start the stopped data services (no restart)
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -1718,11 +1867,26 @@
       register: hm_el_pg
       changed_when: hm_el_pg.stdout is match('reindexed')
 
+    # el_after_only, or a resumed run: no list from this run, so the units file saved next to the backup says what
+    # had failed before the upgrade (GitHub issue #266: failures from before reported as new)
+    - name: Failed units before the upgrade, from the backup's units file
+      ansible.builtin.command: awk '$1 == "unit" && $4 == "failed" { print $2 }' {{ (hm_el_backup_base ~ '.units') | quote }}
+      register: hm_el_failed_file
+      changed_when: false
+      failed_when: false
+      when: hm_failed_before is not defined and hm_el_backup_base | length > 0
+
+    - name: What to compare the failed units with
+      ansible.builtin.set_fact:
+        hm_failed_before: "{{ hm_el_failed_file.stdout_lines | default([]) | select | list }}"
+        hm_el_failed_compared: "{{ hm_el_failed_file.rc | default(1) == 0 }}"
+      when: hm_failed_before is not defined
+
     - name: Failed systemd units after the upgrade
       ansible.builtin.include_tasks: tasks/failed-units.yml
       vars:
         failed_units_phase: after
-        failed_units_mode: "{{ 'report' if hm_el_state == 'done' else 'fail' }}"
+        failed_units_mode: "{{ 'report' if hm_el_state == 'done' or not hm_el_failed_compared | default(true) else 'fail' }}"
 
     - name: Listening ports after the upgrade
       ansible.builtin.include_tasks: tasks/el-ports.yml
@@ -1766,15 +1930,19 @@
                if hm_el_removed is not skipped else 'not compared: no backup of this upgrade' }}
           gpg_keys_to_check: "{{ hm_keys_after.stdout_lines | select | map('split', '\t') | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
           selinux: >-
-            {%- set w = hm_el_selinux.stdout.split() -%}
-            {%- set f = (hm_el_selinux_fixed.stdout | default('')).split() -%}
+            {%- set w = (hm_el_selinux.stdout_lines | first | default('')).split() -%}
+            {%- set f = (hm_el_selinux_fixed.stdout_lines | default([]) | first | default('')).split() -%}
+            {%- set leapp = ((f if f[:1] == ['restored'] else w)[-1] | default('0')) if (f + w) else '0' -%}
+            {%- set ign = (' (' ~ leapp ~ " of leapp's own, from its last step on the first boot, left out)") if leapp not in ['0', ''] else '' -%}
             {%- if f[:1] == ['restored'] -%}
-            enforcing again (leapp had set {{ f[1] }}; no SELinux denials since boot)
+            enforcing again (leapp had set {{ f[1] }}; no SELinux denials since boot{{ ign }})
             {%- elif w[:1] == ['permissive'] -%}
             {{ w[1] }} now, config {{ w[2] }}: enforcing before the upgrade (leapp sets permissive).
-            {{ ('No denials since boot: el_cleanup=true sets it back to enforcing.' if w[3] == '0' else
-                (w[3] ~ ' denials since boot (ausearch -m AVC,USER_AVC -ts boot): fix them, then el_cleanup=true sets it back.')
-                if w[3] != '?' else 'ausearch is missing (audit): check the audit log, then set enforcing by hand.') }}
+            {{ ('No denials since boot' ~ ign ~ ': el_cleanup=true sets it back to enforcing.') if w[3] == '0' else
+                (w[3] ~ ' denials since boot' ~ ign ~ ', by process, source and target context and class: '
+                 ~ hm_el_selinux.stdout_lines[1:] | map('regex_replace', '^denial (\S+) (.*)$', '\2 (\1×)') | join('; ')
+                 ~ '. Fix them (or judge them harmless and setenforce 1 by hand), then el_cleanup=true sets it back.')
+                if w[3] != '?' else 'ausearch is missing (audit): check the audit log, then set enforcing by hand.' }}
             {%- else -%}
             as before the upgrade
             {%- endif -%}
@@ -1797,10 +1965,13 @@
                 ~ ': el_cleanup=true takes them out (and removes the packages)')
                if hm_leapp_exclude.stdout | trim else 'no leapp packages excluded' }}
           review_config: >-
-            {{ hm_review.stdout_lines | select
-               | reject('in', hm_settled.stdout_lines | default([]) | select('match', '^took ')
-                              | map('split') | map(attribute=1) | map('regex_replace', '$', '.rpmsave') | list)
-               | list }}
+            {%- set out = hm_review.stdout_lines | select
+                  | reject('in', hm_settled.stdout_lines | default([]) | select('match', '^took ')
+                                 | map('split') | map(attribute=1) | map('regex_replace', '$', '.rpmsave') | list)
+                  | list -%}
+            {{ out + (['(holds credentials): compare with -e el_config_diff=<file>,… (values redacted), never a plain diff']
+                      if out | select('search', '[(]holds credentials[)]') | list else []) }}
+          config_diff: "{{ hm_el_rdiff.stdout_lines if hm_el_rdiff is not skipped else 'none asked (el_config_diff=<file>,…)' }}"
           rpmnew_settled: >-
             {{ (hm_settled if hm_settled is not skipped else hm_settle).stdout_lines | select
                | map('regex_replace', '^take (.*)$', '\1 — el_cleanup=true puts the EL9 file in place')
@@ -1891,7 +2062,10 @@
           ports_renamed: "{{ hm_el_ports_renamed | default([]) }}"   # the same socket, another process name
           databases: "{{ ([('mariadb: ' ~ hm_el_mariadb.stdout) if hm_el_mariadb.stdout | default('') else '']
                           + [('postgresql: ' ~ hm_el_pg.stdout) if hm_el_pg.stdout | default('') else '']) | select | list }}"
-          failed_units: "{{ hm_failed_units_msg | default('') or 'none new' }}"
+          failed_units: >-
+            {{ (hm_failed_units_msg | default('') or 'none new') if hm_el_failed_compared | default(true)
+               else ('failed now (not compared: no record of the units before the upgrade): ' ~ hm_new_failed_all | join(', ')
+                     if hm_new_failed_all | default([]) else 'none') }}
           python: "{{ hm_el_python_note | default('') or ansible_facts.python.executable | default('') }}"
           inventory: >-
             {{ ('move ' ~ inventory_hostname ~ ' from group ' ~ hm_el8_groups | join(', ')
