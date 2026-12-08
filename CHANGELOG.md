@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.80.0 — 2026-12-08
 
 Fixes for Rocky Linux and AlmaLinux 8 → 9 upgrades: a run that stopped after distro-sync picks up where it left off,
 the dry run checks package signatures and vanished repositories, and the report after the upgrade is more accurate.
