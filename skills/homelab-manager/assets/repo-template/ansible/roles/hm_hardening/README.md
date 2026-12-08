@@ -12,6 +12,7 @@ With the defaults the role changes nothing.
 | Variable | Default | Meaning |
 |---|---|---|
 | `hm_hardening_fix` | `[]` | Audit findings to fix with sshd lines: `ssh-password-auth`, `ssh-empty-passwords`, `ssh-x11-forwarding` |
+| `hm_hardening_sshd_settings` | `{}` | More sshd settings in the same drop-in, after the fixes: `{Keyword: value}` (booleans become yes/no) |
 | `hm_hardening_os` | `false` | Run `devsec.hardening.os_hardening` (login.defs, PAM, permissions, sysctl, modules, auditd, ...) |
 | `hm_hardening_ssh` | `false` | Run `devsec.hardening.ssh_hardening` (a full sshd_config) |
 | `hm_hardening_os_vars` | `{}` | devsec `os_*` variables over this role's safe base |
@@ -23,6 +24,9 @@ With the defaults the role changes nothing.
 The fixes go into `/etc/ssh/sshd_config.d/01-hm-hardening.conf`, which sshd reads before the other files, so the
 values win (sshd keeps the first value it reads). Without `sshd_config.d` (EL8) the same lines go to the top of
 `sshd_config`. `hm_hardening_fix` works on its own, without `hm_hardening_ssh`.
+`hm_hardening_sshd_settings` adds other keywords to that drop-in, for values that differ from the distribution's
+(e.g. `{MaxAuthTries: 3, LoginGraceTime: 60}`); after a change `sshd -T` must show them, and a keyword one of the
+fixes sets is refused. `PermitRootLogin` stays with `hm_users_root_ssh` (class users).
 
 ## Examples
 

@@ -19,6 +19,10 @@ hm_hardening_ssh_vars: {}
 # other files, so it wins): ssh-password-auth, ssh-empty-passwords, ssh-x11-forwarding. Works without
 # hm_hardening_ssh. The other findings belong to other classes: README.md.
 hm_hardening_fix: []
+# More sshd settings in the same drop-in, after the fixes: {Keyword: value}, e.g. {MaxAuthTries: 3,
+# LoginGraceTime: 60, AddressFamily: inet} (true/false are written yes/no). For values that differ from the
+# distribution's; sshd -T must show them afterwards. A keyword a fix sets is refused (the fix's value wins).
+hm_hardening_sshd_settings: {}
 
 # Setting ids this host keeps as they are: finding ids (ssh-password-auth, ...) and devsec sections (os-pam,
 # os-sysctl, ...: README.md). * and ? match like the audit's accept patterns.

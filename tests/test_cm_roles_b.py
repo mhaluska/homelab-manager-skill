@@ -167,7 +167,8 @@ PLAY = """- hosts: all
   tasks:
     - name: Write the result
       ansible.builtin.copy:
-        content: "{{{{ {{'skip': hm_hardening_skip, 'fixes': hm_hardening_fixes}} | to_json }}}}"
+        content: "{{{{ {{'skip': hm_hardening_skip, 'fixes': hm_hardening_fixes, 'lines': hm_hardening_lines,
+                      'expect': hm_hardening_setting_expect}} | to_json }}}}"
         dest: "{out}"
         mode: "0644"
 """
@@ -212,6 +213,22 @@ class HardeningExceptionTests(unittest.TestCase):
         self.assertIn("ssh-password-auth", out["fixes"])
         out = self.run_vars({"security_audit_accept": ["ssh-*"], "hm_hardening_honor_audit_accept": False})
         self.assertEqual(len(out["fixes"]), 3)
+
+    def test_sshd_settings_follow_the_fixes(self):
+        # more sshd keywords in the same drop-in, after the fix lines (sshd keeps the first value), yes/no for booleans
+        out = self.run_vars({"hm_hardening_fix": ["ssh-empty-passwords"],
+                             "hm_hardening_sshd_settings": {"MaxAuthTries": 3, "AddressFamily": "inet",
+                                                            "AllowTcpForwarding": True, "PermitTunnel": False}})
+        self.assertEqual(out["lines"], ["PermitEmptyPasswords no", "MaxAuthTries 3", "AddressFamily inet",
+                                        "AllowTcpForwarding yes", "PermitTunnel no"])
+        self.assertEqual(out["expect"], {"maxauthtries": "3", "addressfamily": "inet", "allowtcpforwarding": "yes",
+                                         "permittunnel": "no"})
+        self.assertEqual(self.run_vars({})["lines"][:1], ["PasswordAuthentication no"])
+
+    def test_sshd_settings_may_not_repeat_a_fix(self):
+        tasks = (ROLES / "hm_hardening/tasks/main.yml").read_text()
+        self.assertIn("Settings that do not repeat a fix", tasks)
+        self.assertIn("hm_hardening_sshd_settings | length > 0", tasks)
 
 
 if __name__ == "__main__":

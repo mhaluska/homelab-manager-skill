@@ -22,6 +22,8 @@
     hm_hardening_os: true
     hm_hardening_ssh: true
     hm_hardening_fix: [ssh-password-auth, ssh-empty-passwords, ssh-x11-forwarding]
+    # more sshd settings in the drop-in, over devsec's values (devsec sets MaxAuthTries 2, LoginGraceTime 30s)
+    hm_hardening_sshd_settings: {MaxAuthTries: 4, LoginGraceTime: 45}
     # kept on this host: X11 forwarding (also through the audit's accept list) and the devsec PAM section
     hm_hardening_exceptions: [os-pam]
     security_audit_accept: [ssh-x11-*]

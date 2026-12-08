@@ -1,7 +1,9 @@
 # hm_hardening: devsec.hardening os/ssh wrapped so it never locks the managing session out, plus sshd fixes for the
 # security audit's findings. Exceptions (hm_hardening_exceptions and the audit's accept lists) keep a setting as is.
 - name: Hardening
-  when: hm_hardening_os | bool or hm_hardening_ssh | bool or hm_hardening_fix | length > 0
+  when: >-
+    hm_hardening_os | bool or hm_hardening_ssh | bool or hm_hardening_fix | length > 0
+    or hm_hardening_sshd_settings | length > 0
   block:
     - name: Facts
       ansible.builtin.setup:
@@ -30,6 +32,18 @@
       vars:
         hm_hardening_unknown: "{{ hm_hardening_fix | difference(hm_hardening_fix_lines.keys()) }}"
 
+    - name: Settings that do not repeat a fix
+      ansible.builtin.assert:
+        that: hm_hardening_twice | length == 0
+        fail_msg: >-
+          hm_hardening_sshd_settings sets {{ hm_hardening_twice | join(', ') }}, which hm_hardening_fix already sets
+          (the fix's value wins in sshd): drop it from hm_hardening_sshd_settings.
+        quiet: true
+      vars:
+        hm_hardening_twice: >-
+          {{ hm_hardening_setting_expect.keys() | intersect(hm_hardening_fix | select('in', hm_hardening_fix_lines)
+             | map('extract', hm_hardening_fix_lines) | flatten | map('split') | map('first') | map('lower') | list) }}
+
     - name: Settings kept as they are on this host
       ansible.builtin.debug:
         msg: >-
@@ -43,7 +57,7 @@
     # SSH first: ssh_hardening installs OpenSSH, whose setuid ssh-keysign os_hardening then judges
     - name: SSH hardening and the finding fixes
       ansible.builtin.include_tasks: ssh.yml
-      when: hm_hardening_ssh | bool or hm_hardening_fix | length > 0
+      when: hm_hardening_ssh | bool or hm_hardening_fix | length > 0 or hm_hardening_sshd_settings | length > 0
 
     - name: OS hardening
       ansible.builtin.include_tasks: os.yml

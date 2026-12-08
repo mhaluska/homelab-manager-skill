@@ -31,6 +31,22 @@ hm_hardening_fix_expect:
 hm_hardening_fix_elsewhere:
   ssh-root-login: "hm_users_root_ssh: prohibit-password (class users)"
 hm_hardening_fixes: "{{ hm_hardening_fix | reject('match', hm_hardening_skip_re) | list }}"
+# hm_hardening_sshd_settings as sshd lines (yes/no for booleans), and what sshd -T must show for them
+hm_hardening_setting_lines: >-
+  {%- set out = [] -%}
+  {%- for k, v in hm_hardening_sshd_settings.items() -%}
+    {%- set _ = out.append(k ~ ' ' ~ ('yes' if v is sameas true else 'no' if v is sameas false else v)) -%}
+  {%- endfor -%}
+  {{ out }}
+hm_hardening_setting_expect: >-
+  {%- set out = {} -%}
+  {%- for line in hm_hardening_setting_lines -%}
+    {%- set _ = out.update({line.split()[0] | lower: line.split(None, 1)[1] | default('') | trim | lower}) -%}
+  {%- endfor -%}
+  {{ out }}
+# every line of the drop-in: the fixes first (sshd keeps the first value it reads), then the settings
+hm_hardening_lines: >-
+  {{ (hm_hardening_fixes | map('extract', hm_hardening_fix_lines) | flatten) + hm_hardening_setting_lines }}
 hm_hardening_dropin: /etc/ssh/sshd_config.d/01-hm-hardening.conf
 
 # devsec os_hardening sections and their switches; an exception id turns one off

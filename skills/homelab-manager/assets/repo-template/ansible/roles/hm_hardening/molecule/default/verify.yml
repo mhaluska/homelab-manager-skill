@@ -34,6 +34,9 @@
         that:
           - "'passwordauthentication no' in hm_hardening_verify_t"
           - "'permitemptypasswords no' in hm_hardening_verify_t"
+          - "'maxauthtries 4' in hm_hardening_verify_t"
+          - "'logingracetime 45' in hm_hardening_verify_t"
+          - "'MaxAuthTries 4' in hm_hardening_verify_files.results[0].content | b64decode"
           - "'x11forwarding yes' in hm_hardening_verify_t"
           - hm_hardening_verify_alpine.stat.exists or 'usepam yes' in hm_hardening_verify_t   # Alpine's sshd has no PAM
           - "'permitrootlogin without-password' in hm_hardening_verify_t
@@ -45,4 +48,4 @@
           - "'Include /etc/ssh/sshd_config.d/*.conf' in hm_hardening_verify_files.results[2].content | b64decode"
         fail_msg: >-
           sshd -T: {{ hm_hardening_verify_t
-                      | select('search', '^(passwordauth|permitemptyp|x11forw|permitrootl|usepam)') | list }}
+                      | select('search', '^(passwordauth|permitemptyp|x11forw|permitrootl|usepam|maxauthtries|logingracetime)') | list }}

@@ -100,13 +100,12 @@
         mode: "0644"
         content: |
           # Managed by Ansible (hm_hardening): change the data, not this file.
-          # hm_hardening (homelab-manager): fixes for {{ hm_hardening_fixes | join(', ') }}. Read first, so it wins.
-          {% for id in hm_hardening_fixes %}
-          {% for line in hm_hardening_fix_lines[id] %}
+          # hm_hardening (homelab-manager): fixes for {{ hm_hardening_fixes | join(', ') or 'none' }}{{
+            ', settings from hm_hardening_sshd_settings' if hm_hardening_setting_lines else '' }}. Read first, so it wins.
+          {% for line in hm_hardening_lines %}
           {{ line }}
           {% endfor %}
-          {% endfor %}
-      when: hm_hardening_fixes | length > 0 and (hm_hardening_include.rc == 0 or ansible_check_mode)
+      when: hm_hardening_lines | length > 0 and (hm_hardening_include.rc == 0 or ansible_check_mode)
       register: hm_hardening_dropin_written
 
     - name: The same lines at the top of sshd_config (no sshd_config.d)
@@ -115,21 +114,19 @@
         insertbefore: BOF
         marker: "# {mark} hm_hardening finding fixes (sshd uses the first value it reads)"
         block: |
-          {% for id in hm_hardening_fixes %}
-          {% for line in hm_hardening_fix_lines[id] %}
+          {% for line in hm_hardening_lines %}
           {{ line }}
           {% endfor %}
-          {% endfor %}
-        state: "{{ 'present' if hm_hardening_fixes | length > 0 else 'absent' }}"
+        state: "{{ 'present' if hm_hardening_lines | length > 0 else 'absent' }}"
         validate: /usr/sbin/sshd -t -f %s
       when: hm_hardening_include.rc != 0 and not ansible_check_mode
       register: hm_hardening_top_written
 
-    - name: No fixes left, no drop-in
+    - name: No fixes or settings left, no drop-in
       ansible.builtin.file:
         path: "{{ hm_hardening_dropin }}"
         state: absent
-      when: hm_hardening_fixes | length == 0
+      when: hm_hardening_lines | length == 0
       register: hm_hardening_dropin_removed
 
     - name: The sshd configuration after
@@ -145,7 +142,8 @@
           {{ hm_hardening_dropin_written is changed or hm_hardening_top_written is changed
              or hm_hardening_dropin_removed is changed
              or hm_hardening_after.content != (hm_hardening_before.results[0].content | default('')) }}
-        hm_hardening_expect: "{{ hm_hardening_fixes | map('extract', hm_hardening_fix_expect) | combine }}"
+        hm_hardening_expect: >-
+          {{ (hm_hardening_fixes | map('extract', hm_hardening_fix_expect) | combine) | combine(hm_hardening_setting_expect) }}
         # `keyword=value` of each expected keyword sshd -T prints with another value
         hm_hardening_wrong: >-
           {%- set eff = {} -%}
