@@ -6,8 +6,8 @@
     zabbix_api.py gate --phase pre|post --hosts H… [--min high] [--since EPOCH] [--settle 600]  (ro token)
     zabbix_api.py ack <host> --message M [--commit REF] [--close] [--min warning]           (rw token)
 
-Hosts are inventory names; only managed Zabbix hosts (matched, in scope) are touched, the rest is listed and
-skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
+Hosts are inventory names or zabbix/config.yaml `hosts:` keys, as `plan` manages them (GitHub issue #294); only
+managed Zabbix hosts (matched, in scope) are touched, the rest is listed with the reason and skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
 zabbix.maintenance_hours, at most 24 h): a failed run can't leave alerts muted. Others' windows are only listed.
 --name takes the name with or without that prefix, as `list` shows it (GitHub issue #207).
 --groups G…: a window on host groups (own groups, managed_scope.host_groups), each with every group under it, so it
@@ -27,24 +27,66 @@ PREFIX = "homelab-manager "
 MAX_HOURS = 24
 
 
-def managed_hosts(c: zbxlib.Client, cfg: dict, names: list[str]) -> tuple[dict[str, dict], list[str]]:
-    """({inventory name: Zabbix host}, [names that are not managed Zabbix hosts])."""
+GONE = ("absent", "decommissioned")
+
+
+def config_hosts(root: Path) -> dict[str, str]:
+    """{zabbix/config.yaml `hosts:` key: its status} (defaults: status applies; "" for none). plan/apply keep every
+    entry but `status: absent` or `decommissioned` in Zabbix (GitHub issue #294). No config.yaml: none."""
+    import zbx_sync
+    conf = zbxlib.load_yaml(root / zbx_sync.CONFIG)
+    if not isinstance(conf, dict) or not isinstance(conf.get("hosts"), dict):
+        return {}
+    default = (conf.get("defaults") or {}).get("status") or ""
+    return {str(n): str((e.get("status") if isinstance(e, dict) else None) or default)
+            for n, e in conf["hosts"].items()}
+
+
+def managed_hosts(c: zbxlib.Client, cfg: dict, names: list[str],
+                  why: dict[str, str] | None = None) -> tuple[dict[str, dict], list[str]]:
+    """({host name: Zabbix host}, [names that are not managed Zabbix hosts]). The hosts are those `plan` manages
+    too: the Ansible inventory and the zabbix/config.yaml `hosts:` entries (GitHub issue #294), matched by the same
+    host_match rules. `why`, when given, gets the reason for each name left out."""
     import zabbix_api
     root = Path(cfg["_root"])
     z = zbxlib.settings(cfg)
     inv = zabbix_api.inventory(root, cfg)
+    conf_hosts = config_hosts(root)
+    # a config-only host has no inventory data, as in zbx_sync.build_plan
+    known = {**{n: {} for n, st in conf_hosts.items() if st not in GONE}, **inv}
     short: dict[str, list[str]] = {}
-    for n in inv:
+    for n in known:
         short.setdefault(n.split(".")[0], []).append(n)
-    want = {}                       # inventory name → the name asked for
+    reasons: dict[str, str] = {}
+    want = {}                       # host name → the name asked for
     for n in names:
-        # a Proxmox guest name that is the short name of exactly one inventory host stands for it
-        hits = [n] if n in inv else short.get(n) or []
+        # a Proxmox guest name that is the short name of exactly one known host stands for it
+        hits = [n] if n in known else sorted(short.get(n) or [])
+        if len(hits) > 1:
+            reasons[n] = f"ambiguous: the short name of {', '.join(hits)}"
+        elif not hits and n in conf_hosts:
+            reasons[n] = f"status {conf_hosts[n]} in zabbix/config.yaml"
+        elif not hits:
+            reasons[n] = "not in the Ansible inventory or zabbix/config.yaml hosts:"
         want[hits[0] if len(hits) == 1 else n] = n
-    # the whole inventory: a Zabbix host two inventory hosts claim is ambiguous and never touched
-    m = zbxlib.match_hosts(z, inv, zbxlib.read_hosts(c), hmlib.get(cfg, "site.domain") or "")
+    # every known host: a Zabbix host two of them claim is ambiguous and never touched
+    m = zbxlib.match_hosts(z, known, zbxlib.read_hosts(c), hmlib.get(cfg, "site.domain") or "")
     scope = zbxlib.Scope(z)
     found = {n: zh for n, zh in m.pairs.items() if n in want and scope.host_managed(zh, True)}
+    amb = {n.strip(): a for a in m.ambiguous for n in a["inventory"].split(",")}
+    for n, asked in want.items():
+        if n in found or asked in reasons:
+            continue
+        if n in amb:
+            reasons[asked] = f"ambiguous in Zabbix ({amb[n]['why']}: {', '.join(amb[n]['candidates'])})"
+        elif n in m.pairs:
+            zh = m.pairs[n]
+            reasons[asked] = (f"Zabbix host {zh['host']} is outside zabbix.managed_scope "
+                              f"({', '.join(zbxlib.host_group_names(zh)) or 'no group'})")
+        else:
+            reasons[asked] = "no matching Zabbix host"
+    if why is not None:
+        why.update(reasons)
     return found, sorted(asked for n, asked in want.items() if n not in found)
 
 
@@ -154,9 +196,11 @@ def cmd_maintenance(a, cfg) -> int:
                                 "them would mute nothing (are the site's hosts in another group?). No window opened.")
     if outside:
         print(f"  outside managed_scope.host_groups, left out: {', '.join(outside)}")
-    found, skipped = managed_hosts(c, cfg, names) if names else ({}, [])
+    why: dict[str, str] = {}
+    found, skipped = managed_hosts(c, cfg, names, why) if names else ({}, [])
     if skipped:
-        print(f"  not managed Zabbix hosts (no host window for them): {', '.join(skipped)}")
+        print("  not managed Zabbix hosts (no host window for them): "
+              + ", ".join(f"{n} ({why[n]})" if n in why else n for n in skipped))
     loose = unmatched_zabbix_hosts(c, [n for n in guests if n in skipped], group_hosts)
     if loose:
         print(f"  WARNING: Zabbix host(s) {', '.join(loose)} match no inventory host and stay unmuted: a group window "
@@ -197,7 +241,8 @@ def cmd_gate(a, cfg) -> int:
     floor = zbxlib.severity_level(a.min or z.get("patch_gate_severity") or "high")
     deadline = time.time() + (a.settle if a.phase == "post" else 0)
     while True:
-        found, skipped = managed_hosts(c, cfg, a.hosts)
+        why: dict[str, str] = {}
+        found, skipped = managed_hosts(c, cfg, a.hosts, why)
         ids = {zh["hostid"]: n for n, zh in found.items()}
         probs = [p for p in zbxlib.read_problems(c, list(ids)) if zbxlib.severity_level(p["severity"]) >= floor
                  and (not p["acknowledged"] if a.phase == "pre" else p["since"] >= int(a.since or 0))]
@@ -208,7 +253,8 @@ def cmd_gate(a, cfg) -> int:
             fresh = {h["hostid"]: h for h in zbxlib.read_hosts(c) if h["hostid"] in ids}
             down = [ids[i] for i, h in fresh.items() if zbxlib.agent_availability(h) == "unavailable"]
         if not bad and not down:
-            note = f" ({', '.join(skipped)} not in Zabbix)" if skipped else ""
+            note = (" (not managed Zabbix hosts: " + ", ".join(f"{n}: {why.get(n, 'not matched')}" for n in skipped)
+                    + ")") if skipped else ""
             print(f"Zabbix gate {a.phase}: OK for {len(found)} host(s){note}")
             return 0
         if time.time() >= deadline:
@@ -227,10 +273,12 @@ def cmd_gate(a, cfg) -> int:
 
 def cmd_ack(a, cfg) -> int:
     c = zbxlib.connect(cfg, "rw")
-    found, skipped = managed_hosts(c, cfg, [a.host])
+    why: dict[str, str] = {}
+    found, skipped = managed_hosts(c, cfg, [a.host], why)
     if skipped:
-        raise hmlib.ConfigError(f"{a.host} is not a managed Zabbix host: its problems are not acknowledged here")
-    zh = found[a.host]
+        raise hmlib.ConfigError(f"{a.host} is not a managed Zabbix host ({why.get(a.host, 'not matched')}): its "
+                                "problems are not acknowledged here")
+    zh = next(iter(found.values()))         # a short name resolves to the full name it stands for
     floor = zbxlib.severity_level(a.min)
     probs = [p for p in zbxlib.read_problems(c, [zh["hostid"]]) if zbxlib.severity_level(p["severity"]) >= floor
              and not (p["acknowledged"] and not a.close)]

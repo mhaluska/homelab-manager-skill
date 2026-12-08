@@ -810,6 +810,47 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(sorted(found), ["db1", "web1.lab"])             # db1: shared group, matched → managed
         self.assertEqual(skipped, ["ghost"])
 
+    def config_only_setup(self):  # GitHub issue #294
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "zabbix").mkdir()
+        (d / "zabbix/config.yaml").write_text(json.dumps({"hosts": {
+            "nas1.lab": {"groups": ["Home/KVM"]}, "old1": {"status": "absent"}, "out1": {}}}))
+        self.c.data["host"] += [host("10011", "nas1.home.arpa", ["Home/KVM"], ip="10.0.0.11"),
+                                host("10012", "out1.home.arpa", ["Other/KVM"], ip="10.0.0.12")]
+        cfg = {**copy.deepcopy(CFG), "_root": str(d)}
+        cfg["zabbix"]["host_match"] = [{"pattern": "{short}.home.arpa"}]
+        return cfg
+
+    def test_config_only_hosts_are_managed_like_plan_does(self):  # GitHub issue #294
+        cfg = self.config_only_setup()
+        why = {}
+        found, skipped = zbx_ops.managed_hosts(self.c, cfg, ["nas1", "nas1.lab", "web1", "old1", "out1", "ghost"],
+                                               why)
+        self.assertEqual({n: zh["hostid"] for n, zh in found.items()}, {"nas1.lab": "10011", "web1": "10001"})
+        self.assertEqual(skipped, ["ghost", "old1", "out1"])
+        self.assertEqual(why["old1"], "status absent in zabbix/config.yaml")
+        self.assertIn("outside zabbix.managed_scope (Other/KVM)", why["out1"])
+        self.assertEqual(why["ghost"], "not in the Ansible inventory or zabbix/config.yaml hosts:")
+        # no config.yaml: inventory hosts only, as before
+        found, _ = zbx_ops.managed_hosts(self.c, CFG, ["web1", "nas1.lab"])
+        self.assertEqual(sorted(found), ["web1"])
+
+    def test_ack_a_config_only_host_by_short_and_full_name(self):  # GitHub issue #294
+        cfg = self.config_only_setup()
+        self.problem("1", "10011")
+        self.problem("2", "10011")
+        with _quiet():
+            zbx_ops.cmd_ack(self.args(host="nas1", message="fixed", min="information", close=False), cfg)
+            zbx_ops.cmd_ack(self.args(host="nas1.lab", message="fixed", min="information", close=True), cfg)
+        self.assertEqual([p["eventids"] for m, p in self.c.writes], [["1", "2"], ["1", "2"]])
+        for name, msg in (("out1", "outside zabbix.managed_scope"), ("old1", "status absent"),
+                          ("ghost", "not in the Ansible inventory or zabbix/config.yaml hosts:")):
+            with self.assertRaises(hmlib.ConfigError) as e:
+                zbx_ops.cmd_ack(self.args(host=name, message="x", min="information"), cfg)
+            self.assertIn(msg, str(e.exception))
+        self.assertEqual(len(self.c.writes), 2)
+
     def test_gate_pre_stops_on_open_problems_at_the_floor(self):
         self.problem("1", "10001", severity="2")                           # warning: below high
         with _quiet():
