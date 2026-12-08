@@ -3,8 +3,8 @@ name: Molecule
 # The configuration roles of the repo template (assets/repo-template/ansible/roles/hm_*, GitHub issue #249): ansible-lint,
 # then each role that has a molecule/ scenario on each distribution, in Docker: converge, idempotence (a second run
 # changes nothing) and verify. Molecule and the Docker plugin are installed here only; the user's Mac needs neither.
-# Rocky Linux 10, Alpine, openSUSE and Arch are experimental: their failures don't fail the workflow. Alpine, openSUSE
-# and Arch run a test image built here from .github/molecule-images/<name> (an init system and Python for Ansible).
+# Rocky Linux 10 is experimental: its failures don't fail the workflow. Alpine, openSUSE and Arch run a test image
+# built here from .github/molecule-images/<name> (an init system and Python for Ansible).
 on:
   push:
     branches: [main]
@@ -78,9 +78,9 @@ jobs:
           - {name: ubuntu2404, image: "geerlingguy/docker-ubuntu2404-ansible:latest", experimental: false}
           - {name: rockylinux9, image: "geerlingguy/docker-rockylinux9-ansible:latest", experimental: false}
           - {name: rockylinux10, image: "geerlingguy/docker-rockylinux10-ansible:latest", experimental: true}
-          - {name: alpine, image: "hm-molecule/alpine:local", build: true, experimental: true}
-          - {name: opensuse, image: "hm-molecule/opensuse:local", build: true, experimental: true}
-          - {name: archlinux, image: "hm-molecule/archlinux:local", build: true, experimental: true}
+          - {name: alpine, image: "hm-molecule/alpine:local", build: true, experimental: false}
+          - {name: opensuse, image: "hm-molecule/opensuse:local", build: true, experimental: false}
+          - {name: archlinux, image: "hm-molecule/archlinux:local", build: true, experimental: false}
     name: ${{ matrix.role }} on ${{ matrix.distro.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1 (Node 24)
