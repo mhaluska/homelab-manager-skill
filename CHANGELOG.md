@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.79.1 — 2026-12-08
 
 A fix for SSH hardening on openSUSE Leap 16.
 
