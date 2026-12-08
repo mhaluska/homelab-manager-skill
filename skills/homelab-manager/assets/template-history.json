@@ -15,7 +15,7 @@
    ],
    "84c144729c966b2c2d08b18d5fb08dbb6a95f794": [
     "0.56.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   ".github/ISSUE_TEMPLATE/config.yml": {
@@ -57,7 +57,7 @@
    ],
    "fc588d9af79b84901bc8e7118ece9eb25304cb88": [
     "0.75.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "CLAUDE.md": {
@@ -91,7 +91,7 @@
    ],
    "d408af7003a8f6dc3a99742d43c94461ca9d5539": [
     "0.70.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ISSUES.md": {
@@ -131,13 +131,13 @@
    ],
    "ea43f76a770079bd746578e03735676011a3e5b0": [
     "0.9.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible.cfg": {
    "ddc599695d7301c696a7d7a119220502aa639add": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/ansible.cfg": {
@@ -147,13 +147,13 @@
    ],
    "b5bd401a4e9cf48c5f36ec2a39843516f03884da": [
     "0.71.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/callback_plugins/hm_timing.py": {
    "9232d6ba8a0978214758b85556a4e9ddecda6ca6": [
     "0.71.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/all.yml": {
@@ -167,13 +167,13 @@
    ],
    "7e8758f4910cb78c0b5bdc0fac511e87c5db4a2b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/appliances.yml": {
    "7d81931d0e38a025826bd11f949f60b19392464d": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/bmc.yml": {
@@ -191,49 +191,49 @@
    ],
    "a0aac563d24aadc3dc886d2ed2ab6f6866f8c926": [
     "0.54.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/os_alpine.yml": {
    "0a4f14cd77c96ef57610ef0a0a300699d6370426": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/os_archlinux.yml": {
    "35ed685dd149f50842a425b85a28191811d575d3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/os_debian.yml": {
    "c5a7593d3a78f7eb2f79fb72b2868c92589a01a3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/os_redhat.yml": {
    "407dc4b0a53b5e9805a55a3471b843d5b5eb2f2f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/os_suse.yml": {
    "5e3296c70f3dbbf2e7a7836ee8f8284a16b98f81": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/proxmox_nodes.yml": {
    "5de3fd1b835c980374a5b484448a1cb5a88014ce": [
     "0.13.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/qnap.yml": {
    "4a65a79a7490c015642a588a313ca6743074fc49": [
     "0.30.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/synology.yml": {
@@ -247,7 +247,7 @@
    ],
    "b625c29ebc4a10d1e701ab393e6fc72076307f44": [
     "0.77.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/truenas.yml": {
@@ -257,7 +257,7 @@
    ],
    "98f84cc5fa06aa378c85c71db442104050be651b": [
     "0.77.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/unifi.yml": {
@@ -271,13 +271,13 @@
    ],
    "cfc396a73aa40341ad7400c1b6e6e72c1d0fe303": [
     "0.54.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/group_vars/windows.yml": {
    "61a6f6adb749ca915ea4d783f9e6f320b719d141": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/inventory/managed/hosts.yml": {
@@ -299,13 +299,13 @@
    ],
    "cd6cc4187150b8aaa137d4a02bea5f4b6febfa6a": [
     "0.76.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/ownership.yml": {
    "ec9fc9de640b097347e0a42eb298a579c2b41472": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/bmc-info.yml": {
@@ -335,7 +335,7 @@
    ],
    "26318497d876120aa8f61d1675f4bd99af570f09": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/check-updates.yml": {
@@ -397,7 +397,7 @@
    ],
    "281386ebdaedc1e1a4358ce1b442455c7d87fd8a": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/config.yml": {
@@ -408,6 +408,10 @@
    "4c0ed3fd168db5dffe39c08f177226a09f5f27db": [
     "0.77.6",
     "0.80.0"
+   ],
+   "600f7999b9c13ccd7a94861de0ffa81c1b3448a0": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/playbooks/dist-upgrade-debian.yml": {
@@ -437,7 +441,7 @@
    ],
    "3ebaa14aaa5d1877489c22869970b651a6781f1c": [
     "0.77.10",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/dist-upgrade-el.yml": {
@@ -491,7 +495,7 @@
    ],
    "67d9d9f70b6304da3ddb5863b28e2959315fc33b": [
     "0.80.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/dist-upgrade-ubuntu.yml": {
@@ -517,7 +521,7 @@
    ],
    "51033a6b6fd0797362d487d02002c51560052d14": [
     "0.77.10",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/docker-containers.yml": {
@@ -551,13 +555,13 @@
    ],
    "44f3d164e610b0ef5e161431b1d547fdcda0067e": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/files/lxc-baseline.sh": {
    "425d3aa9d09f1df130ccd6997360e894fe6473f2": [
     "0.68.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/files/lxc-known-failures.sh": {
@@ -567,7 +571,7 @@
    ],
    "7013fc2acda504bad0bcdd244c9324162d5762ee": [
     "0.80.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/files/lxc-unprivileged-check.sh": {
@@ -577,37 +581,37 @@
    ],
    "67fbbc2c259ba194fe8e52d6856ecd891e993d2d": [
     "0.70.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/filter_plugins/hm_routeros.py": {
    "9d982bdf922f9fe8c473a6adc1c5c7e9019f8403": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-drain.yml": {
    "797d83cc4eaeefccd5e54d65e5b81fb958b8abad": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-health.yml": {
    "f0e8fe42e62d8c8fe59d4acfcd60dee9958edfd2": [
     "0.61.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/hooks/k8s-uncordon.yml": {
    "1bd045181853dee88fbd81c71599d5cb887b105b": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/hooks/vrrp-health.yml": {
    "fcf19b9e013285c905e032d44572c1ef1bacb5aa": [
     "0.16.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/lxc-baseline.yml": {
@@ -617,7 +621,7 @@
    ],
    "44256df0413cec93fb892fd16fb1f6267b37f91f": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/lxc-unprivileged-check.yml": {
@@ -627,7 +631,7 @@
    ],
    "335728b1092c7738fcd9a28274f6c988c4fc8c0d": [
     "0.70.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/patch-linux.yml": {
@@ -709,7 +713,7 @@
    ],
    "376b72afb3e346fbce69cf01d6085b55a9ac71f0": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/patch-proxmox-node.yml": {
@@ -751,7 +755,7 @@
    ],
    "b31dca32d15aacbf426647b3f84cf5524248accf": [
     "0.68.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/patch-windows.yml": {
@@ -765,13 +769,13 @@
    ],
    "4fbfc0358fff3e24258c0da7569e00787dea5731": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/ping.yml": {
    "e8ccd5fd6b83d58fd4538960c40302ea4c380732": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/qnap-containers.yml": {
@@ -789,7 +793,7 @@
    ],
    "56d4a635b8c07371f63630cdfade991ef83aa894": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-api-setup.yml": {
@@ -803,7 +807,7 @@
    ],
    "b2cf4a70ddd30fc938330098e089abbb808e1fbb": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-command.yml": {
@@ -813,7 +817,7 @@
    ],
    "49bde7de53cd5f7849557e396b05c1ce8001b962": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-disable-services.yml": {
@@ -823,7 +827,7 @@
    ],
    "e9532c88906d05bef33adb51255a3aa9d70db824": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-restrict-management.yml": {
@@ -837,7 +841,7 @@
    ],
    "c42227ba2ac1c462add5f177eafde6b209061721": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-routerboot-upgrade.yml": {
@@ -851,7 +855,7 @@
    ],
    "3017991e3fb4b1eafcc363e9b1f43db7e92c9bd9": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/routeros-upgrade.yml": {
@@ -861,7 +865,7 @@
    ],
    "90663b913c101482302bbe1483a7b63305aab654": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/security-audit.yml": {
@@ -887,7 +891,7 @@
    ],
    "478d40a07bb10e65baebbfd68a9807e9b8f0a8d7": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/ssh-keys-only.yml": {
@@ -905,7 +909,7 @@
    ],
    "e2ca844f9a441202fa018bd25c997bf0a2775af9": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/sshd-settings.yml": {
@@ -915,13 +919,13 @@
    ],
    "cfe7d38218adb3ac98fb697930906cae2273173d": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/config-state.yml": {
    "173d7b73de943cfd74ec6b14d89bda2cbc93b094": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/debian-sources.sh": {
@@ -931,19 +935,19 @@
    ],
    "b6ec505c6d487bb8d55da7e0d85f881196321621": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/dist-upgrade-debian.sh": {
    "b9e3503efb4a10387d9fcbac8b72d44fb8ec2160": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/dnf-autoremove.yml": {
    "91aa63784f99a13773f2c95fb206189fee77be62": [
     "0.77.7",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/el-backup.yml": {
@@ -953,7 +957,7 @@
    ],
    "5f27672a3f6c275b5e332f33d8f151e1bd71884f": [
     "0.77.8",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/el-ports.yml": {
@@ -967,19 +971,19 @@
    ],
    "979583532026535105c7593415bc7fb15b394937": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/el-python.yml": {
    "49565ad69d2b0768d9f25b29301cf880b92fef02": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/el-upgrade-wait.yml": {
    "1f416f5332661cc048ff253b9cc34a5bee2f2d99": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/el-upgrade.sh": {
@@ -1025,13 +1029,13 @@
    ],
    "e2c27079c2c94cf8a54bfea09fb4eb51c4820ce2": [
     "0.80.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/failed-units.yml": {
    "a1aeb2ee1e2e7f80ca5d15859bf8bc76f9906cef": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/leapp-report.yml": {
@@ -1041,31 +1045,31 @@
    ],
    "d750a9ab70e6a5cd5682c5207d09e58d5bcc0f1b": [
     "0.77.8",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/pve-migrate.yml": {
    "748e7739862e6c03b71f8e89944b7255ceb2c1b3": [
     "0.13.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/python-package.yml": {
    "c44e28280789ef62f960d32309d0d6a7aef70851": [
     "0.72.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/release-pitfalls.sh": {
    "a46bcd9bd434a493e7cef5fc8171ab1729444560": [
     "0.75.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/restart-check.yml": {
    "681685cfe08cecdeff4301a1716cccfcb1eba7de": [
     "0.16.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/sshd-dropin.yml": {
@@ -1079,7 +1083,7 @@
    ],
    "879bc906ce3d696852a7f0ec0d92eb30c87ed341": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/target-check.yml": {
@@ -1093,19 +1097,19 @@
    ],
    "67bb36ad37951802782d01737f1f4f5ec4e4d709": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/units-state.sh": {
    "3342e0a42512e5640dcdf306abac6ed3f6b6ec29": [
     "0.77.10",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/units-state.yml": {
    "2c0c6f7a75a9bb7b6a1d8ba6bb510a94e1699a3b": [
     "0.77.10",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/tasks/zabbix.yml": {
@@ -1115,7 +1119,7 @@
    ],
    "76c0e0f257892f86e15be991ae31c73ad062e293": [
     "0.68.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/unifi-info.yml": {
@@ -1133,7 +1137,7 @@
    ],
    "cab47f7421f856fab375edf5f52127e8f4607bb1": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/vars/patch-lists.yml": {
@@ -1151,7 +1155,7 @@
    ],
    "b45cc6dc44df7e122f95119c2d55e77223b83246": [
     "0.77.10",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/playbooks/zabbix-agent2.yml": {
@@ -1165,7 +1169,7 @@
    ],
    "3c106132f8f496fe12b0b844a3fd11e46931f718": [
     "0.77.6",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/requirements.yml": {
@@ -1183,55 +1187,55 @@
    ],
    "e0e5e163749dc1e39297d3b611f7250b7a100ec5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/README.md": {
    "c12c0d74e9c7ba197e9d7040b6115bbb64688abe": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/README.md": {
    "6c10032e2ab232c6f646bc4ddd46e2cd9e0b60d3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/defaults/main.yml": {
    "f18ad62f27d866077c0be2b85b706fb1fa712782": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/handlers/main.yml": {
    "302438c0f1f6402589bbf2dfc01df4ce811b923d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/meta/main.yml": {
    "4b36f5e810627d2519598e4f6e73b057482e2808": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/molecule/default/converge.yml": {
    "13c34b9352e44e2474e92f5e67a359490514b530": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/molecule/default/molecule.yml": {
    "9c68d079671c82770c5b9de5eeee583dcb81db9e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/molecule/default/prepare.yml": {
    "6887d4eb39d3a5da89e8b13f7467dce3a238ce2a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/molecule/default/verify.yml": {
@@ -1245,133 +1249,133 @@
    ],
    "0d9cc556da4e2a32771abfd61d4c936bee4d9270": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/apt.yml": {
    "631d9c03874ed03f25a87fa6615e934627253258": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/dnf.yml": {
    "d355e4b10d47d82424cbca0ffd8591b674156251": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/main.yml": {
    "f9b71652ca77a4a90139bcfcdcb7e75dda56bb2f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/periodic.yml": {
    "4c5cb7cb1cece2b7268e15d07686efcc6a28dad7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/schedule.yml": {
    "0c9ccd129313db68cbf2b60b740f0990353f5bd1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/script.yml": {
    "3255bc70dfaf3f0426448416d48edc9eee7b511c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/tasks/unsupported.yml": {
    "cba7e33bff77fbadd02e865ffbba29348630c278": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/templates/hm-autoupdates.sh.j2": {
    "1198189486ad68e53bd13ec212d653e3ae3b8351": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/Alpine.yml": {
    "795f5cddf4f141efd956f3dc128d102d5239974a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/Archlinux.yml": {
    "4e0c6d6fc44590b91890799491a96ebf33dfcc2c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/Debian.yml": {
    "6ea345e0bdf042837e7e5b824b7805d66642f54b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/RedHat.yml": {
    "ed9e4bd5d0e61a2d2988db9a721624157d3cd951": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/Suse.yml": {
    "51d52352e3d7e66c83ccfcf0cd96f7dfc821673a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/Ubuntu.yml": {
    "7b58bed20e06247f3b786b308465cadbc2a16357": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_autoupdates/vars/default.yml": {
    "851a18945edf7cfe59b4093dc00e9a70197dfd28": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/README.md": {
    "21e02c9dfdeefed8ca9b3b910e6ac32c698f4f30": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/defaults/main.yml": {
    "897ea94131f133c2bddd84c284800489e399708d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/handlers/main.yml": {
    "a651805c9bdbcfb9d6abe5f69c40a4de64a6798d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/meta/main.yml": {
    "1a58cd92fcbe2228007f5b2171505f8fb886e666": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/molecule/default/converge.yml": {
    "e35788219c689723d0e4990375a449fd0d5af8e0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/molecule/default/molecule.yml": {
    "72f19fb36138cb58de5b594395274269ae99504a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/molecule/default/verify.yml": {
@@ -1381,7 +1385,7 @@
    ],
    "6665e92b1729eb19033fd73354d22372eec093f8": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/configure.yml": {
@@ -1391,139 +1395,139 @@
    ],
    "f4afab11c700be16f078a2bdd11d9d52a4347bd3": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/cron.yml": {
    "d3800740d7b873b950dafee8be8fbf27906c05b2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/freshness.yml": {
    "9271aea47a2dd2e899bff8383abfdd7f733d0cd5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/init.yml": {
    "0677c43ae9a5eecf8d2900a7cc699ad4bb3172a2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/install.yml": {
    "7d91a72c1b7c5d1f1e2583b4330b80be9fc054e1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/main.yml": {
    "5a8b223b1a3093d559dd7dd43d2e8cbc3407d911": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/tasks/timer.yml": {
    "a042798a7faa42dee196906aa6e0f262730d9953": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/templates/hm-backup.service.j2": {
    "71166eabb4a2340ab2036e85376426f8ac285755": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/templates/hm-backup.sh.j2": {
    "e2728f2dee07ca507ccc55493a34eea4bdb7d0a0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/templates/hm-backup.timer.j2": {
    "5218a64b2ff66770c748e6e5ff22981084cb0479": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/templates/hm_backup.fact.j2": {
    "bc32855279bdba2fa1c1e4ba75fd102ea369021a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/templates/repo.env.j2": {
    "72b3618e6668ea1e6b32b98a0ce5499890f81b6c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/Alpine.yml": {
    "12ef7cf38041f78b7b2b8dd278a8cb67d5bf6727": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/Archlinux.yml": {
    "37cfbbe6c4c29c15a7de2ba4b0ab472b40e60c09": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/Debian.yml": {
    "a9dfc2bd2015d012715c5fe6454cad573c10e5d6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/RedHat.yml": {
    "37c743b346bdddc3155675e7b6d579938b459a7b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/Suse.yml": {
    "0cc63bde13e6df643302753c82d93ff259952af5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/default.yml": {
    "95099d8e56c19266862560a396533aa6e9d70c6f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_backup/vars/main.yml": {
    "b45da6bee0e9f9e84b9af051ad98c2a4d4366a5a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/README.md": {
    "d0e65b8b4dea13557fa850ecb94f380e6b65bc68": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/defaults/main.yml": {
    "c0f4c9a993e6f4ecbeaa46482171e943e26b2ac2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/handlers/main.yml": {
    "c57194d3cb8ba2875b2cc34ab0e313b2b4c2633a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/meta/main.yml": {
    "9ff5cbf8be7103eec47c4b321138dcd0a716dbac": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/molecule/default/converge.yml": {
@@ -1533,19 +1537,19 @@
    ],
    "6d503825e393aba7b7c29987f77a08bdabfe6d63": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/molecule/default/files/test-ca.crt": {
    "9ce724131b28d8ebdd8b3512dbdd5ee9b3b3aef7": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/molecule/default/molecule.yml": {
    "bfe06d62f85b104d248cdb0d52bb796c0b810647": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/molecule/default/verify.yml": {
@@ -1555,277 +1559,277 @@
    ],
    "8b9de0c85165c0631c259bf96d89b5ae9e8a7b0b": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/tasks/acme-one.yml": {
    "04601ca2d0395923284b8cd8b5dd786821b37f0e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/tasks/acme.yml": {
    "7c65d4d2c81a517772087ddf24be28b3f3994644": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/tasks/main.yml": {
    "5a7592efaf5ddb1f39c962931a91df0521740df1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/tasks/trust.yml": {
    "e40325fbc4f995cc7fda152fd7b95917fb3ee21c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/Alpine.yml": {
    "7bcdc75b67c41fa1dc059f321accfab05cc15c39": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/Archlinux.yml": {
    "ad8a0eb1c672561e2a02cb3fd46fcb4b1d70f53c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/Debian.yml": {
    "57f5f850d06141c1b2e36c8f469f965593ae3895": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/RedHat.yml": {
    "e382ba09b1f271d0bb30bdbdfff1431cd96b685b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/Suse.yml": {
    "a44101087d54c426733b67bb245b47a04c4818b2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/default.yml": {
    "27fae7d492a2a7d3ef04d3e8d37a2e8c175809ff": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_certificates/vars/main.yml": {
    "04ed415efb6c0ef152f2ecc51ab8b1371ff8fd09": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/README.md": {
    "d229c96852dd308421b47248815d46eee292f95e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/defaults/main.yml": {
    "a3f67f77d579cfe5ed93bd79304c67e93bdf19eb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/handlers/main.yml": {
    "f82662884b7688b4558c14e8eafbacd8e68e6f8d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/meta/main.yml": {
    "8ff1decd644b068ae1d86ba42581ec07f4f55cd4": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/molecule/default/converge.yml": {
    "58db4549ee3bdbde41f8a7b33db0e73f2e03bb9f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/molecule/default/molecule.yml": {
    "f1161f19ea630bbe00107a9869ab218d277fddbd": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/molecule/default/verify.yml": {
    "01bd8c84eccfcf1772cb071482b4d07a7022088b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/tasks/disabled.yml": {
    "f124aa3f186bab0203750ed78d69815e2c841434": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/tasks/enabled.yml": {
    "4a1cba4d31573a27ad57a5ce99d301428b5b6981": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/tasks/main.yml": {
    "fd0d5a80bc8c2035fe0b324e4efd5671c4c8909c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/templates/hm-fail2ban.local.j2": {
    "43bffbbd4d135fca495d7431921f1959e10131c8": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/Alpine.yml": {
    "16e774c5babc048cf800005bf9829746570dee37": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/Archlinux.yml": {
    "bf6058e74b5cc5eaa130a4fcec3e6f6ac48ba56b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/Debian.yml": {
    "ee8a74a3e569889a6a47fbf169fed67c241b8bd0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/RedHat.yml": {
    "a3ea56ae3e4567bec2ce5128236a8a878354e0f2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/Suse.yml": {
    "64fbee121495499d2f56314690ee263a043d1c41": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/default.yml": {
    "0c54ba2313a12e90492c3e8d8ec344ead342e8e1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_fail2ban/vars/main.yml": {
    "41247082085f6cf3ebe5177ec91ae1112a20b0ff": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/README.md": {
    "1bf9bca314e6cab2746202d27d04f9a20bf6c422": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/defaults/main.yml": {
    "568e720827dd6d10b6d17907f479f8061c78ff71": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/handlers/main.yml": {
    "d4431741eb4b285b63922e8389c5b86d42c271e9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/meta/main.yml": {
    "3291d53e4dfa9cff71d06836d6c51e205a430d04": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/molecule/default/converge.yml": {
    "f625930a3df294c88fa2b48f40e5fc00c7d87210": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/molecule/default/molecule.yml": {
    "0bc4b08f6720ec2758efae3d43dc8e6aa656358e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/molecule/default/prepare.yml": {
    "cade3571ea2d47a24b4afe69b450bb3fbe31e1d6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/molecule/default/templates/motd.j2": {
    "691b496ee387e4946e721562e8e8f9bfa4e5ee19": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/molecule/default/verify.yml": {
    "30d2fbad290ae8b3a4f43ccf75630df26d241720": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/tasks/main.yml": {
    "86c181fefdbff3dc85fd451e8c161ea70a741ff0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/Alpine.yml": {
    "79c40d6cfcd66e34f6b5f992c72a4a90e791f106": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/Archlinux.yml": {
    "7e41adc1c14f792a5a11c1f620b170d2ddc5ca0c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/Debian.yml": {
    "20eb78f01b6b2ece10b8349f53dc0e435b748ecb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/RedHat.yml": {
    "7dc3e401b87e2f4e91c7d4efa3380f6031b9ccd7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/Suse.yml": {
    "fce408ffc578836d747dda264dcb3de8df792157": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_files/vars/default.yml": {
    "7362620686eb979e583307a26ab128f306cd59cf": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/README.md": {
@@ -1835,37 +1839,37 @@
    ],
    "1baf736ae84b7b758ee82f5f144a743fe5fd7a31": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/defaults/main.yml": {
    "a4a2aa9cfe3dad9db0476918970d1744e370207b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/handlers/main.yml": {
    "c23df7b7f5f2d911fcbca799f8bc922c884c9fc0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/meta/main.yml": {
    "af11a2a1afacad38c70514c99fed119443b7dcc7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/molecule/default/converge.yml": {
    "0cfd555d900be398f8710b454323d693906b605f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/molecule/default/molecule.yml": {
    "da800ef4d0a065d6511bb20e17895936e25cd1b8": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/molecule/default/verify.yml": {
@@ -1875,31 +1879,31 @@
    ],
    "7d54ff7c0013ab83d844f5973e79c39e0e7d8cfd": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/arm.yml": {
    "51e306547ae33fc5e8d8f349330597d22da60410": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/disarm.yml": {
    "f152ebf15aa1ffbeffeab9c187b719e9ad279e9a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/firewalld.yml": {
    "40d19c29fb819a488fb4887aff28e4a94c261f54": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/main.yml": {
    "fb327a9d76c284893f02b55f1e5063a36bc150e9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/nftables.yml": {
@@ -1909,91 +1913,99 @@
    ],
    "e3762a3ff3d528126e0b3ee49643d48a74badd71": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/tasks/ufw.yml": {
    "ff5161a80ce41d0a90ca3577bd32f6c4137228a9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/templates/hm-firewall.nft.j2": {
    "c2d628d5e86e13cca9af7d1f0e099aa027bd541e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/templates/rollback.sh.j2": {
    "4e98cee2aa3f1f26d8bcdff91d6864a2b00d53fb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/Alpine.yml": {
    "2fb93b60860ca8ba29c37b854c5bb40969b94f18": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/Archlinux.yml": {
    "810da48b567636d90a673cb6c93fecb7f7f8917d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/Debian.yml": {
    "f2839730515c7763641fa5e7bfb743ceaaf0740e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/RedHat.yml": {
    "8f0afb4b49a48bbd856254835dec883af22f5024": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/Suse.yml": {
    "577b76e6ed2e80a7c396b0c0c0ec6a19b559f82e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/default.yml": {
    "f9f9a77caa13e65cc7f80d5b9a4e180591c30d7d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_firewall/vars/main.yml": {
    "d21598f49a5b7731fee00c619f9eb26c5f16df6f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/README.md": {
    "7122667e3060e76e9d30aa49e6a7464ed8e3cde2": [
     "0.74.0",
     "0.80.0"
+   ],
+   "dfbf24e3d588da85ce09fda4a65bf120cd26db35": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/defaults/main.yml": {
    "dbd732d6c1871a76f2aa207db68bb316b06be1c5": [
     "0.74.0",
     "0.80.0"
+   ],
+   "c291993545d086955334911dc29c9aaaf484b6db": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/handlers/main.yml": {
    "e7935f34e73796673318f6151f0873590301c8ef": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/meta/main.yml": {
    "b1a2a221546b5d142389545c4e9e6b5d1e692b05": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/molecule/default/converge.yml": {
@@ -2008,12 +2020,16 @@
    "11114fc78fa2484fb9fc7b28bc42eb6eb9766ad1": [
     "0.79.0",
     "0.80.0"
+   ],
+   "6c9b4429cc8fb9d7d511348c2e1398b0b4243e54": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/molecule/default/molecule.yml": {
    "25c0ad1b68e254013a778698beee79a3f8ffbd6f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/molecule/default/verify.yml": {
@@ -2028,18 +2044,26 @@
    "89f49f7729c803524754a5106ee8084a78a2017e": [
     "0.79.1",
     "0.80.0"
+   ],
+   "aa0ebafc7f1ad5f96bb425aa8c8512905aeae8e8": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/tasks/main.yml": {
    "385c710bbf17d5cc5c9c0c98ccd2d8c8152e932c": [
     "0.74.0",
     "0.80.0"
+   ],
+   "af2cbc4cd9d0e66fb2d9ef768529d4f06e0e959f": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/tasks/os.yml": {
    "8a4055cb1f1107fef535c564e03b831c09904c1d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/tasks/ssh.yml": {
@@ -2054,42 +2078,46 @@
    "e15fcb5928158b35269c3b914b949f102f2c2031": [
     "0.79.1",
     "0.80.0"
+   ],
+   "ee349918a99339da845ccd912bbdd56e195a62cb": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/Alpine.yml": {
    "34cd75c1f493fa8c56f7650a0c6efcff17cfd07a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/Archlinux.yml": {
    "27bca127e388265e83bbf5122be00efa16967891": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/Debian.yml": {
    "d4518ac567d6e62f5c170a20ca2e04ee72cfd76d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/RedHat.yml": {
    "df513da7d5bd6c973a0e124c74c31bd8cc442257": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/Suse.yml": {
    "84cfaa5b9cd31538cbe69075e620637cfb2a7db6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/default.yml": {
    "60673afa765b15c5b2e080dcb2e2502f9c417495": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_hardening/vars/main.yml": {
@@ -2104,42 +2132,46 @@
    "aa33951f1ba85b1246d99810a6a43d393ef737af": [
     "0.79.1",
     "0.80.0"
+   ],
+   "947216df2510b94e8ded5bdc0b6523933c54494b": [
+    "0.81.0",
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/README.md": {
    "70dc91f59d397a9091bf46864cd5d7c1547ecdc7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/defaults/main.yml": {
    "4ae0118219c7e2d030b7b09ada5df0f591454e54": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/handlers/main.yml": {
    "a79fc21986481d695f4570bfc1bf8b534cd8aed6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/meta/main.yml": {
    "109e29ff213a96e2fe065466a5d382105b4dabfb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/molecule/default/converge.yml": {
    "746c2e452331e5720d5f23646d8e0449718c6a16": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/molecule/default/molecule.yml": {
    "f78d7c8515955770dfaad5bb7488a1568a5baa46": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/molecule/default/verify.yml": {
@@ -2149,91 +2181,91 @@
    ],
    "dd2cef3a36d29f8c6f449c81cb35d07f9b018b93": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/tasks/main.yml": {
    "93c2fcd9054c9988c92aee2e8aac10c739542e8f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/Alpine.yml": {
    "c3ec9720b4089f406c3830daccc016fc5b922729": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/Archlinux.yml": {
    "f109d2d17d63fded247c8afc64fba0a12265a66d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/Debian.yml": {
    "3f62ccd832f96b77877b3631fe6b79afbd10833f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/RedHat.yml": {
    "25bed89b459bd94e47080e6385327381103a70b3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/Suse.yml": {
    "331bd78e9d79621cf77189460a21d1d884ae9e4a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_kernel/vars/default.yml": {
    "e7a383548002178de481f87c9b48a5a00b3ad614": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/README.md": {
    "4f2aa65fdd5b898f6c4ef248d1e1768cb671ae7b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/defaults/main.yml": {
    "04c8b59542979e0b2914d7cacdd7c098fbb42da7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/handlers/main.yml": {
    "7575f94c824d15bdc430daf3648d1c6ecfae0759": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/meta/main.yml": {
    "bdb0f43032a47f07e31c6473b9268c2b57b3456e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/molecule/default/converge.yml": {
    "13d23b48f87e4f718b3d1a22e95ae2da18be0c84": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/molecule/default/molecule.yml": {
    "c62e67f76c9b2248ea2e54e61b735f2b18960529": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/molecule/default/prepare.yml": {
    "6887d4eb39d3a5da89e8b13f7467dce3a238ce2a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/molecule/default/verify.yml": {
@@ -2243,49 +2275,49 @@
    ],
    "fbe6a597f6c6798231ec1f071a6e6d520c0c4281": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/tasks/main.yml": {
    "4f2816259cfb7494ea5138f828cdd27b64a7aa23": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/Alpine.yml": {
    "a06519831f277a9b41b72f127a767bf1db56bcd9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/Archlinux.yml": {
    "ea8e629b30495e5cf97b9eb634479cada47ce0b3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/Debian.yml": {
    "e9ffd8073b704f4030aea9f2d8f7c9a47dd21db1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/RedHat.yml": {
    "b8a9d3bad6cde523141f3f30fbd95e99f9f59469": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/Suse.yml": {
    "7af783aa432aecd96941eace9f7e171e9c444f1f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_locale/vars/default.yml": {
    "26c935e527d988338c3e587828d24e0a2f5236f0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/README.md": {
@@ -2295,25 +2327,25 @@
    ],
    "2c3929568abd7b0ed500acf2fb162d623db02c53": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/defaults/main.yml": {
    "051ad71e5b2dfdbd60abd6691234cb10ef458352": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/handlers/main.yml": {
    "3d9a44f9b261bf1375c997ee5c933b839656454e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/meta/main.yml": {
    "36def979d60c4bb84cdcb7c5fca535eecb7f56f1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/molecule/default/converge.yml": {
@@ -2323,13 +2355,13 @@
    ],
    "7db361087413bbbd5d3b43a5739a5ad1990d96bd": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/molecule/default/molecule.yml": {
    "4b16965f271173f5890e49cfe18844001f77005e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/molecule/default/prepare.yml": {
@@ -2339,7 +2371,7 @@
    ],
    "1b5ac296a8d9b50cdf200011ad76e0c6596d3e51": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/molecule/default/verify.yml": {
@@ -2353,7 +2385,7 @@
    ],
    "043e8c5720360fe9f74293dc1f03e9a449aa30c4": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/tasks/forward.yml": {
@@ -2363,19 +2395,19 @@
    ],
    "156ad848b274c11242d30d91a3441fdd6f31ce5c": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/tasks/main.yml": {
    "b8a1cab7ee5063a25dd3c4d6018c90659e1a5b9d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/Alpine.yml": {
    "0747de59730205c6e22cc55712fe383633e46622": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/Archlinux.yml": {
@@ -2385,31 +2417,31 @@
    ],
    "78b4285871f02fdd946b342c317584e0dbc580cc": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/Debian.yml": {
    "08f7596f11102ff6e17894c295d73a6143608ace": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/RedHat.yml": {
    "9904dde5ab1615e5f150de5cafc836071e01fe92": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/Suse.yml": {
    "359020b3587a3639193c352fa48a657f22c6dca7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_logging/vars/default.yml": {
    "731cbb92a7466ef6238a9f98b8c7f28358359142": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/README.md": {
@@ -2419,43 +2451,43 @@
    ],
    "25728276645a2c2beaa86ce5f8591c11abe7703b": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/defaults/main.yml": {
    "ff179488f13215eac53511f2026aaa4d3462d672": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/handlers/main.yml": {
    "54dd5653c6b139dfaadaab6ea2aa740f5b66d358": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/meta/main.yml": {
    "973c058591f5926f2dc88308e45dcace9126e4fb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/molecule/default/converge.yml": {
    "69f2f7b43c835df3567ec700511d66fc0956a857": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/molecule/default/molecule.yml": {
    "6be1636a65d9a707e68d89c0d518820898753dea": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/molecule/default/verify.yml": {
    "753c696e6f99ded5b9b32d775d84907fb86e2e8b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/tasks/apparmor.yml": {
@@ -2465,103 +2497,103 @@
    ],
    "4d9784ad72f4b6f3373637958307975c3cf119ef": [
     "0.74.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/tasks/main.yml": {
    "bb4189b118635312baca1aec26cef51fda961e7c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/tasks/selinux.yml": {
    "0286a51b17f84a426a634a584d4c7da684fffd3f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/Alpine.yml": {
    "83c62f8cf9ff7db8b830f5aba1007d85519cc3b7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/Archlinux.yml": {
    "344f076c73621ce431259fe17796a2219372ab09": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/Debian.yml": {
    "3fe9836a36f69458539e7ecb7596215c40e1148b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/RedHat.yml": {
    "8959f5c22b292bb35fb4ac8960feb1ad25dda1ed": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/Suse.yml": {
    "743266a0573bd5595bdef23e7eee12eb56336a18": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_mac/vars/default.yml": {
    "6c5221416af9e55866555929f8188dcfd34b73f8": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_ownership/defaults/main.yml": {
    "c96f112f0ea92ada61a6d7fd4828b5e8d196e469": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_ownership/filter_plugins/hm_ownership.py": {
    "b3f000f38aff00d7290c87a882b5ff6df803adae": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_ownership/meta/main.yml": {
    "c215bcdfc9fa8a85d82ed3ea2f6086fa19974f75": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_ownership/tasks/main.yml": {
    "24aa6da4e73115c35135f3f6d77c989d996e2bf3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/README.md": {
    "57dff7700593086347f912683386492c5fd514d5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/defaults/main.yml": {
    "a1aaec14a023a7505351f285bfda2639ffaabcdd": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/handlers/main.yml": {
    "1b8100c3b31e71012a53791813aad9cfaf28396c": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/meta/main.yml": {
    "ef8bde25d4a609cf68686787b1b63e93f0e8517f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/molecule/default/converge.yml": {
@@ -2571,25 +2603,25 @@
    ],
    "240c10c5434ea3ae7727d9b1bf1867954348fdf4": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/molecule/default/molecule.yml": {
    "f9663175cc09266e61aaebf6a5dc1bdf5ad24554": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/molecule/default/prepare.yml": {
    "6bbc096c91ff56c17388a9352b1d35e1a5ecce48": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/molecule/default/verify.yml": {
    "24652c9ddafc2179c5591defc274402921750d6e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/main.yml": {
@@ -2599,199 +2631,199 @@
    ],
    "09d3f9e94984e4bb1e0c04dd5b2703fcf2f3da00": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-Alpine.yml": {
    "e4026e2d32b25cf3c048bd73a02899dc7cf1c0af": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-Archlinux.yml": {
    "fff45fa94a9fe152c8e39ad40c3431451a14714b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-Debian.yml": {
    "d01022ca47e19db8fc1348ca32d951de9081be06": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-RedHat.yml": {
    "c7ff6214588c35b6f60f63892378fc701c6715b0": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-Suse.yml": {
    "edd36ba7ae6534507a5bbac693e7e3d16d79ce8f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/pin-unsupported.yml": {
    "6f70cff4c13317ca639c9bd51979ad89234223d9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-Alpine.yml": {
    "78f0ac4eedfba615aad4317eb81d819b45b94c32": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-Archlinux.yml": {
    "898514ed2c32e13c751114707988412a885b7364": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-Debian.yml": {
    "93744b20f717c526f1edf61970f29e81034a0036": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-RedHat.yml": {
    "c14e0a021c3643a06138401abb111becab95ff05": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-Suse.yml": {
    "2da6591519201967e5315ad108ed78c340774268": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/tasks/repos-unsupported.yml": {
    "c2967c177084d418b3678e4ec87609e202403049": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/Alpine.yml": {
    "090141661f4981f90afd08b6d1fc6beb298933b7": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/Archlinux.yml": {
    "c9242171504f582b9522520b07e5d278c143c463": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/Debian.yml": {
    "1f9ade0888a806e6f4975ae047325f6d1d2b25ae": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/RedHat.yml": {
    "7f6fb497bfbac7d4d778f39cc6424c207a857903": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/Suse.yml": {
    "c50c47445d6b74e456b1945c6007c7d97cf8d56f": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_packages/vars/default.yml": {
    "4395457ef2021762d7540e72a9cd8b9e1024d1dd": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/README.md": {
    "290425d0867d1902120f5f83d76e6508f956f91b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/defaults/main.yml": {
    "e1c97c984b8e2f0cfe28dd987ee997183d9acf8a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/handlers/main.yml": {
    "18ca230edc87918f6f426c157c569a8c35df68f6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/meta/main.yml": {
    "9a2ed9e71296dbe7b2156f5773793792d4202098": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/molecule/default/converge.yml": {
    "9f8287b579a8691d9a3878a78bf4286cb33d63cf": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/molecule/default/molecule.yml": {
    "c8eaa271df50dbcdc24cd2505ed4f8e257ca312a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/molecule/default/verify.yml": {
    "dffaba0a6e55c76a3d87aa158059720450b0bf78": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/tasks/main.yml": {
    "4294b4d2022fbf58761934887b2d6444d2fb5097": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/Alpine.yml": {
    "288935a03a26cc0bcb0d5076b9e0c6fa8a10dbed": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/Archlinux.yml": {
    "04ef831b9546fbd0ba46fe0c2c291dcbb0748b41": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/Debian.yml": {
    "71bbf2be29bd95dd13ae131a13a523b6ae8f3f64": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/RedHat.yml": {
    "018987960d2c97a25261af6e3ffeeaeff58ed4f9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/Suse.yml": {
    "f7d1c5872768e16207099bb8240b259f2d83545a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_resolver/vars/default.yml": {
    "5cfa94da0bd4744ff9d4fc4557f1ef828a50786d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/README.md": {
@@ -2801,25 +2833,25 @@
    ],
    "49d329a9cf7db673197890dc48960ed1cda35bab": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/defaults/main.yml": {
    "d0a970ea1ac98bc990ffe97593fb31ceb28b47cd": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/handlers/main.yml": {
    "060227b6f1f8b6a96e0b4be2a78b422860639ed4": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/meta/main.yml": {
    "ecc81b67f50c0c7be5662a9463aeaabef1ee5ac5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/molecule/default/converge.yml": {
@@ -2829,13 +2861,13 @@
    ],
    "6eec24a24db17d274c0eb96ddae71caa7f559894": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/molecule/default/molecule.yml": {
    "99fc30d4ef99ff8b078f575f85e92973eade708e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/molecule/default/prepare.yml": {
@@ -2845,7 +2877,7 @@
    ],
    "1ec2f3e2aa84c40fa5ca2c82c9aa00131ebe7004": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/molecule/default/verify.yml": {
@@ -2855,7 +2887,7 @@
    ],
    "2f1e1c5dc0bc68ee7e073c343fe057a5b5aba667": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/tasks/cron.yml": {
@@ -2865,19 +2897,19 @@
    ],
    "a41f7e9a0c09fab6f9bec845e67dcad9a80413dd": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/tasks/main.yml": {
    "49e46fc53a8d10f3e5eab64dcefa607e54599afa": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/tasks/systemd.yml": {
    "f95e36ec880af5d853501e8ccf5ef60cd3cb3c88": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/Alpine.yml": {
@@ -2887,37 +2919,37 @@
    ],
    "07457ecc3e12b20affdaacf743a018f2bb328155": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/Archlinux.yml": {
    "c151f5ad990a974262fa48f7f9e80a702f79cdcd": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/Debian.yml": {
    "50b2a7b0a200cdf985934803eba28b755df962bf": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/RedHat.yml": {
    "c4219cab03e8d3a51c2ce7ded77556854ad755f8": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/Suse.yml": {
    "8f8cd715eb4b201437b8ab79c5ad852fed9b71ef": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_services/vars/default.yml": {
    "65dc22301386a041366260a42e360c50583614f9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/README.md": {
@@ -2927,37 +2959,37 @@
    ],
    "7eeefab837b9645a0ed99269bc4ef53b9d03e0cf": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/defaults/main.yml": {
    "d52f2c9548be1ddc0136340260ba091e1b422b73": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/handlers/main.yml": {
    "4c92897a2e0705d0603cf74d8c39c0e181554be8": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/meta/main.yml": {
    "abe7c89e68c800d9a9c2058677f4b6ab03a8c6a9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/molecule/default/converge.yml": {
    "df7791b7c16617c80b5301d9ca805cc8ef175156": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/molecule/default/molecule.yml": {
    "2b20e10e5c41de8c0b49c9b5d2ebf8e83c65550d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/molecule/default/verify.yml": {
@@ -2967,7 +2999,7 @@
    ],
    "8d162c3dc0d0c035fc8b2f53616fe7f31448e3d3": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/filesystems.yml": {
@@ -2977,7 +3009,7 @@
    ],
    "8fc09c2b7a191e09c4fa4422a02512cf3ab0b43d": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/lvm.yml": {
@@ -2987,13 +3019,13 @@
    ],
    "939bf124a88714b9e83107c210e137fb0492cc69": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/main.yml": {
    "8cbe822d144eb3c8ed8a38758faf7d24953b21b9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/mounts.yml": {
@@ -3003,7 +3035,7 @@
    ],
    "6c18ece891e1548cd25253714b35353a015c37bd": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/signature.yml": {
@@ -3013,7 +3045,7 @@
    ],
    "5cc772ea01880a180522c3ec3a9ea38e20f6bf18": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/tasks/swap.yml": {
@@ -3023,7 +3055,7 @@
    ],
    "5b0e3d08f195d5dd888e7694cf6c63259be44abb": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/Alpine.yml": {
@@ -3033,37 +3065,37 @@
    ],
    "3cad8fbea41fd1379325f968d3235f44aa31dfcf": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/Archlinux.yml": {
    "2f6da021b38a8c0338693fe1ef98c74627b54380": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/Debian.yml": {
    "d28e535f0990a33b122ad99919a4521c851498e9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/RedHat.yml": {
    "e2698ec12156c68cf66dd8108fe8924fd88035b9": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/Suse.yml": {
    "d06cd2bbd65890847b4ef3c94fd8e4ecffc7d53b": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/default.yml": {
    "679688f63daeb56b3bf8f7beb64f358b5241bd82": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_storage/vars/main.yml": {
@@ -3073,43 +3105,43 @@
    ],
    "aab62c4a452f09a284e9cd06ce38c77e8b605703": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/README.md": {
    "b403f4929ccd4dbe9642133301d93cd4f0d382d4": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/defaults/main.yml": {
    "50fdd6a6424194ed010bb697a34de70ae40a07b3": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/handlers/main.yml": {
    "47da8e91f4bfb972165ae7e291c85a007c5c4aea": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/meta/main.yml": {
    "072d8b84ead8056beaf79dba96366f44d70985bc": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/molecule/default/converge.yml": {
    "0886897f52b3c51daff748c6f4aea5e04d159350": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/molecule/default/molecule.yml": {
    "8288913e863778a8527a679cbc6edcacc7d8b4cb": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/molecule/default/prepare.yml": {
@@ -3119,7 +3151,7 @@
    ],
    "bfd5b1869ce60efd35c4554989ca4a3945d5b39e": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/molecule/default/verify.yml": {
@@ -3129,67 +3161,67 @@
    ],
    "137532cbb0800d67b4f0cf9c16d08cb4a9d6a0e2": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/tasks/main.yml": {
    "ec15ad7dd0f7b9bb19e98ca151debdb2131da6ca": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/templates/chrony.conf.j2": {
    "376f0c3b7e1db123f2a52d94633250df172c1097": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/Alpine.yml": {
    "042ebd36702402d3686614646aab53477b52cfdc": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/Archlinux.yml": {
    "f6884c97e8326585a6e1731ad167a01bfc5266f1": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/Debian.yml": {
    "61f6d35bd1cd6e99c913c29ab4677126c9116f0e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/RedHat.yml": {
    "d527d3effc6d8a4ae2187dc52bf39ec72aa67947": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/Suse.yml": {
    "b05ca70c080ceaebf3f8b63098858fbc8f7967ad": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_time/vars/default.yml": {
    "c113d41f014c53037a56b484a156eb2d46136a9e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/README.md": {
    "2ed1fe5601e2bf14bf41a40355a3ddae2d9074ce": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/defaults/main.yml": {
    "dba79ce414a82cd65747546dad79ecd4e1c65864": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/handlers/main.yml": {
@@ -3199,31 +3231,31 @@
    ],
    "0cad87811566dc9cc3dc2b906ed9276cd6bba430": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/meta/main.yml": {
    "501a4aaeec3013f5f7c78c20a4ed811244aa7429": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/molecule/default/converge.yml": {
    "172656866a917bc1279ce01901a0ddb5e57d751a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/molecule/default/molecule.yml": {
    "e7195239ceba8b47735c993db2656bfb8bc7ee47": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/molecule/default/prepare.yml": {
    "0330062bc176203a6d28301f794d509aeeea754e": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/molecule/default/verify.yml": {
@@ -3233,13 +3265,13 @@
    ],
    "2dc1b26e55eb4eebde808eafb9d0568417b3cec2": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/tasks/main.yml": {
    "3c49b890b8f24e426b7684af2d688379e466a260": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/tasks/root-ssh.yml": {
@@ -3249,43 +3281,43 @@
    ],
    "b8bd6f522b16b75e3220d8c7a97213b097ab058b": [
     "0.79.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/Alpine.yml": {
    "e94424d7ab56e40cdf612fdf9d51585a3203862d": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/Archlinux.yml": {
    "6a2bf0e9daf93804a3a6eac1e397ea4e3937e628": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/Debian.yml": {
    "bc7d73c82a072185d41068f021d8e75f615203d6": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/RedHat.yml": {
    "cf6a3fd094cac9f9604245adac0506fe83eb522a": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/Suse.yml": {
    "d4811f6e4468bec0c0aac70939a84a55218d7eef": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/hm_users/vars/default.yml": {
    "ad958d7ff9aefed4b9542d2e69d51f2d14ccf4d5": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/defaults/main.yml": {
@@ -3295,19 +3327,19 @@
    ],
    "8ad859fd032f6da73c6e511a8f5dc4bb063e3756": [
     "0.66.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/handlers/main.yml": {
    "1f2d1a733168d4f10a9f10ae5599bb50041e8a09": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/meta/main.yml": {
    "e7a4137a8581dbab5ca1ca868a59f9559134313b": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/health.yml": {
@@ -3317,7 +3349,7 @@
    ],
    "6633fd10be56f07442effc26bb0bccbd3bcdc5b8": [
     "0.66.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/linux.yml": {
@@ -3331,25 +3363,25 @@
    ],
    "127db5773c01b68a3cf51e5363f145c5f64352bf": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/main.yml": {
    "c2e4fc998ba6f558f31cb4117a1016600383902e": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/repo-debian.yml": {
    "6ed3025fcfa31a037cc4346cfcb8fbc5e1270602": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/repo-redhat.yml": {
    "8d1de9fb7ad47a1b40c45a1cb2816b8d4dafc641": [
     "0.65.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/settings.yml": {
@@ -3359,7 +3391,7 @@
    ],
    "13bad1f582139f8093aee1a87e08595c4d0e84c7": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/tasks/windows.yml": {
@@ -3369,7 +3401,7 @@
    ],
    "7568c1504b86a1085a2d6c003ec8364d3c1af488": [
     "0.66.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/templates/homelab-manager.conf.j2": {
@@ -3379,7 +3411,7 @@
    ],
    "b2838f1a156b0b33bdc098e75f41f7d500a04265": [
     "0.66.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "ansible/roles/zabbix_agent2/vars/main.yml": {
@@ -3389,7 +3421,7 @@
    ],
    "be3d2bdaff50f3c1600e1bb2724f767b5c154781": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "discovery/README.md": {
@@ -3439,7 +3471,7 @@
    ],
    "94e9141bf7f7b62cb3ea9ca2b67e2af504de01d0": [
     "0.76.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/README.md": {
@@ -3449,7 +3481,7 @@
    ],
    "5472694f34c6840886fc5b46c83f5a83a8517593": [
     "0.61.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/decisions.md": {
@@ -3459,7 +3491,7 @@
    ],
    "67b5db3ae7dd842643cc872add780d5745217a7d": [
     "0.5.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/proxmox-tokens.md": {
@@ -3497,7 +3529,7 @@
    ],
    "bc6a03117693e6ef7399745f724ae87aba6186fa": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/recovery.md": {
@@ -3511,13 +3543,13 @@
    ],
    "e8a6e709ecfa990a13a7bba22dc16cdedc302b98": [
     "0.78.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/templates.md": {
    "3e06e5cf1fc0988268a3c835ccff42e7b93b843d": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "docs/zabbix-api-users.md": {
@@ -3531,7 +3563,7 @@
    ],
    "0bdf969a5568907b808ed0ac22d095a76544f767": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "homelab.yaml": {
@@ -3653,7 +3685,7 @@
    ],
    "b273ee50920a15c326fc382edf9d15749628418e": [
     "0.76.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/README.md": {
@@ -3675,49 +3707,49 @@
    ],
    "a2e03279dd6bdcefcf462f9d4981f89c181db054": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/debian-iso.pkr.hcl": {
    "4331a63a164e50e79417d7d5a44cf96f83e7a72b": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/distros/debian13.pkrvars.hcl": {
    "0e6e7720d2c46287554fe07b5d2a6975a1c44f18": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/http/preseed.pkrtpl": {
    "784608fa21650dff6a0e23093f523e2e21d2457a": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/plugins.pkr.hcl": {
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/scripts/finalize.sh": {
    "99e266f6e4151366e52ff5321bbcbf1cdb4f880b": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/scripts/remove-build-user.sh": {
    "0e00072f8224bd22a24dd78e559b8daebbe37d0a": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/debian-iso/variables.pkr.hcl": {
    "feb9b5031f876762c553bf34b3aff23751ec9f80": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/distros/debian13.pkrvars.hcl": {
@@ -3727,7 +3759,7 @@
    ],
    "d5a7518b56bc1d0b03c6e942f9f4e15d54815ae9": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/distros/rocky9.pkrvars.hcl": {
@@ -3737,7 +3769,7 @@
    ],
    "6b1704a4e1997f294c6e5b9063722d2bb8569e3c": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/distros/ubuntu2404.pkrvars.hcl": {
@@ -3747,7 +3779,7 @@
    ],
    "73c27d7eaa0920c71bbffd486700088c0a9f2648": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/linux.pkr.hcl": {
@@ -3765,7 +3797,7 @@
    ],
    "eec3381d7e70b5731beba48d111dd9501e086967": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/plugins.pkr.hcl": {
@@ -3775,7 +3807,7 @@
    ],
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/scripts/cleanup.sh": {
@@ -3785,7 +3817,7 @@
    ],
    "d25053c2931e847f6087171ed86bbef330098c70": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/scripts/provision.sh": {
@@ -3799,13 +3831,13 @@
    ],
    "afc97b92a0baff660d1ce0fe2a45d82ad65009f9": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/scripts/site.d/README.md": {
    "421adef20f7b595daaa1d7f8f1c130fc67c012a1": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/linux/variables.pkr.hcl": {
@@ -3823,61 +3855,61 @@
    ],
    "8a5762afc4b4d11333a7350977a7572ccd97b149": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/distros/rocky10.pkrvars.hcl": {
    "601e8c0c9e6607c1d7104381f2759f3aa729945a": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/distros/rocky9.pkrvars.hcl": {
    "6166ee9d98e51d603b006334d2da0458683c9ba6": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/http/ks.pkrtpl": {
    "1621bd58ed2be9315d3e9f851acda90b444584a4": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/plugins.pkr.hcl": {
    "3549e196a4b457b37f3c81134722b62df010413a": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/rocky-iso.pkr.hcl": {
    "3d084258b81e0b0c440fd31365a844f41fe28236": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/scripts/finalize.sh": {
    "e122b5dbc1337b41695b5320399e0de6de92df23": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/scripts/remove-build-user.sh": {
    "4fcef3db6ba50d2dd58aee045d1c98f4fe8fc064": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "packer/rocky-iso/variables.pkr.hcl": {
    "468fd015f6124a1f93bdcca332ba79b1e737440e": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "routeros/README.md": {
    "21a48806fcf01021b0467f20898beeebebc0c7e2": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "scripts/git-hooks/pre-commit": {
@@ -3899,7 +3931,7 @@
    ],
    "236f26caf80c18cbfda3642f5587fda07437e750": [
     "0.75.1",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "skill_issues.md": {
@@ -3913,7 +3945,7 @@
    ],
    "a5f158fdd5895253ee41c0a5a7738f917ae09c42": [
     "0.70.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/backend.tf": {
@@ -3923,13 +3955,13 @@
    ],
    "a3ab874cd4d720bc19b358b3c4fde745509549ed": [
     "0.5.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/backup-jobs.tf": {
    "aebca4941abb14156ecd46f23f0db374a3acc890": [
     "0.61.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/homelab.auto.tfvars": {
@@ -3955,7 +3987,7 @@
    ],
    "f2c513e01cff9928fcb34025e02b4db639b63948": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/main.tf": {
@@ -3993,19 +4025,19 @@
    ],
    "baaffe63d43b08f1dd4a89802399d226072f9773": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/outputs.tf": {
    "5d2b5dbc7b0293a989a80d3c6ca96f9b2dfa0d00": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/providers.tf": {
    "c8ca9666a902ed99144b101ea49eeb5771f84538": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/variables.tf": {
@@ -4043,13 +4075,13 @@
    ],
    "a1aa87381fa00265f38a3f25f4d99e764de4e575": [
     "0.73.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/environments/homelab/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/cloud-image-base/main.tf": {
@@ -4059,13 +4091,13 @@
    ],
    "26438ac6889c48da02ac3a088288e50aa578e1be": [
     "0.54.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/cloud-image-base/outputs.tf": {
    "b54d2adb3781f2bcac23f824b2e2c1d961f59512": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/cloud-image-base/variables.tf": {
@@ -4079,13 +4111,13 @@
    ],
    "81632ff0ad6bd7c1defd058e32e2a7182752630c": [
     "0.59.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/cloud-image-base/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-lxc/main.tf": {
@@ -4107,7 +4139,7 @@
    ],
    "b69558bef94101baa62947a38de20bef7137c585": [
     "0.63.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-lxc/outputs.tf": {
@@ -4117,7 +4149,7 @@
    ],
    "2bb8fb828733c51ef8b82597779e1edecc4d4ec5": [
     "0.63.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-lxc/variables.tf": {
@@ -4139,13 +4171,13 @@
    ],
    "1844f983a92f5362b78c34cd1326b68dbc30a9c7": [
     "0.63.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-lxc/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-vm/main.tf": {
@@ -4175,7 +4207,7 @@
    ],
    "d4e2b8cbf20fcbaf52bdc095805bfb475b7cc03c": [
     "0.67.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-vm/outputs.tf": {
@@ -4185,7 +4217,7 @@
    ],
    "ec79cf56dfc7b855bc13d573703caf4faa710bdc": [
     "0.63.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-vm/variables.tf": {
@@ -4211,19 +4243,19 @@
    ],
    "de458846d98da1725f91e6c7dc86a82830eb88d4": [
     "0.64.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/modules/proxmox-vm/versions.tf": {
    "331659d8b7e1e5869e16e2f6b7adb292b025350e": [
     "0.2.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "tofu/snippets/example-vendor-data.yaml": {
    "5d183874748d6786ab6943f01c82a65b3cd651e9": [
     "0.61.0",
-    "0.80.0"
+    "0.81.0"
    ]
   },
   "zabbix/README.md": {
@@ -4233,7 +4265,7 @@
    ],
    "ff2079e20db0dc73cbf1b29d1acf0d39834a1686": [
     "0.74.0",
-    "0.80.0"
+    "0.81.0"
    ]
   }
  }

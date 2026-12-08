@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.81.0 — 2026-12-08
 
 Moving off Rudder needs far less hand work: the migration understands the techniques a real Rudder setup uses,
 puts shared defaults into inventory groups once, and turns old whole-file copies into small override files.
