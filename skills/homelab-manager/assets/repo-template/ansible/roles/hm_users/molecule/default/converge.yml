@@ -19,6 +19,11 @@
         password_lock: true
       - name: hmbob
         state: absent
+      # keys only (what cm_migrate drafts for root): no groups, so group membership is left alone (#295)
+      - name: root
+        authorized_keys:
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExa3 admin@example.com
+        exclusive_keys: false
     hm_users_sudo_rules:
       - {name: backup, content: "%hmadmins ALL=(root) NOPASSWD: /usr/bin/true"}
     hm_users_root_ssh: prohibit-password

@@ -48,7 +48,8 @@
     uid: "{{ item.uid | default(omit) }}"
     group: "{{ item.group | default(omit) }}"
     groups: "{{ item.groups | default(omit) }}"
-    append: "{{ not (item.groups_exclusive | default(false) | bool) }}"
+    # append needs groups: an entry without them (keys only, e.g. root) leaves group membership alone (#295)
+    append: "{{ (not (item.groups_exclusive | default(false) | bool)) if item.groups is defined else omit }}"
     shell: "{{ item.shell | default(omit) }}"
     comment: "{{ item.comment | default(omit) }}"
     home: "{{ item.home | default(omit) }}"

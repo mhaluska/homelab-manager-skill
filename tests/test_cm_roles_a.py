@@ -142,6 +142,45 @@ class EmptyDataTests(unittest.TestCase):
             self.assertIn("failed=0", recap)
 
 
+APPEND_PLAY = """- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Render append per entry
+      ansible.builtin.set_fact:
+        out: "{{{{ out | default([]) + [{{'append': {expr}}}] }}}}"
+      loop: {items}
+    - name: Write the result
+      ansible.builtin.copy:
+        content: "{{{{ out | to_json }}}}"
+        dest: "{dest}"
+        mode: "0644"
+"""
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class UsersAppendTests(unittest.TestCase):
+    def test_append_only_with_groups(self):
+        """ansible.builtin.user needs groups when append is true: an entry without groups (keys only, e.g. root)
+        sends no append (GitHub issue #295)."""
+        import re
+        text = (ROLES / "hm_users/tasks/main.yml").read_text()
+        expr = re.search(r'^    append: "\{\{ (.+) \}\}"$', text, re.M).group(1)
+        items = [{}, {"groups": ["a"]}, {"groups": ["a"], "groups_exclusive": True}, {"groups": []}]
+        with tempfile.TemporaryDirectory() as tmp:
+            pb, out = Path(tmp, "play.yml"), Path(tmp, "out.json")
+            pb.write_text(APPEND_PLAY.format(expr=expr, items=json.dumps(items), dest=out))
+            env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
+                       ANSIBLE_INVENTORY_UNPARSED_WARNING="false")
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(pb)], cwd=tmp, env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+            # omit is dropped from the dict (newer ansible-core) or stays as its placeholder string
+            got = [v.get("append", "omit") for v in json.loads(out.read_text())]
+            got = ["omit" if str(v).startswith("__omit_place_holder__") else v for v in got]
+        self.assertEqual(got, ["omit", True, False, True])
+
+
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
 class SyntaxTests(unittest.TestCase):
     def test_molecule_playbooks_parse(self):

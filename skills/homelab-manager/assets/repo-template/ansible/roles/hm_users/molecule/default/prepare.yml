@@ -25,3 +25,7 @@
     - name: Host keys (EL creates them only when sshd first starts)
       ansible.builtin.command: ssh-keygen -A
       changed_when: false
+
+    - name: Root's groups before the role (verify compares, #295)
+      ansible.builtin.shell: id -Gn root > /root/.hm-root-groups
+      changed_when: false

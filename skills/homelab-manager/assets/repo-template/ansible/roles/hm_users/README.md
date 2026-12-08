@@ -30,7 +30,8 @@ hm_users_root_ssh: prohibit-password
 ```
 
 Behaviour:
-- `groups` are added to the user's other groups unless `groups_exclusive: true`.
+- `groups` are added to the user's other groups unless `groups_exclusive: true`. An entry without `groups`
+  leaves group membership alone, e.g. keys only for an existing account such as `root`.
 - `exclusive_keys: true` makes `authorized_keys` exactly the listed keys (an empty list removes every key).
 - A user's `sudo` rule goes to `/etc/sudoers.d/hm-user-<name>`; a listed user without one has that file removed.
   Every sudoers file is checked with `visudo -cf` before it is written, and `/etc/sudoers` gets

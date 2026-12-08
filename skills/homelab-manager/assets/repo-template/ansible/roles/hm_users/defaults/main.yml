@@ -10,7 +10,7 @@ hm_users_groups: []
 #   - name: alice
 #     uid: 2001                  # optional
 #     group: alice               # primary group (optional; must exist or be in hm_users_groups)
-#     groups: [admins]           # supplementary groups, added to the ones the user has
+#     groups: [admins]           # supplementary groups, added to the ones the user has; omitted: left alone
 #     groups_exclusive: false    # true: exactly these supplementary groups (others are removed)
 #     shell: /bin/bash
 #     comment: Alice Example

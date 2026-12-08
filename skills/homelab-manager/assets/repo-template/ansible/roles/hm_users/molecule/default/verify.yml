@@ -20,6 +20,16 @@
         src: /etc/sudoers.d/hm-user-hmalice
       register: hm_users_verify_sudo
 
+    - name: Keys of root
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: hm_users_verify_root_keys
+
+    - name: Root's groups now and before the role
+      ansible.builtin.shell: id -Gn root; cat /root/.hm-root-groups
+      register: hm_users_verify_root_groups
+      changed_when: false
+
     - name: Root drop-in
       ansible.builtin.slurp:
         src: /etc/ssh/sshd_config.d/20-hm-users.conf
@@ -46,3 +56,6 @@
           - "'alice@example.com' in (hm_users_verify_keys.content | b64decode)"
           - "(hm_users_verify_sudo.content | b64decode) == 'hmalice ALL=(ALL) NOPASSWD: ALL\\n'"
           - "'PermitRootLogin prohibit-password' in (hm_users_verify_dropin.content | b64decode)"
+          - "'admin@example.com' in (hm_users_verify_root_keys.content | b64decode)"
+          - hm_users_verify_root_groups.stdout_lines | length == 2
+          - hm_users_verify_root_groups.stdout_lines[0] == hm_users_verify_root_groups.stdout_lines[1]
