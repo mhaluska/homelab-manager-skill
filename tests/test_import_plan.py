@@ -436,6 +436,38 @@ class ImportPlanTests(unittest.TestCase):
                                  cwd=self.env, capture_output=True, text=True)
             self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
 
+    def in_process(self, ansible):
+        """report() of plan() with a given Ansible inventory (no ansible-inventory run)."""
+        p = tip.plan(tip.hmlib.load_config(self.d), None, [], ansible=ansible)
+        return tip.report(p)
+
+    def discovery(self, kind, hosts):
+        (self.d / "discovery" / f"{kind}.json").write_text(json.dumps({"collected_at": "x", "hosts": hosts}))
+
+    def test_suggested_tags_from_discovery(self):   # GitHub issue #287
+        tagged = vm(192, "tagged")
+        tagged["tags"] = "prod"
+        self.snapshot({"config_version": 3, "guests": [vm(190, "web1"), lxc(191, "dns1", ostype="ubuntu"),
+                                                       tagged, vm(193, "nodisc"), vm(194, "vmid-match")]})
+        self.discovery("updates", {"web1": {"os": "Debian 13.8"}, "tagged": {"os": "Debian 13.8"},
+                                   "byvmid": {"os": "Red Hat Enterprise Linux 9.4"}})
+        self.discovery("containers", {"web1": {"runtimes": ["docker"]}, "dns1": {"runtimes": []}})
+        self.discovery("security", {"dns1": {"output": ["@@os", "virt|lxc", "@@sshd", "name|nope"]},
+                                    "web1": {"output": ["@@os", "name|Rocky Linux 9 (Blue Onyx)"]}})
+        out = self.in_process({"web1": {"groups": ["debian"]}, "dns1": {"groups": ["debian"]},
+                               "tagged": {"groups": []}, "nodisc": {"groups": []},
+                               "byvmid": {"groups": [], "proxmox_vmid": 194}})
+
+        def head(key):
+            return out[out.index(f"# {key}"):out.index(f'"{key.split()[1]}" = {{')]
+        self.assertIn("# suggested tags (from discovery, not set): debian, docker\n", head("190 web1"))
+        self.assertIn("# suggested tags (from discovery, not set): ubuntu\n", head("191 dns1"))   # the LXC ostype
+        self.assertIn("# suggested tags (from discovery, not set): rhel\n", head("194 vmid-match"))
+        self.assertNotIn("suggested tags", head("192 tagged"))   # has Proxmox tags
+        self.assertNotIn("suggested tags", head("193 nodisc"))   # no discovery data
+        web = out[out.index('"web1" = {'):]
+        self.assertNotIn("tags", web[:web.index("\n  }")])        # never set
+
     def test_uefi_needs_the_new_template(self):
         """An environment from before 0.64.0: its plan would switch to SeaBIOS or remove the EFI disk, the TPM state
         or a device's ROM file, so no entry."""

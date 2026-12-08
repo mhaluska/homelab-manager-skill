@@ -15,6 +15,8 @@ devices passed through by resource mapping). Above an entry a comment names what
 (the few settings the modules don't carry, e.g. disk I/O limits). A guest the modules can't represent without a
 rebuild or lost hardware (a raw PCI ID or USB passthrough, a root disk other than scsi0, NICs or mount points
 numbered with a gap, VLAN trunks, ...) gets no entry: it stays unmanaged, with a line for docs/decisions.md.
+A Windows VM gets ansible_groups = ["windows"]; a guest without Proxmox tags that discovery knows (its inventory
+host's OS and container runtime) a comment line with suggested tags, never set.
 
 Read-only by default (stdout). --write creates or extends imports.tf in the environment and adds the entries inside
 the `vms` / `containers` maps of homelab.auto.tfvars; it never changes an existing entry or import block. Then the
@@ -30,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hmlib  # noqa: E402
+from guest_map import inventory_index, inventory_match  # noqa: E402
 
 CONFIG_VERSION = 3          # proxmox_inventory.CONFIG_VERSION that carries cpu, protection, swap, DNS, hostname (2)
 #                             and an LXC's console settings (3)
@@ -709,6 +712,65 @@ def lxc_entry(g: dict, ctx: dict) -> Entry:
     return e
 
 
+# --- discovery: suggested tags (GitHub issue #287) --------------------------------------------------------------
+
+OS_TAGS = {"red hat": "rhel"}   # OS names whose first word is no good tag
+
+
+def os_tag(name) -> str | None:
+    """'Debian 13.8' / 'Debian GNU/Linux 13 (trixie)' → 'debian'."""
+    name = " ".join(str(name or "").lower().split())
+    tag = next((t for prefix, t in OS_TAGS.items() if name.startswith(prefix)), None)
+    if not tag:
+        tag = re.sub(r"[^a-z0-9_-]+", "", (name.split() or [""])[0])
+    return tag or None
+
+
+def discovery_hosts(root: Path) -> dict[str, dict]:
+    """{inventory host: {"os": tag or None, "runtimes": [...]}} of what discovery knows for sure about each host:
+    the OS (updates.json `os`, else the `@@os` section of security.json) and container runtimes (containers.json).
+    Purpose is never guessed."""
+    def hosts(kind: str) -> dict:
+        try:
+            doc = json.loads(hmlib.discovery_file(root, kind).read_text())
+        except (OSError, ValueError):
+            return {}
+        h = doc.get("hosts") if isinstance(doc, dict) else None
+        return h if isinstance(h, dict) else {}
+    out: dict[str, dict] = {}
+    for name, h in hosts("security").items():
+        lines = [str(x) for x in (h.get("output") or [])] if isinstance(h, dict) else []
+        section, os_name = "", None
+        for line in lines:
+            if line.startswith("@@"):
+                section = line
+            elif section == "@@os" and line.startswith("name|"):
+                os_name = line[len("name|"):]
+                break
+        out.setdefault(name, {"os": None, "runtimes": []})["os"] = os_tag(os_name)
+    for name, h in hosts("updates").items():
+        tag = os_tag(h.get("os")) if isinstance(h, dict) else None
+        rec = out.setdefault(name, {"os": None, "runtimes": []})
+        rec["os"] = tag or rec["os"]
+    for name, h in hosts("containers").items():
+        rt = h.get("runtimes") if isinstance(h, dict) else None
+        out.setdefault(name, {"os": None, "runtimes": []})["runtimes"] = sorted(
+            {t for t in (re.sub(r"[^a-z0-9_-]+", "", str(r).lower()) for r in rt or []) if t})
+    return out
+
+
+def suggested_tags(e: Entry, known: dict | None) -> list[str]:
+    """Tags for a guest without Proxmox tags that discovery knows (known: its discovery_hosts record): its OS (an
+    LXC's ostype when discovery has no OS) and container runtimes."""
+    if known is None or tags(e.g):
+        return []
+    os_name = known.get("os")
+    if not os_name and e.kind == "containers":
+        ostype = str((e.g.get("config") or {}).get("ostype") or "")
+        os_name = ostype if ostype not in ("", "unmanaged") else None
+    return [t for t in dict.fromkeys(([os_name] if os_name else []) + list(known.get("runtimes") or [])) if t]
+
+
 # --- output -----------------------------------------------------------------------------------------------------
 
 def hcl(value) -> str:
@@ -783,7 +845,9 @@ def insert_entries(text: str, kind: str, entries: list[str]) -> str:
 
 # --- main -------------------------------------------------------------------------------------------------------
 
-def plan(cfg: dict, site_name: str | None, wanted: list[str]) -> dict:
+def plan(cfg: dict, site_name: str | None, wanted: list[str], ansible: dict | None = None) -> dict:
+    """ansible: the managed inventory's hosts (hmlib.load_ansible; read here when None), matched to the guests like
+    guest_map.py does, for discovery's suggested tags."""
     root = Path(cfg["_root"])
     st = hmlib.site(cfg, site_name)
     env = hmlib.tofu_env(cfg, st["name"] or None)
@@ -811,6 +875,7 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str]) -> dict:
     ctx = {"defaults": tv["defaults"], "node_datastores": "node_datastores" in tv["defaults"]}
 
     found, already, templates, entries, blocked = set(), [], 0, [], []
+    index, known = None, {}   # read once there is an entry
     used = {k: set(v) for k, v in tv["keys"].items()}
     for g in guests:
         ids = {str(g.get("vmid")), str(g.get("name") or "")}
@@ -860,6 +925,13 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str]) -> dict:
         if e.blockers:
             blocked.append(e)
             continue
+        if index is None:
+            index = inventory_index(hmlib.load_ansible(root)[0] if ansible is None else ansible)
+            known = discovery_hosts(root)
+        host = inventory_match(index, st["name"], g)
+        suggest = suggested_tags(e, known.get(host[0]) if host else None)
+        if suggest:
+            e.comments.append("suggested tags (from discovery, not set): " + ", ".join(suggest))
         used.setdefault(e.kind, set()).add(e.key)
         entries.append(e)
     missing = [w for w in wanted if w not in found]

@@ -100,15 +100,27 @@ def vlan_of(table: list[dict], ip: str) -> dict | None:
     return None
 
 
-def build(cfg: dict, snaps, net_hosts: dict, ansible: dict, ros: dict) -> str:
-    multi = len(hmlib.sites(cfg)) > 1
-    findings, sections, guest_ips = [], [], set()
+def inventory_index(ansible: dict) -> tuple[dict, dict]:
+    """(by (site, VMID), by (site, short name)) of the Ansible hosts (hmlib.load_ansible), for inventory_match."""
     by_vmid, by_name = {}, {}
     for h, v in ansible.items():
         site_names = hmlib.host_sites(v.get("groups")) or [""]
         if v.get("proxmox_vmid") not in (None, ""):
             by_vmid[(site_names[0], str(v["proxmox_vmid"]))] = (h, v)
         by_name.setdefault((site_names[0], h.lower().split(".")[0]), (h, v))
+    return by_vmid, by_name
+
+
+def inventory_match(index: tuple[dict, dict], site_name: str, g: dict) -> tuple[str, dict] | None:
+    """(host, vars) of the Ansible host that is guest g of site site_name: by proxmox_vmid, else by name."""
+    by_vmid, by_name = index
+    return by_vmid.get((site_name, str(g.get("vmid")))) or by_name.get((site_name, host_name(g.get("name"))))
+
+
+def build(cfg: dict, snaps, net_hosts: dict, ansible: dict, ros: dict) -> str:
+    multi = len(hmlib.sites(cfg)) > 1
+    findings, sections, guest_ips = [], [], set()
+    index = inventory_index(ansible)
     for st, snap in snaps:
         table = hmlib.vlans(cfg, st["name"])
         scheme = hmlib.get(hmlib.site_config(cfg, st["name"]), "vmid_scheme")
@@ -122,7 +134,7 @@ def build(cfg: dict, snaps, net_hosts: dict, ansible: dict, ros: dict) -> str:
                 continue
             ref = f"{where}{g.get('vmid')} {g.get('name') or '?'}"
             rows = guest_rows(g, ros) if "config" in g else []
-            ans = by_vmid.get((st["name"], str(g.get("vmid")))) or by_name.get((st["name"], host_name(g.get("name"))))
+            ans = inventory_match(index, st["name"], g)
             all_ips = [a["ip"] for r in rows for a in r["addrs"]]
             primary = [a["ip"] for r in rows for a in r["addrs"] if not a["extra"]]
             guest_ips.update(all_ips)
