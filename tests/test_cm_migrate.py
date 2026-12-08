@@ -54,7 +54,12 @@ API = {
         {"id": "n1", "hostname": "web1.example.com", "ipAddresses": ["192.0.2.11"], "os": {"fullName": "Debian 12"}},
         {"id": "n2", "hostname": "db1", "ipAddresses": ["192.0.2.12"]},
         {"id": "n3", "hostname": "old1", "ipAddresses": ["192.0.2.13"]}]},
+    # Rudder's shape (GitHub issue #297): node -> rules -> directives; level 2 stops at the rules
     "compliance/nodes?level=2": {"nodes": [
+        {"id": "n1", "name": "web1", "compliance": 97.5, "policyMode": "enforce",
+         "rules": [{"id": "r1", "compliance": 95}, {"id": "r2", "compliance": 100}]},
+        {"id": "n2", "name": "db1", "compliance": 100, "rules": [{"id": "r1", "compliance": 100}]}]},
+    "compliance/nodes?level=3": {"nodes": [
         {"id": "n1", "name": "web1", "compliance": 97.5, "policyMode": "enforce", "rules": [
             {"id": "r1", "directives": [{"id": "d-pkg", "compliance": 100}, {"id": "d-ntp", "compliance": 90}]},
             {"id": "r2", "directives": [{"id": "d-users", "compliance": 100}, {"id": "d-keys", "compliance": 100},
@@ -97,10 +102,17 @@ class RudderMapTests(unittest.TestCase):
                 raise cm.RudderError(f"GET {path}: HTTP 500")
             raise cm.RudderError(f"GET {path}: HTTP 404")
         d = cm.read_rudder(rudder)
-        self.assertIn("compliance/nodes?level=2", asked)
+        self.assertIn("compliance/nodes?level=3", asked)
         self.assertEqual(sorted(d["compliance"]), ["n1", "n2"])
         with self.assertRaisesRegex(cm.RudderError, "HTTP 500"):
-            rudder("nodes/compliance?level=2")
+            rudder("nodes/compliance?level=3")
+
+    def test_read_a_directive_in_two_rules_keeps_the_lowest(self):
+        api = dict(API)
+        api["compliance/nodes?level=3"] = {"nodes": [{"id": "n1", "compliance": 90, "rules": [
+            {"id": "r1", "directives": [{"id": "d-pkg", "compliance": 80}]},
+            {"id": "r2", "directives": [{"id": "d-pkg", "compliance": 100}]}]}]}
+        self.assertEqual(cm.read_rudder(lambda p: api[p])["compliance"]["n1"]["directives"], {"d-pkg": 80})
 
     def test_rule_targets(self):
         groups = {"g-web": {"n1"}, "g-db": {"n2"}}
@@ -178,6 +190,29 @@ class RudderMapTests(unittest.TestCase):
         self.assertIn("set packages: skill for web1", steps)
         self.assertIn("directives (Tools)", steps)
         self.assertIn("rudder-agent state=absent", steps)
+
+    def test_parity_falls_back_to_the_node(self):
+        """No per-directive data (a rudder.json read at level 2, GitHub issue #297): a node at 100 % counts for
+        its directives, with a note; a node below 100 % is not ready."""
+        d = doc()
+        for c in d["compliance"].values():
+            c["directives"] = {}
+        plan = cm.host_plan(d, MANAGED)
+        comp = {"hosts": {"web1": {"classes": {"packages": {"owner": "rudder", "parity": "compliant"}}}}}
+        d["compliance"]["n1"]["compliance"] = 100
+        lines, bad = cm.parity(d, plan, comp, ["web1"])
+        text = "\n".join(lines)
+        self.assertIn("run `rudder read` again", lines[0])
+        self.assertIn("- `web1` packages: Rudder 100 % (node; per-directive data not available), skill compliant "
+                      "— ready", text)
+        self.assertEqual(bad, 0)
+        d["compliance"]["n1"]["compliance"] = 90
+        lines, bad = cm.parity(d, plan, comp, ["web1"])
+        self.assertIn("- `web1` packages: Rudder ? (node 90 %, per-directive data missing), skill compliant — not "
+                      "ready", "\n".join(lines))
+        self.assertEqual(bad, 4)      # every class of the host
+        lines, _ = cm.parity(doc(), plan, comp, ["web1"])
+        self.assertNotIn("rudder read` again", "\n".join(lines))
 
 
 def directive(name, technique, **params):

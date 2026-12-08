@@ -143,6 +143,13 @@ From Rudder (API with a read-only account: Administration → API accounts, read
 3. `config_plan.py --parity -l <hosts>`: check mode over the skill's and Rudder's classes; then
    `cm_migrate.py rudder parity`: per host and class Rudder's compliance and the skill's check. Every line must say
    ready (Rudder at 100 % and the skill compliant); a mismatch means the data differs from what Rudder enforces.
+   Rudder's side is the compliance per directive (`rudder read` asks for level 3; a directive that reaches a node
+   through two rules counts with the lower value). A node without per-directive data (an older `rudder.json`,
+   which parity asks to read again) falls back to the node's value: at 100 % every directive on it is
+   compliant ("Rudder 100 % (node; per-directive data not available)"); below 100 % the shortfall can't be put on a
+   class, so the host is not ready. Cross-check on the host: `rudder agent run` lists one line per check; every
+   line `compliant` and none `repaired` or `error` means Rudder is at 100 % there. After the exclusion (handover
+   step 2) only Rudder's own system checks remain in that list, which shows no rule targets the host any more.
 4. `cm_migrate.py rudder handover --host <h> [--class <c>]` prints the batch's steps, each with approval: stop the
    directive in Rudder (audit, then disable, or take the hosts out of the rule's groups), set the classes to
    `skill` in ownership.yml, put the full files back to the package's version (kept as `<file>.rudder`; the

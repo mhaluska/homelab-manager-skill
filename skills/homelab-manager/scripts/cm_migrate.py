@@ -3,7 +3,7 @@
 
 Rudder, over its REST API with a read-only token (secret rudder-ro: kind env, env RUDDER_RO_TOKEN; GET only):
     with_secrets.py rudder-ro -- python3 cm_migrate.py rudder read [--no-write]
-                    rules, directives, groups, nodes and node compliance -> discovery/rudder.json
+                    rules, directives, groups, nodes and compliance per directive -> discovery/rudder.json
     cm_migrate.py rudder map [--out DIR] [--host H ...]
                     each directive -> setting class and hm_* variables with Rudder's current values, as drafts:
                     DIR/group_vars/<group>.yml (values the hosts of an inventory group share; list variables in
@@ -55,6 +55,7 @@ TOKEN_ENV = "RUDDER_RO_TOKEN"
 DISCOVERY = Path("discovery") / "rudder.json"
 DRAFTS = Path("ansible") / "migration" / "rudder"
 TIMEOUT = 60
+COMPLIANCE_LEVEL = 3
 # technique name (lower case, a part of it) -> class; first match wins. Ownership only: the values of a technique
 # without a mapper below are listed in unmapped.md.
 TECHNIQUE_CLASS = [
@@ -138,7 +139,8 @@ def read_rudder(fetch_fn) -> dict:
     directives = fetch_fn("directives").get("directives") or []
     groups = fetch_fn("groups").get("groups") or []
     nodes = fetch_fn("nodes?include=minimal,os,ipAddresses").get("nodes") or []
-    comp = fetch_fn("compliance/nodes?level=2").get("nodes") or []
+    # node -> rules -> directives -> components: level 3 stops at the directives (level 2 has none, GitHub #297)
+    comp = fetch_fn(f"compliance/nodes?level={COMPLIANCE_LEVEL}").get("nodes") or []
     out = {"rules": [{"id": r.get("id"), "name": clean(r.get("displayName"), 120), "enabled": r.get("enabled", True),
                       "directives": list(r.get("directives") or []), "targets": r.get("targets") or []}
                      for r in rules if not r.get("system")],
@@ -160,7 +162,11 @@ def read_rudder(fetch_fn) -> dict:
             ds = r.get("directives") or []
             for d in ds if isinstance(ds, list) else [ds]:
                 if isinstance(d, dict) and d.get("id"):
-                    rows[d["id"]] = d.get("compliance")
+                    v, old = d.get("compliance"), rows.get(d["id"])
+                    # a directive that reaches the node through two rules: the lower value counts
+                    if d["id"] not in rows or (isinstance(v, (int, float))
+                                               and (not isinstance(old, (int, float)) or v < old)):
+                        rows[d["id"]] = v
         out["compliance"][n.get("id")] = {"compliance": n.get("compliance"), "mode": n.get("policyMode"),
                                          "directives": rows}
     return out
@@ -847,6 +853,10 @@ def parity(doc: dict, plan: dict, comp: dict, hosts: list[str] | None = None) ->
     check-mode result, and the number of mismatches."""
     directives = {d["name"]: d["id"] for d in doc.get("directives") or []}
     lines, bad = [], 0
+    rcomp = doc.get("compliance") or {}
+    if rcomp and not any((x or {}).get("directives") for x in rcomp.values()):
+        lines.append("rudder.json has no per-directive compliance (read by an older `cm_migrate.py rudder read`): "
+                     "run `rudder read` again. Until then a node at 100 % counts for each of its directives.")
     for h, e in sorted((h, e) for h, e in plan.items() if not h.startswith("_")):
         if hosts and h not in hosts:
             continue
@@ -858,9 +868,21 @@ def parity(doc: dict, plan: dict, comp: dict, hosts: list[str] | None = None) ->
             vals = [rc.get("directives", {}).get(directives.get(n)) for n in e["classes"][c]]
             vals = [v for v in vals if isinstance(v, (int, float))]
             rud = min(vals) if vals else None
+            # the node's value stands in only where the node has no per-directive data at all
+            node = rc.get("compliance") if isinstance(rc.get("compliance"), (int, float)) \
+                and not rc.get("directives") else None
+            shown = "?" if rud is None else f"{rud:.0f} %"
+            if rud is None and node is not None and node >= 100:
+                # every directive on a node at 100 % is at 100 %
+                rud, shown = 100, "100 % (node; per-directive data not available)"
+            elif rud is None and node is not None:
+                shown = f"? (node {node:.0f} %, per-directive data missing)"
             mine = (ce.get(c) or {}).get("status") if (ce.get(c) or {}).get("owner") == cmlib.SKILL \
                 else (ce.get(c) or {}).get("parity")
-            if rud is None or mine is None:
+            if rud is None and node is not None:
+                verdict, bad = ("not ready: the shortfall can't be put on a class (`rudder agent run` on the host "
+                                "shows which directive is not compliant)"), bad + 1
+            elif rud is None or mine is None:
                 verdict = "not checked yet" + (" (config_plan.py --parity)" if mine is None else " (rudder read)")
             elif rud < 100:
                 verdict, bad = f"Rudder itself is not compliant ({rud:.0f} %): settle that first", bad + 1
@@ -868,7 +890,7 @@ def parity(doc: dict, plan: dict, comp: dict, hosts: list[str] | None = None) ->
                 verdict = "ready: the data reproduces what Rudder enforces"
             else:
                 verdict, bad = f"mismatch: the skill's check says {mine} — fix the data before the handover", bad + 1
-            lines.append(f"- `{h}` {c}: Rudder {'?' if rud is None else f'{rud:.0f} %'}, skill {mine or '?'} — {verdict}")
+            lines.append(f"- `{h}` {c}: Rudder {shown}, skill {mine or '?'} — {verdict}")
     return lines or ["No mapped host: run `cm_migrate.py rudder map` first."], bad
 
 
