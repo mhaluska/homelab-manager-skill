@@ -973,7 +973,7 @@ esac
 
     def test_lxc_known_failures(self):  # GitHub issue #285: auth-rpcgss-module and kernel mounts in a container
         script = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/files/lxc-known-failures.sh"
-        def run(mode, failed, virt="lxc", uid_map="0 100000 65536", module=True):
+        def run(mode, failed, virt="lxc", uid_map="0 100000 65536", module=True, journal=""):
             d = Path(tempfile.mkdtemp())
             self.addCleanup(shutil.rmtree, d)
             (d / "proc/self").mkdir(parents=True)
@@ -987,6 +987,7 @@ esac
 echo "$*" >> {d}/log
 case "$1" in list-units) printf '{rows}' ;; esac
 """)
+            (d / "bin/journalctl").write_text(f"#!/bin/sh\nprintf '{journal}'\n")
             for b in (d / "bin").iterdir():
                 b.chmod(0o755)
             r = subprocess.run(["sh", str(script), mode], capture_output=True, text=True, timeout=30,
@@ -1008,6 +1009,13 @@ case "$1" in list-units) printf '{rows}' ;; esac
                                                                         "reset-failed auth-rpcgss-module.service"]))
         self.assertEqual(run("fix", units, virt="none"), ([], []))           # not a container
         self.assertEqual(run("check", []), ([], []))
+        # GitHub issue #266: chronyd can't set the clock in a container, rpc_pipefs can't be mounted unprivileged
+        more = ["chronyd.service", "var-lib-nfs-rpc_pipefs.mount"]
+        self.assertEqual(run("check", more)[0], [["mask", "chronyd.service"], ["mask", "var-lib-nfs-rpc_pipefs.mount"]])
+        self.assertEqual(run("check", more, uid_map="0 0 4294967295")[0], [])   # privileged, no adjtimex error logged
+        self.assertEqual(run("check", more, uid_map="0 0 4294967295",
+                             journal="Fatal error : adjtimex(0x8001) failed : Operation not permitted\\n")[0],
+                         [["mask", "chronyd.service"]])
         pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
         for name, call in (("lxc-baseline.yml", "--, /bin/sh, -s, fix]"),
                            ("dist-upgrade-el.yml", "files/lxc-known-failures.sh fix"),

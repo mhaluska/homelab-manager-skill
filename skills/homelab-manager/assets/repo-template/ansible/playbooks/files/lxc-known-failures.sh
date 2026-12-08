@@ -17,6 +17,12 @@ systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{ pri
   case $u in
     sys-kernel-config.mount|sys-kernel-debug.mount|sys-kernel-tracing.mount)
       [ "$unpriv" = 1 ] && echo "mask${tab}$u${tab}an unprivileged container can't mount it" ;;
+    var-lib-nfs-rpc_pipefs.mount)   # nfs-utils: rpc_pipefs can't be mounted unprivileged (GitHub issue #266)
+      [ "$unpriv" = 1 ] && echo "mask${tab}$u${tab}an unprivileged container can't mount rpc_pipefs (mount NFS on the node and bind-mount it)" ;;
+    chronyd.service)   # adjtimex needs CAP_SYS_TIME, which a container lacks: the node keeps the time (GitHub issue #266)
+      if [ "$unpriv" = 1 ] || journalctl -b --no-pager -o cat -u chronyd.service 2>/dev/null | grep -q 'adjtimex.*not permitted'; then
+        echo "mask${tab}$u${tab}a container can't set the clock (no CAP_SYS_TIME); the Proxmox node keeps the time"
+      fi ;;
     auth-rpcgss-module.service)   # ExecStart=modprobe -q auth_rpcgss (with /etc/krb5.keytab): no modprobe in a container
       if [ -d "$root/sys/module/auth_rpcgss" ]; then
         echo "mask${tab}$u${tab}the node has auth_rpcgss loaded; a container can't load modules"
