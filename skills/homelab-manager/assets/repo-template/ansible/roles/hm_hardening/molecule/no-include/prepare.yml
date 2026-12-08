@@ -1,0 +1,50 @@
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Fresh package lists (test images ship without them)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: SSH server
+      ansible.builtin.package:
+        name: "{{ hm_hardening_prepare_ssh[ansible_facts.os_family] | default(['openssh-server']) }}"
+        state: present
+      vars:
+        hm_hardening_prepare_ssh: {RedHat: [openssh-server, openssh-clients], Archlinux: [openssh], Suse: [openssh]}
+
+    - name: SSH host keys (a real host makes them when sshd first starts)
+      ansible.builtin.command: ssh-keygen -A
+      args:
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    - name: Does /etc/ssh/sshd_config exist? (openSUSE 16 ships only /usr/etc/ssh/sshd_config)
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config
+      register: hm_hardening_prepare_conf
+
+    - name: A copy in /etc to edit
+      ansible.builtin.copy:
+        src: /usr/etc/ssh/sshd_config
+        dest: /etc/ssh/sshd_config
+        remote_src: true
+        mode: "0600"
+      when: not hm_hardening_prepare_conf.stat.exists
+
+    - name: No Include in sshd_config (what a replaced file looks like)
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^\s*Include\s'
+        state: absent
+
+    - name: Privilege separation directory (Debian family)
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        mode: "0755"
+
+    - name: The configuration still parses
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false

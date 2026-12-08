@@ -23,6 +23,10 @@ hm_hardening_fix: []
 # LoginGraceTime: 60, AddressFamily: inet} (true/false are written yes/no). For values that differ from the
 # distribution's; sshd -T must show them afterwards. A keyword a fix sets is refused (the fix's value wins).
 hm_hardening_sshd_settings: {}
+# Where sshd_config does not include sshd_config.d (a configuration tool replaced the file), the lines above go to
+# the top of sshd_config. true: add `Include /etc/ssh/sshd_config.d/*.conf` there instead (OpenSSH 8.2 and later,
+# checked with sshd -t). Drop-ins already on the host (e.g. cloud-init's) then apply too: the plan lists them.
+hm_hardening_sshd_include: false
 
 # Setting ids this host keeps as they are: finding ids (ssh-password-auth, ...) and devsec sections (os-pam,
 # os-sysctl, ...: README.md). * and ? match like the audit's accept patterns.

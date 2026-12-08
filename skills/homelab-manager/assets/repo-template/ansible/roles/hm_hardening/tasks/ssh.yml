@@ -92,6 +92,80 @@
       failed_when: hm_hardening_include.rc > 1
       check_mode: false
 
+    - name: OpenSSH version (older sshd has no -V and prints it with its usage)  # noqa: risky-shell-pipe
+      ansible.builtin.shell: /usr/sbin/sshd -V 2>&1 | grep -oE 'OpenSSH_[0-9]+\.[0-9]+' | head -n 1
+      register: hm_hardening_openssh
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: hm_hardening_sshd_include | bool and hm_hardening_include.rc != 0
+
+    - name: Can sshd_config get the Include?
+      ansible.builtin.set_fact:
+        hm_hardening_include_possible: >-
+          {{ hm_hardening_sshd_include | bool and hm_hardening_include.rc == 1
+             and hm_hardening_before.results[0].content is defined
+             and (hm_hardening_openssh.stdout | default('') | regex_replace('^OpenSSH_', '') or '0') is version('8.2', '>=') }}
+
+    - name: Drop-ins sshd starts to read with the Include
+      ansible.builtin.find:
+        paths: /etc/ssh/sshd_config.d
+        patterns: "*.conf"
+      register: hm_hardening_other_dropins
+      check_mode: false
+      when: hm_hardening_include_possible | bool
+
+    - name: The drop-ins that start to apply
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: hm_hardening_sshd_include adds the Include to sshd_config, so sshd starts to read
+          {{ hm_hardening_found | join(', ') if hm_hardening_found else 'no other drop-in (none there yet)' }}.
+          {{ 'Their values win over sshd_config for keywords hm_hardening does not set (e.g. a cloud-init
+          PasswordAuthentication yes): check them before the yes.' if hm_hardening_found else '' }}
+      vars:
+        hm_hardening_found: >-
+          {{ hm_hardening_other_dropins.files | default([]) | map(attribute='path')
+             | reject('equalto', hm_hardening_dropin) | sort | list }}
+      when: hm_hardening_include_possible | bool
+
+    - name: Drop-in directory for the Include
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: hm_hardening_include_possible | bool
+
+    - name: Sshd_config includes sshd_config.d (hm_hardening_sshd_include)
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: Include /etc/ssh/sshd_config.d/*.conf
+        insertbefore: BOF
+        validate: /usr/sbin/sshd -t -f %s
+      when: hm_hardening_include_possible | bool
+      register: hm_hardening_include_added
+
+    # the drop-in only where sshd reads it: the Include is there (or added just now), or devsec's sshd_config will
+    # add it (check mode cannot see that yet); elsewhere the plan shows the block the apply writes to sshd_config
+    - name: Drop-in or the top of sshd_config
+      ansible.builtin.set_fact:
+        hm_hardening_use_dropin: >-
+          {{ hm_hardening_include.rc == 0 or hm_hardening_include_added is changed
+             or (ansible_check_mode and hm_hardening_ssh | bool) }}
+        hm_hardening_top_there: >-
+          {{ '# BEGIN hm_hardening finding fixes' in (hm_hardening_before.results[0].content | default('') | b64decode) }}
+
+    - name: No sshd_config.d here
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: sshd_config does not include sshd_config.d (OpenSSH before 8.2, or a
+          configuration tool replaced the file): the hm_hardening lines go to the top of sshd_config.{{
+          ' hm_hardening_sshd_include: true adds the Include (OpenSSH 8.2 and later).'
+          if not hm_hardening_sshd_include | bool else ' hm_hardening_sshd_include needs OpenSSH 8.2 or later ('
+          ~ (hm_hardening_openssh.stdout | default('', true) or 'version unknown') ~ ').' }}
+      when: hm_hardening_lines | length > 0 and not hm_hardening_use_dropin | bool
+
     - name: Finding fixes, read before every other file
       ansible.builtin.copy:
         dest: "{{ hm_hardening_dropin }}"
@@ -105,9 +179,10 @@
           {% for line in hm_hardening_lines %}
           {{ line }}
           {% endfor %}
-      when: hm_hardening_lines | length > 0 and (hm_hardening_include.rc == 0 or ansible_check_mode)
+      when: hm_hardening_lines | length > 0 and hm_hardening_use_dropin | bool
       register: hm_hardening_dropin_written
 
+    # also in check mode, so the plan shows the change the apply makes; once sshd reads the drop-in, the block goes
     - name: The same lines at the top of sshd_config (no sshd_config.d)
       ansible.builtin.blockinfile:
         path: /etc/ssh/sshd_config
@@ -117,9 +192,9 @@
           {% for line in hm_hardening_lines %}
           {{ line }}
           {% endfor %}
-        state: "{{ 'present' if hm_hardening_lines | length > 0 else 'absent' }}"
+        state: "{{ 'present' if hm_hardening_lines | length > 0 and not hm_hardening_use_dropin | bool else 'absent' }}"
         validate: /usr/sbin/sshd -t -f %s
-      when: hm_hardening_include.rc != 0 and not ansible_check_mode
+      when: not hm_hardening_use_dropin | bool or hm_hardening_top_there | bool
       register: hm_hardening_top_written
 
     - name: No fixes or settings left, no drop-in

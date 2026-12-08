@@ -1,0 +1,8 @@
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    hm_hardening_fix: [ssh-password-auth, ssh-empty-passwords]
+    hm_hardening_sshd_settings: {MaxAuthTries: 4}
+  roles:
+    - role: hm_hardening

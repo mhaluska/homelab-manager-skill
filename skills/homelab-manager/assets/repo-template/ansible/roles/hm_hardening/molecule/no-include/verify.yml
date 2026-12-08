@@ -1,0 +1,45 @@
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Privilege separation directory (Debian family)
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        mode: "0755"
+      changed_when: false
+
+    - name: The values sshd uses
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: hm_hardening_verify_sshd
+      changed_when: false
+
+    - name: Sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: hm_hardening_verify_conf
+
+    - name: The drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/01-hm-hardening.conf
+      register: hm_hardening_verify_dropin
+
+    - name: The lines at the top of sshd_config, no drop-in, the values in sshd -T
+      vars:
+        hm_hardening_verify_t: "{{ hm_hardening_verify_sshd.stdout_lines | map('lower') | list }}"
+        hm_hardening_verify_text: "{{ hm_hardening_verify_conf.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - hm_hardening_verify_text is match('# BEGIN hm_hardening finding fixes')
+          - "'PasswordAuthentication no' in hm_hardening_verify_text"
+          - "'MaxAuthTries 4' in hm_hardening_verify_text"
+          - hm_hardening_verify_text is not search('(?mi)^\\s*Include\\s')
+          - not hm_hardening_verify_dropin.stat.exists
+          - "'passwordauthentication no' in hm_hardening_verify_t"
+          - "'permitemptypasswords no' in hm_hardening_verify_t"
+          - "'maxauthtries 4' in hm_hardening_verify_t"
+        fail_msg: >-
+          sshd_config starts with {{ hm_hardening_verify_text.splitlines()[:6] }}; drop-in there:
+          {{ hm_hardening_verify_dropin.stat.exists }}; sshd -T: {{ hm_hardening_verify_t
+          | select('search', '^(passwordauth|permitemptyp|maxauthtries)') | list }}

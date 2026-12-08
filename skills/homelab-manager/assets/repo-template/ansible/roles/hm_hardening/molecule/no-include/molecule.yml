@@ -1,0 +1,35 @@
+# Molecule scenario of hm_hardening (GitHub issue #298): the fixes alone on a host whose sshd_config does not include
+# sshd_config.d (as after a configuration tool replaced it). The lines go to the top of sshd_config, no drop-in.
+#   MOLECULE_IMAGE=geerlingguy/docker-rockylinux9-ansible:latest molecule test -s no-include
+dependency:
+  name: galaxy
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: hm-hardening-noinc-${MOLECULE_DISTRO:-default}
+    image: ${MOLECULE_IMAGE:-geerlingguy/docker-debian12-ansible:latest}
+    pre_build_image: true
+    command: ""
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+verifier:
+  name: ansible
+scenario:
+  # check before the first converge: the plan shows the block at the top of sshd_config, not a drop-in
+  test_sequence:
+    - destroy
+    - create
+    - prepare
+    - check
+    - converge
+    - idempotence
+    - check
+    - verify
+    - destroy

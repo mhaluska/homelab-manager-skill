@@ -13,6 +13,7 @@ With the defaults the role changes nothing.
 |---|---|---|
 | `hm_hardening_fix` | `[]` | Audit findings to fix with sshd lines: `ssh-password-auth`, `ssh-empty-passwords`, `ssh-x11-forwarding` |
 | `hm_hardening_sshd_settings` | `{}` | More sshd settings in the same drop-in, after the fixes: `{Keyword: value}` (booleans become yes/no) |
+| `hm_hardening_sshd_include` | `false` | Where `sshd_config` does not include `sshd_config.d`: add the `Include` (OpenSSH 8.2+) instead of writing to the top of `sshd_config` |
 | `hm_hardening_os` | `false` | Run `devsec.hardening.os_hardening` (login.defs, PAM, permissions, sysctl, modules, auditd, ...) |
 | `hm_hardening_ssh` | `false` | Run `devsec.hardening.ssh_hardening` (a full sshd_config) |
 | `hm_hardening_os_vars` | `{}` | devsec `os_*` variables over this role's safe base |
@@ -22,8 +23,14 @@ With the defaults the role changes nothing.
 | `hm_hardening_keys_only_confirm` | `false` | The user's yes to turn SSH passwords off although an account with a password has no key |
 
 The fixes go into `/etc/ssh/sshd_config.d/01-hm-hardening.conf`, which sshd reads before the other files, so the
-values win (sshd keeps the first value it reads). Without `sshd_config.d` (EL8) the same lines go to the top of
-`sshd_config`. `hm_hardening_fix` works on its own, without `hm_hardening_ssh`.
+values win (sshd keeps the first value it reads). Where `sshd_config` does not include `sshd_config.d` (EL8 with
+OpenSSH 8.0, or a file a configuration tool such as Rudder replaced) the same lines go to the top of `sshd_config`,
+checked with `sshd -t`, and the run says so. The plan (`--check`) shows that change too, not a drop-in sshd would not
+read; only with `hm_hardening_ssh` does it show the drop-in, since devsec's `sshd_config` adds the `Include`.
+`hm_hardening_sshd_include: true` adds `Include /etc/ssh/sshd_config.d/*.conf` to the top of such an `sshd_config`
+instead (OpenSSH 8.2 and later, checked with `sshd -t`) and moves the lines to the drop-in. That changes which values
+win: drop-ins already on the host (cloud-init's `PasswordAuthentication yes`, for example) start to apply, so the
+plan lists them first. `hm_hardening_fix` works on its own, without `hm_hardening_ssh`.
 `hm_hardening_sshd_settings` adds other keywords to that drop-in, for values that differ from the distribution's
 (e.g. `{MaxAuthTries: 3, LoginGraceTime: 60}`); after a change `sshd -T` must show them, and a keyword one of the
 fixes sets is refused. `PermitRootLogin` stays with `hm_users_root_ssh` (class users).
@@ -123,3 +130,5 @@ Debian, Ubuntu, EL, openSUSE, Arch: both parts. Alpine: SSH only (devsec's `os_h
 
 `molecule test` (Docker; `MOLECULE_IMAGE` picks the distribution) applies both devsec roles and the fixes with
 exceptions from both lists, checks idempotence and `--check`, and verifies `sshd -T` and login.defs.
+`molecule test -s no-include` removes the `Include` from `sshd_config` first and applies the fixes alone: the lines
+at the top of `sshd_config`, no drop-in, the values in `sshd -T`.

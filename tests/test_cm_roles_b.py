@@ -231,5 +231,50 @@ class HardeningExceptionTests(unittest.TestCase):
         self.assertIn("hm_hardening_sshd_settings | length > 0", tasks)
 
 
+
+class HardeningIncludeTests(unittest.TestCase):
+    """Without sshd_config.d the plan shows the block at the top of sshd_config, not a drop-in sshd would not read;
+    hm_hardening_sshd_include adds the Include on request (GitHub issue #298)."""
+
+    def setUp(self):
+        self.ssh = (ROLES / "hm_hardening/tasks/ssh.yml").read_text()
+
+    def task(self, name):
+        return self.ssh.split(f"- name: {name}", 1)[1].split("\n    - name: ", 1)[0]
+
+    def test_drop_in_only_where_sshd_reads_it(self):
+        use = self.task("Drop-in or the top of sshd_config")
+        self.assertIn("hm_hardening_include.rc == 0 or hm_hardening_include_added is changed", use)
+        self.assertIn("(ansible_check_mode and hm_hardening_ssh | bool)", use)
+        self.assertIn("when: hm_hardening_lines | length > 0 and hm_hardening_use_dropin | bool",
+                      self.task("Finding fixes, read before every other file"))
+        top = self.task("The same lines at the top of sshd_config (no sshd_config.d)")
+        self.assertIn("when: not hm_hardening_use_dropin | bool or hm_hardening_top_there | bool", top)
+        self.assertNotIn("ansible_check_mode", top)     # the plan shows the block too
+        self.assertIn("validate: /usr/sbin/sshd -t -f %s", top)
+        self.assertIn("the hm_hardening lines go to the top of sshd_config", self.task("No sshd_config.d here"))
+
+    def test_include_on_request(self):
+        self.assertRegex((ROLES / "hm_hardening/defaults/main.yml").read_text(),
+                         r"(?m)^hm_hardening_sshd_include: false$")
+        possible = self.task("Can sshd_config get the Include?")
+        self.assertIn("hm_hardening_sshd_include | bool", possible)
+        self.assertIn("is version('8.2', '>=')", possible)
+        add = self.task("Sshd_config includes sshd_config.d (hm_hardening_sshd_include)")
+        self.assertIn("line: Include /etc/ssh/sshd_config.d/*.conf", add)
+        self.assertIn("validate: /usr/sbin/sshd -t -f %s", add)
+        # the drop-ins that start to apply are listed before the Include goes in
+        self.assertLess(self.ssh.index("- name: The drop-ins that start to apply"),
+                        self.ssh.index("- name: Sshd_config includes sshd_config.d"))
+        self.assertIn("`hm_hardening_sshd_include`", (ROLES / "hm_hardening/README.md").read_text())
+
+    def test_no_include_scenario(self):
+        d = ROLES / "hm_hardening/molecule/no-include"
+        for f in ("molecule.yml", "prepare.yml", "converge.yml", "verify.yml"):
+            self.assertTrue((d / f).is_file(), f)
+        self.assertIn("No Include in sshd_config", (d / "prepare.yml").read_text())
+        self.assertIn("not hm_hardening_verify_dropin.stat.exists", (d / "verify.yml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
