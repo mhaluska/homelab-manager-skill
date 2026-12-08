@@ -263,6 +263,7 @@ class TechniqueTests(unittest.TestCase):
                       notes)
         self.assertNotIn("SyslogFacility", str(data))
         self.assertIn("OpenSSH's defaults, not carried over: MaxSessions 10", notes)
+        self.assertIn("hm_hardening_sshd_include: true", notes)       # hosts without the Include (#298)
         other = cm.map_directive(directive("p", "sshConfiguration", OPENSSH_SERVER_PORTS=["22", "2222"],
                                            OPENSSH_SERVER_PORTSEDIT="true", OPENSSH_SERVER_PERMITROOTLOGIN="yes"))
         self.assertTrue(any("2222" in x for x in other[2]))

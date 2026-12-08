@@ -412,6 +412,10 @@ def _ssh_settings(p: dict) -> tuple[dict, set, list[str], list[str]]:
         data["hm_hardening_fix"] = sorted(set(fixes))
     if settings:
         data["hm_hardening_sshd_settings"] = settings
+    if data:      # GitHub issue #298
+        notes.append("a host whose sshd_config lacks `Include /etc/ssh/sshd_config.d/*.conf` gets the hm_hardening "
+                     "lines at the top of sshd_config, and no PermitRootLogin from hm_users. On OpenSSH 8.2+ restore "
+                     "the distribution's sshd_config at the handover, or set hm_hardening_sshd_include: true")
     return data, used, left, notes
 
 
