@@ -2232,7 +2232,7 @@ esac""",
                              if "target" in h) and "zabbix" not in pb.name, pb.name)
             if all(":!windows:!appliances:!qnap" in h for h in plays):
                 self.assertIn('hm_target_exclude: ":!windows:!appliances:!qnap"', head, pb.name)
-        self.assertEqual(len(takes), 21)
+        self.assertEqual(len(takes), 22)   # rudder-decommission.yml (GitHub issue #300)
 
     def _el_render(self, key, extra_vars, after=None):
         """Render one expression of dist-upgrade-el.yml (the block of `key:`, the first one after `after`) with

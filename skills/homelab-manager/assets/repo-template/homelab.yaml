@@ -148,9 +148,10 @@ clusters: []
 
 config_management:           # playbooks/config.yml (references/config-management.md); ownership in ansible/ownership.yml
   backup_max_age_hours: 48   # a host whose backup class has no successful backup this recent is flagged
-  rudder:                    # migration from Rudder (cm_migrate.py rudder): read-only token in secrets rudder-ro
+  rudder:                    # migration from Rudder (cm_migrate.py rudder): tokens in secrets rudder-ro / rudder-rw
     url: ""                  # e.g. https://rudder.example.com
     ca_cert: ""              # optional CA file for its web certificate (TLS is always verified)
+    exclusion_group: hm-skill-managed   # static group the handed-over nodes go to, excluded from every rule
 
 zabbix:                      # monitoring component (references/monitoring.md); empty url = not set up
   url: ""                    # API, e.g. https://zabbix.home.arpa/api_jsonrpc.php (zabbix_api.py probe <URL> finds it)
@@ -229,6 +230,7 @@ secrets:
   # routeros-ro: {service: homelab/routeros-ro, kind: user_password, env: ROUTEROS_RO}  # REST API user:password, read
   # routeros-rw: {service: homelab/routeros-rw, kind: user_password, env: ROUTEROS_RW}  # REST API user:password, write
   # rudder-ro:  {service: homelab/rudder-ro,    kind: env, env: RUDDER_RO_TOKEN}  # Rudder API token, read-only account
+  # rudder-rw:  {service: homelab/rudder-rw,    kind: env, env: RUDDER_RW_TOKEN}  # Rudder API token: groups, rules, nodes (exclude, decommission)
 
 discovery:
   ignore_unmanaged: []       # IPs you know about and don't want flagged (phones, TVs, …); {ip, name, mac, site}

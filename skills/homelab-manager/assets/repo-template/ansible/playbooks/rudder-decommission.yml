@@ -1,0 +1,92 @@
+# Removes the Rudder agent and its leftovers from a host the skill has taken over (GitHub issue #300). Run by
+# `cm_migrate.py rudder decommission`, which first checks that every class is handed over and no rule targets the
+# node, and deletes the node in Rudder only after this playbook succeeded (so the agent can't send another inventory
+# and come back as a pending node):
+#   ansible-playbook playbooks/rudder-decommission.yml -e target=<host> -e rudder_node_id=<uuid> --check --diff
+#   ansible-playbook playbooks/rudder-decommission.yml -e target=<host> -e rudder_node_id=<uuid>   # the user's yes
+# Nothing is removed unless the node UUID on the host (/opt/rudder/etc/uuid.hive) is rudder_node_id.
+# Removed: the rudder-agent package (Debian: purged), Rudder's package repository and signing key, /opt/rudder,
+# /var/rudder, /var/backups/rudder, /var/log/rudder and the agent's cron file; then systemd forgets the rudder units.
+- name: The target matches a host
+  import_playbook: tasks/target-check.yml
+  vars:
+    hm_target_exclude: ":!windows:!appliances:!qnap"
+    hm_target_required: true
+
+- name: Rudder agent removal
+  hosts: "{{ (target | replace(',', ':')) if target is defined else '__no_target__' }}:!windows:!appliances:!qnap"
+  become: true
+  gather_facts: true
+  serial: 1
+  vars:
+    rudder_paths: [/opt/rudder, /var/rudder, /var/backups/rudder, /var/log/rudder, /etc/cron.d/rudder-agent]
+  tasks:
+    - name: Node UUID of the agent
+      ansible.builtin.slurp:
+        src: /opt/rudder/etc/uuid.hive
+      register: rudder_uuid
+
+    - name: The host is the node cm_migrate.py checked
+      ansible.builtin.assert:
+        that:
+          - rudder_node_id is defined
+          - (rudder_uuid.content | b64decode | trim) == rudder_node_id
+        fail_msg: >-
+          The agent's node UUID ({{ rudder_uuid.content | b64decode | trim }}) is not
+          {{ rudder_node_id | default('given (-e rudder_node_id)') }}: nothing removed.
+        quiet: true
+
+    - name: Agent package (Debian, purged)
+      ansible.builtin.apt:
+        name: rudder-agent
+        state: absent
+        purge: true
+      when: ansible_facts.os_family == "Debian"
+
+    - name: Agent package (EL, SUSE)
+      ansible.builtin.package:
+        name: rudder-agent
+        state: absent
+      when: ansible_facts.os_family != "Debian"
+
+    - name: Rudder's repository files and signing keys
+      ansible.builtin.find:
+        paths: [/etc/apt/sources.list.d, /etc/apt/trusted.gpg.d, /etc/apt/keyrings, /usr/share/keyrings,
+                /etc/yum.repos.d, /etc/zypp/repos.d, /etc/pki/rpm-gpg]
+        patterns: ["rudder*", "RPM-GPG-KEY-[Rr]udder*"]
+        file_type: file
+      register: rudder_repo_files
+
+    - name: Leftovers removed
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ rudder_paths + (rudder_repo_files.files | map(attribute='path') | list) }}"
+
+    - name: Imported RPM signing keys
+      ansible.builtin.command:
+        argv: [rpm, -q, gpg-pubkey, --qf, "%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n"]
+      register: rudder_rpm_keys
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ansible_facts.os_family != "Debian"
+
+    - name: Rudder's RPM signing key removed
+      ansible.builtin.command:
+        argv: [rpm, -e, --allmatches, "{{ item.split('\t')[0] }}"]
+      loop: "{{ (rudder_rpm_keys.stdout_lines | default([])) | select('search', '(?i)rudder') | list }}"
+      changed_when: true
+      when: ansible_facts.os_family != "Debian"
+
+    - name: Systemd forgets the agent's units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: ansible_facts.service_mgr == "systemd"
+
+    - name: No failed rudder units left listed
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, "rudder*"]
+      changed_when: false
+      failed_when: false
+      when: ansible_facts.service_mgr == "systemd"

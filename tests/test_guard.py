@@ -1081,8 +1081,8 @@ CHECK_SAFE_TEMPLATE_PLAYBOOKS = {
     "bmc-info.yml", "check-updates.yml", "config.yml", "docker-containers.yml", "lxc-baseline.yml",
     "patch-proxmox-node.yml", "patch-windows.yml", "ping.yml", "qnap-containers.yml", "routeros-api-setup.yml",
     "routeros-command.yml", "routeros-disable-services.yml", "routeros-restrict-management.yml",
-    "routeros-routerboot-upgrade.yml", "routeros-upgrade.yml", "security-audit.yml", "ssh-keys-only.yml",
-    "sshd-settings.yml", "unifi-info.yml", "zabbix-agent2.yml"}
+    "routeros-routerboot-upgrade.yml", "routeros-upgrade.yml", "rudder-decommission.yml", "security-audit.yml",
+    "ssh-keys-only.yml", "sshd-settings.yml", "unifi-info.yml", "zabbix-agent2.yml"}
 
 
 class _Parsed(BaseException):
@@ -1337,6 +1337,8 @@ class ReadonlyTests(unittest.TestCase):
             py("cm_migrate.py", "rudder parity --host a"),
             py("cm_migrate.py", "rudder dropins"), py("cm_migrate.py", "rudder dropins --host a --out ansible/migration/x"),
             py("cm_migrate.py", "rudder handover --host a --class time --class users"),
+            py("cm_migrate.py", "rudder exclude --host a --host b"),          # dry runs (GitHub issue #300)
+            py("cm_migrate.py", "rudder decommission --host a"),
             f"python3 {guard._HOOKS_DIR}/update_check.py --force", f"python3 '{self.S}/issues.py' list",
             f"python3 {self.S}/../scripts/issues.py list"],
             refused=[
@@ -1380,6 +1382,9 @@ class ReadonlyTests(unittest.TestCase):
             py("config_plan.py", "--apply"), py("config_plan.py", "--target"), py("cm_migrate.py", "rudder"),
             py("cm_migrate.py", "rudder map --out /etc/x"), py("cm_migrate.py", "rudder apply"),
             py("cm_migrate.py", "rudder dropins --out /etc/x"), py("cm_migrate.py", "rudder dropins --apply"),
+            py("cm_migrate.py", "rudder exclude --host a --apply"), py("cm_migrate.py", "rudder exclude --host a --undo"),
+            py("cm_migrate.py", "rudder exclude --host a --app"), py("cm_migrate.py", "rudder decommission --host a --apply"),
+            py("cm_migrate.py", "rudder decommission --host a --undo"),
             py("scheduled_check.py", "run --config-check"), py("scheduled_check.py", "run --config-check --enforce"),
             py("scheduled_check.py", "install --time 06:00 --config-check"),
             py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance --name x stop"),
@@ -1464,6 +1469,24 @@ class ReadonlyTests(unittest.TestCase):
             f"python3 {self.S}/with_secrets.py truenas truenas-snapshot -- python3 {self.S}/truenas_api.py snapshot "
             "nas1 --app gitea --apply",
             f"{ws} python3 {self.S}/truenas_api.py audit; env"])
+
+    def test_rudder_exclude_and_decommission(self):  # GitHub issue #300: dry runs read, --apply / --undo ask
+        py = self.py
+        ro, rw = f"python3 {self.S}/with_secrets.py rudder-ro --", f"python3 {self.S}/with_secrets.py rudder-rw --"
+        self.check(allowed=[
+            py("cm_migrate.py", "rudder exclude --host a"), py("cm_migrate.py", "rudder decommission --host a --host b"),
+            f"{ro} python3 {self.S}/cm_migrate.py rudder exclude --host a --host b",
+            f"{rw} python3 {self.S}/cm_migrate.py rudder exclude --host a",
+            f"{ro} python3 {self.S}/cm_migrate.py rudder decommission --host a"],
+            refused=[
+            py("cm_migrate.py", "rudder exclude --host a --apply"),
+            py("cm_migrate.py", "rudder exclude --host a --undo"), py("cm_migrate.py", "rudder exclude a"),
+            py("cm_migrate.py", "rudder decommission --host a --apply"),
+            py("cm_migrate.py", "rudder decommission --host a --out x"),
+            f"{rw} python3 {self.S}/cm_migrate.py rudder exclude --host a --apply",
+            f"{rw} python3 {self.S}/cm_migrate.py rudder exclude --host a --undo",
+            f"{rw} python3 {self.S}/cm_migrate.py rudder decommission --host a --apply",
+            f"{rw} python3 {self.S}/cm_migrate.py rudder exclude --host a; env"])
 
     def test_proxmox_get(self):  # GitHub issue #244, phase 2
         ws = f"python3 {self.S}/with_secrets.py"

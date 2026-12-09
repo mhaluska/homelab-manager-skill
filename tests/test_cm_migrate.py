@@ -1,7 +1,9 @@
 """Tests for cm_migrate.py (GitHub issue #249): Rudder's API answers (synthetic, in the documented shapes) mapped to
 setting classes and hm_* data, the parity check against compliance.json and the handover steps."""
+import copy
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -188,8 +190,10 @@ class RudderMapTests(unittest.TestCase):
         self.assertEqual(bad, 2)
         steps = "\n".join(cm.handover(["web1"], ["packages"], plan))
         self.assertIn("set packages: skill for web1", steps)
-        self.assertIn("directives (Tools)", steps)
-        self.assertIn("rudder-agent state=absent", steps)
+        self.assertIn("(directives Tools)", steps)
+        self.assertIn("also for users, time, files, which stay with Rudder", steps)
+        self.assertIn("rudder decommission --host web1", steps)
+        self.assertIn("rudder exclude --host web1", steps)
 
     def test_parity_falls_back_to_the_node(self):
         """No per-directive data (a rudder.json read at level 2, GitHub issue #297): a node at 100 % counts for
@@ -475,6 +479,279 @@ class SourcePathTests(unittest.TestCase):
             for wrong in ("ansible/templates/", "ansible/files/"):
                 self.assertNotIn(wrong, text, f"{f.relative_to(skill)} names {wrong}")
         self.assertTrue((skill / "assets" / "repo-template" / "ansible" / "playbooks" / "templates").is_dir())
+
+
+class FakeRudder:
+    """Rudder 8.x as far as exclude and decommission use it: a static group's members change only on a reload of
+    its query (GitHub issue #300); every write is recorded, in order, in events (shared with the playbook)."""
+
+    def __init__(self, rules, groups, nodes, change_requests=False, events=None):
+        self.rules, self.groups, self.nodes = copy.deepcopy(rules), copy.deepcopy(groups), copy.deepcopy(nodes)
+        self.change_requests = change_requests
+        self.events = events if events is not None else []
+        self.writes = []
+
+    def fetch(self, path):
+        if path == "rules":
+            return {"rules": copy.deepcopy(self.rules)}
+        if path == "groups":
+            return {"groups": copy.deepcopy(self.groups)}
+        if path == cm.NODES_LIVE:
+            return {"nodes": copy.deepcopy(self.nodes)}
+        if path == "settings/enable_change_request":
+            return {"enable_change_request": self.change_requests}
+        raise cm.RudderError(f"GET {path}: HTTP 404")
+
+    def call(self, method, path, body=None):
+        if not any(m == method and rx.fullmatch(path) for m, rx in cm.WRITES):
+            raise AssertionError(f"not an allowed write: {method} {path}")
+        self.writes.append((method, path, body))
+        self.events.append(f"{method} {path}")
+        if (method, path) == ("PUT", "groups"):
+            g = {"id": "g-new", "displayName": body["displayName"], "nodeIds": [], "dynamic": body["dynamic"],
+                 "query": body["query"]}
+            self.groups.append(g)
+            return {"groups": [copy.deepcopy(g)]}
+        m = re.fullmatch(r"groups/([^/]+)(/reload)?", path)
+        if m:
+            g = next(x for x in self.groups if x["id"] == m.group(1))
+            if m.group(2):
+                ids = {w["value"] for w in g["query"]["where"]}
+                g["nodeIds"] = sorted(n["id"] for n in self.nodes if n["id"] in ids)
+            else:
+                g.update(body)
+            return {"groups": [copy.deepcopy(g)]}
+        m = re.fullmatch(r"rules/([^/]+)", path)
+        if m:
+            r = next(x for x in self.rules if x["id"] == m.group(1))
+            r.update(body)
+            return {"rules": [copy.deepcopy(r)]}
+        m = re.fullmatch(r"nodes/([^/]+)", path)
+        self.nodes = [n for n in self.nodes if n["id"] != m.group(1)]
+        return {"nodes": []}
+
+
+LIVE_NODES = [{"id": "root", "hostname": "rudder.example.com", "ipAddresses": ["192.0.2.2"], "policyServerId": "root"},
+              {"id": "n1", "hostname": "web1.example.com", "ipAddresses": ["192.0.2.11"], "policyServerId": "root"},
+              {"id": "n2", "hostname": "db1", "ipAddresses": ["192.0.2.12"], "policyServerId": "root"},
+              {"id": "n3", "hostname": "other1", "ipAddresses": ["192.0.2.13"], "policyServerId": "root"}]
+LIVE_GROUPS = [{"id": "g-web", "displayName": "Web", "nodeIds": ["n1"]},
+               {"id": "g-db", "displayName": "DB", "nodeIds": ["n2"]},
+               {"id": "hasPolicyServer-root", "displayName": "All", "nodeIds": ["root", "n1", "n2", "n3"],
+                "system": True}]
+LIVE_RULES = [
+    {"id": "r-all", "displayName": "Global", "enabled": True, "targets": ["special:all_exceptPolicyServers"]},
+    {"id": "r-web", "displayName": "Web base", "enabled": True,
+     "targets": [{"include": {"or": ["group:g-web"]}, "exclude": {"or": []}}]},
+    {"id": "r-db", "displayName": "DB base", "enabled": True,
+     "targets": [{"include": {"or": ["group:g-db"]}, "exclude": {"or": []}}]},
+    {"id": "r-off", "displayName": "Old", "enabled": False, "targets": ["group:g-web"]},
+    {"id": "r-sys", "displayName": "Inventory", "enabled": True, "system": True, "targets": ["special:all"]}]
+LIVE_MANAGED = {"web1": {"ansible_host": "192.0.2.11", "_groups_all": ["linux"]},
+                "db1": {"ansible_host": "192.0.2.12", "_groups_all": ["linux"]},
+                "other1": {"ansible_host": "192.0.2.13", "_groups_all": ["linux"]},
+                "rudder": {"ansible_host": "192.0.2.2", "_groups_all": ["linux"]}}
+HM = "hm-skill-managed"
+
+
+def live(**kw):
+    return FakeRudder(kw.pop("rules", LIVE_RULES), kw.pop("groups", LIVE_GROUPS), kw.pop("nodes", LIVE_NODES), **kw)
+
+
+class ExcludeTests(unittest.TestCase):
+    """cm_migrate.py rudder exclude (GitHub issue #300)."""
+
+    def plan(self, r, hosts, undo=False):
+        return cm.exclusion_plan(cm.live_state(r.fetch), hosts, LIVE_MANAGED, HM, undo)
+
+    def test_dry_run_plans_without_writing(self):
+        r = live()
+        p = self.plan(r, ["web1"])
+        self.assertEqual((p["refused"], p["nodes"], p["expected"]), ([], {"web1": "n1"}, {"n1"}))
+        self.assertEqual({x["id"]: new for x, new in p["rules"]}, {
+            "r-all": [{"include": {"or": ["special:all_exceptPolicyServers"]}, "exclude": {"or": ["group:<new>"]}}],
+            "r-web": [{"include": {"or": ["group:g-web"]}, "exclude": {"or": ["group:<new>"]}}]})
+        self.assertEqual(p["disabled"], ["Old"])                    # listed, left as it is
+        text = "\n".join(cm.exclusion_lines(p, HM, False))
+        self.assertIn(f"create the static group {HM} with web1", text)
+        self.assertIn("rule Global: targets", text)
+        self.assertNotIn("DB base", text)
+        self.assertNotIn("Inventory", text)                          # system rules stay
+        self.assertEqual(r.writes, [])
+
+    def change(self, r, argv, cfg=None):
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        a = argparse.Namespace(cmd=argv[0], host=argv[1], apply="--apply" in argv, undo="--undo" in argv)
+        out = io.StringIO()
+        with mock.patch.object(cm.hmlib, "load_ansible", return_value=(LIVE_MANAGED, "")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cm.rudder_change(a, cfg or {"_root": "/nonexistent"}, Path("/nonexistent"), "https://x",
+                                    fetch_fn=r.fetch, call=r.call, run_playbook=lambda h, n, c: (True, ""))
+        return code, out.getvalue()
+
+    def test_command_dry_run_and_apply(self):
+        r = live()
+        code, out = self.change(r, ["exclude", ["web1"]])
+        self.assertEqual((code, r.writes), (0, []))
+        self.assertIn("(dry run)", out)
+        self.assertIn("Nothing changed", out)
+        code, out = self.change(r, ["exclude", ["web1"], "--apply"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("`rudder agent run` shows only Rudder's system checks", out)
+        code, out = self.change(r, ["exclude", ["rudder"], "--apply"])
+        self.assertEqual(code, 1)
+        self.assertIn("Refused:", out)
+        code, out = self.change(r, ["exclude", ["web1"]], {"_root": "/x", "config_management": {
+            "rudder": {"exclusion_group": "bad;name"}}})
+        self.assertEqual(code, 3)
+
+    def test_apply_creates_the_group_reloads_and_verifies(self):
+        r = live()
+        p = self.plan(r, ["web1"])
+        lines, ok = cm.apply_exclusion(p, None, HM, r.call, r.fetch)
+        self.assertTrue(ok, lines)
+        self.assertEqual([w[:2] for w in r.writes], [("PUT", "groups"), ("GET", "groups/g-new/reload"),
+                                                    ("POST", "rules/r-all"), ("POST", "rules/r-web")])
+        put = r.writes[0][2]
+        self.assertEqual((put["dynamic"], put["category"], [w["value"] for w in put["query"]["where"]]),
+                         (False, "GroupRoot", ["n1"]))
+        self.assertEqual(r.writes[2][2], {"targets": [{"include": {"or": ["special:all_exceptPolicyServers"]},
+                                                       "exclude": {"or": ["group:g-new"]}}]})
+        self.assertIn("checked: no enabled rule targets these hosts any more", lines)
+        self.assertEqual(next(x for x in r.rules if x["id"] == "r-sys")["targets"], ["special:all"])
+        # run again: the group is extended (nothing to add), no rule changes
+        r.writes.clear()
+        p = self.plan(r, ["web1"])
+        self.assertEqual(p["rules"], [])
+        self.assertTrue(cm.apply_exclusion(p, None, HM, r.call, r.fetch)[1])
+        self.assertEqual([w[:2] for w in r.writes], [("POST", "groups/g-new"), ("GET", "groups/g-new/reload")])
+
+    def test_an_existing_group_keeps_its_other_members(self):
+        groups = LIVE_GROUPS + [{"id": "g-hm", "displayName": HM, "nodeIds": ["n3"], "dynamic": False}]
+        rules = [dict(x, targets=[{"include": {"or": ["special:all"]}, "exclude": {"or": ["group:g-hm"]}}])
+                 if x["id"] == "r-all" else x for x in LIVE_RULES]
+        r = live(groups=groups, rules=rules)
+        p = self.plan(r, ["web1"])
+        self.assertEqual(p["expected"], {"n1", "n3"})
+        self.assertEqual([x["id"] for x, _ in p["rules"]], ["r-web"])     # r-all excludes the group already
+        lines, ok = cm.apply_exclusion(p, None, HM, r.call, r.fetch)
+        self.assertTrue(ok, lines)
+        self.assertEqual(next(g for g in r.groups if g["id"] == "g-hm")["nodeIds"], ["n1", "n3"])
+        # --undo: web1 out of the group again, other1 stays; the rules keep the exclusion
+        p = self.plan(r, ["web1"], undo=True)
+        r.writes.clear()
+        lines, ok = cm.apply_exclusion(p, None, HM, r.call, r.fetch, undo=True)
+        self.assertTrue(ok, lines)
+        self.assertEqual(next(g for g in r.groups if g["id"] == "g-hm")["nodeIds"], ["n3"])
+        self.assertEqual([w[:2] for w in r.writes], [("POST", "groups/g-hm"), ("GET", "groups/g-hm/reload")])
+
+    def test_a_group_that_does_not_reload_as_expected_stops_before_the_rules(self):
+        r = live()
+        p = self.plan(r, ["web1"])
+        p["expected"] = {"n1", "n9"}                  # a member Rudder doesn't have
+        lines, ok = cm.apply_exclusion(p, None, HM, r.call, r.fetch)
+        self.assertFalse(ok)
+        self.assertIn("stopped before any rule changed", lines[-1])
+        self.assertFalse([w for w in r.writes if w[1].startswith("rules/")])
+
+    def test_unknown_target_shape_is_left_to_the_user(self):
+        rules = LIVE_RULES + [{"id": "r-odd", "displayName": "Odd", "enabled": True,
+                               "targets": [{"include": {"or": ["group:g-web"]}, "exclude": {"and": ["group:g-db"]}}]}]
+        r = live(rules=rules)
+        p = self.plan(r, ["web1"])
+        self.assertEqual([x["id"] for x, _ in p["manual"]], ["r-odd"])
+        self.assertIn("BY HAND: rule Odd", "\n".join(cm.exclusion_lines(p, HM, False)))
+        lines, ok = cm.apply_exclusion(p, None, HM, r.call, r.fetch)
+        self.assertFalse(ok)                          # the check after the change finds it
+        self.assertIn("still targeted after the change: Odd", lines[-1])
+        self.assertEqual(next(x for x in r.rules if x["id"] == "r-odd")["targets"], rules[-1]["targets"])
+        self.assertIsNone(cm.with_exclusion({"or": ["group:a"]}, "g"))
+
+    def test_refusals(self):
+        p = self.plan(live(), ["web1", "rudder", "ghost"])
+        self.assertEqual(p["refused"], ["rudder: is a Rudder policy server or relay; it stays on Rudder",
+                                        "ghost: no Rudder node has its name or address"])
+        self.assertIn("change requests", "\n".join(self.plan(live(change_requests=True), ["web1"])["refused"]))
+        self.assertIn("nothing to undo", "\n".join(self.plan(live(), ["web1"], undo=True)["refused"]))
+        two = LIVE_GROUPS + [{"id": "a", "displayName": HM}, {"id": "b", "displayName": HM}]
+        self.assertIn("2 groups are named", "\n".join(self.plan(live(groups=two), ["web1"])["refused"]))
+        dyn = LIVE_GROUPS + [{"id": "a", "displayName": HM, "dynamic": True}]
+        self.assertIn("must be static", "\n".join(self.plan(live(groups=dyn), ["web1"])["refused"]))
+
+    def test_only_allowed_writes_go_out(self):
+        with self.assertRaisesRegex(cm.RudderError, "not a request cm_migrate sends"):
+            cm.send("https://rudder.example.com/rudder/api/latest", "DELETE", "rules/r1", "t", None)
+        with self.assertRaisesRegex(cm.RudderError, "not a request cm_migrate sends"):
+            cm.send("https://rudder.example.com/rudder/api/latest", "POST", "groups/../settings", "t", None)
+        self.assertEqual(cm.group_query([])["where"][0]["value"], cm.NO_NODE)   # an empty group matches no node
+
+
+class DecommissionTests(unittest.TestCase):
+    """cm_migrate.py rudder decommission (GitHub issue #300)."""
+    OWN = {"version": 1, "default": {"all": "none"}, "hosts": {"web1": {"all": "skill"}, "other1": {"all": "skill"},
+                                                               "db1": {"users": "rudder", "time": "skill"}}}
+
+    def handed_over(self, **kw):
+        """web1 and other1 out of every rule (the exclusion done)."""
+        groups = LIVE_GROUPS + [{"id": "g-hm", "displayName": HM, "nodeIds": ["n1", "n3"]}]
+        rules = [dict(x, targets=[{"include": {"or": ["special:all"]}, "exclude": {"or": ["group:g-hm"]}}])
+                 if x["id"] in ("r-all", "r-web") else x for x in LIVE_RULES]
+        return live(groups=groups, rules=rules, **kw)
+
+    def test_refusals(self):
+        state = cm.live_state(live().fetch)
+        plan = {"other1": {"classes": {"packages": ["x"]}}}
+        own = dict(self.OWN, hosts=dict(self.OWN["hosts"], other1={"users": "skill"}))
+        nodes, refused = cm.decommission_checks(state, ["web1", "db1", "rudder", "other1", "ghost"], LIVE_MANAGED,
+                                                own, plan)
+        text = "\n".join(refused)
+        self.assertIn("web1: still in rule(s) Global, Web base: `rudder exclude` first", text)
+        self.assertIn("db1: not handed over yet in ansible/ownership.yml: users", text)
+        self.assertIn("rudder: is a Rudder policy server or relay", text)
+        self.assertIn("other1: not handed over yet in ansible/ownership.yml: packages", text)   # mapped, not skill
+        self.assertIn("ghost: no Rudder node", text)
+        self.assertIn("ansible/ownership.yml is missing",
+                      "\n".join(cm.decommission_checks(state, ["web1"], LIVE_MANAGED, None, {})[1]))
+        nodes, refused = cm.decommission_checks(cm.live_state(self.handed_over().fetch), ["web1", "other1"],
+                                                LIVE_MANAGED, self.OWN, {})
+        self.assertEqual((nodes, refused), ({"web1": "n1", "other1": "n3"}, []))
+
+    def test_agent_first_then_the_node_and_a_check(self):
+        events = []
+        r = self.handed_over(events=events)
+
+        def playbook(h, n, check):
+            events.append(f"playbook {h} {n} check={check}")
+            return True, ""
+        lines, ok = cm.decommission({"web1": "n1", "other1": "n3"}, ["web1", "other1"], False, playbook, r.call,
+                                    r.fetch)
+        self.assertTrue(ok)
+        self.assertEqual(events, ["playbook web1 n1 check=True", "playbook other1 n3 check=True"])   # dry run
+        events.clear()
+        lines, ok = cm.decommission({"web1": "n1", "other1": "n3"}, ["web1", "other1"], True, playbook, r.call,
+                                    r.fetch)
+        self.assertTrue(ok, lines)
+        self.assertEqual(events, ["playbook web1 n1 check=False", "DELETE nodes/n1",
+                                  "playbook other1 n3 check=False", "DELETE nodes/n3"])
+        self.assertIn("web1: node n1 deleted in Rudder (checked)", lines)
+        self.assertEqual([n["id"] for n in r.nodes], ["root", "n2"])
+
+    def test_a_failed_playbook_keeps_the_node(self):
+        r = self.handed_over()
+        lines, ok = cm.decommission({"web1": "n1"}, ["web1"], True, lambda h, n, c: (False, "exit 2"), r.call, r.fetch)
+        self.assertFalse(ok)
+        self.assertIn("the node stays in Rudder", lines[-1])
+        self.assertEqual(r.writes, [])
+
+    def test_a_node_still_listed_after_the_delete_stops(self):
+        r = self.handed_over()
+        call = lambda m, p, b=None: r.writes.append((m, p))  # noqa: E731 (Rudder ignores the delete)
+        lines, ok = cm.decommission({"web1": "n1"}, ["web1"], True, lambda h, n, c: (True, ""), call, r.fetch)
+        self.assertFalse(ok)
+        self.assertIn("still in Rudder's node list", lines[-1])
 
 
 class ScriptTests(unittest.TestCase):

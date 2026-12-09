@@ -1662,7 +1662,11 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "read": Cmd(opts={"--no-write": F}), "map": Cmd(opts={"--out": O, "--host": V}),
         # reads stock files on hosts (the package unpacked in a temporary directory, nothing installed); drafts
         "dropins": Cmd(opts={"--out": O, "--host": V}),
-        "parity": Cmd(opts={"--host": V}), "handover": Cmd(opts={"--host": V, "--class": V})})}),   # prints steps
+        "parity": Cmd(opts={"--host": V}), "handover": Cmd(opts={"--host": V, "--class": V}),   # prints steps
+        # GitHub issue #300: dry runs read Rudder (and run the decommission playbook in check mode); --apply and
+        # --undo change Rudder's groups, rules and nodes and remove the agent from hosts
+        "exclude": Cmd(opts={"--host": V}, writes={"--apply": F, "--undo": F}),
+        "decommission": Cmd(opts={"--host": V}, writes=_APPLY)})}),
     "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
     "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
     "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),

@@ -70,7 +70,7 @@ COMPONENTS = {
                  "ansible/inventory/managed/group_vars/all.yml", "ansible/playbooks/ping.yml",
                  "ansible/playbooks/check-updates.yml", "ansible/playbooks/patch-linux.yml",
                  "ansible/playbooks/security-audit.yml", "ansible/playbooks/ssh-keys-only.yml",
-                 "ansible/playbooks/sshd-settings.yml",
+                 "ansible/playbooks/sshd-settings.yml", "ansible/playbooks/rudder-decommission.yml",
                  "ansible/playbooks/docker-containers.yml",
                  "ansible/playbooks/patch-proxmox-node.yml", "ansible/playbooks/lxc-baseline.yml",
                  "ansible/playbooks/files/lxc-baseline.sh", "ansible/playbooks/files/lxc-known-failures.sh",
