@@ -62,7 +62,7 @@ With the user's yes to the plan shown (and an explicit yes to each destructive c
 secret: `with_secrets.py cloudflare-rw -- python3 $HM/scripts/dns_api.py apply <zone> --plan-id <id>
 [--allow-destructive] --apply`. Without `--apply` it is a dry run with the read secret: the plan and the
 per-record operations it would send. With `--apply` it reads the zone again and refuses when the plan id differs
-(the zone or the data changed since the user saw it; record ids are part of the id), or when destructive changes
+(the zone or the data changed since the user saw it; record ids and the zone are part of the id), or when destructive changes
 lack `--allow-destructive`. Then:
 1. Snapshot: the live zone in the data format → `dns/export/<zone>.yaml` (commit it with the data change).
 2. The writes. A changed record set keeps its records where it can: a dropped value paired with a new one is an
@@ -103,8 +103,9 @@ and delete them, so a plan must never remove them mid-renewal).
   v1 calls need it) and `X-Date` (ISO 8601 basic, UTC). A wrong Mac clock gives 401. Zones: `GET
   /v1/user/self/zone` (service ids); records: `GET /v2/service/<id>/dns/record`, 20 a page unless `rowsPerPage`
   (the script asks for 500 and follows `totalPages`), names fully qualified, fields `content`, `ttl`, `priority`,
-  `port`, `weight`. Writes: `POST …/dns/record` (create), `PUT …/dns/record/<id>` (update), `DELETE
-  …/dns/record/<id>`, each with `type`, `name` (fully qualified), `content`, `ttl` and for MX/SRV `priority`,
-  `weight`, `port`; a record set without a TTL in the data gets 600. The writer sends only A, AAAA, CNAME, MX, TXT,
-  SRV and NS; records whose fields the script doesn't know (CAA, TLSA …) are not managed at all: `info` names
-  them, change them in the web UI.
+  `port`, `weight`. Writes (create, update and delete verified with a TXT record): `POST …/dns/record`, `PUT
+  …/dns/record/<id>` (keeps the id), `DELETE …/dns/record/<id>`, each with `type`, `name` relative to the zone (a
+  full name gets the zone appended again), `content`, `ttl` and for MX/SRV `priority`, `weight`, `port`; a record
+  set without a TTL in the data gets 600. The writer sends only A, AAAA, CNAME, MX, TXT, SRV and NS, and nothing
+  at the zone apex (the apex's name form is not verified yet): change those in the web UI. Records whose fields
+  the script doesn't know (CAA, TLSA …) are not managed at all: `info` names them.
