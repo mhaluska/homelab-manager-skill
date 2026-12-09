@@ -26,6 +26,8 @@ Keyed by inventory host, each with its `site`:
 - `routeros.json` — RouterOS devices (`routeros_audit.py`)
 - `routeros-api.json` — RouterOS devices over the REST API: version, the API service and user (`routeros_api.py
   info`), and how far each differs from its `routeros/<host>.yaml` (`routeros_api.py drift`, in the drift report)
+- `dns.json` — public DNS zones by name: provider, records per type, delegation (`dns_api.py info`) and how far
+  each differs from its `dns/<zone>.yaml` (`dns_api.py drift`, in the drift report)
 - `opnsense.json` — OPNsense firewalls by their name in homelab.yaml, each with its `site`: version, role, plugins
   and audit findings (`opnsense_api.py`); config.xml backups are kept outside the repo
 - `synology.json` — Synology NAS by inventory name, each with its `site`: model, DSM version and update, pools,

@@ -106,11 +106,13 @@ COMPONENTS = {
     "monitoring": ("Zabbix monitoring: hosts, templates and maintenance as data, Agent 2 role (GitHub #168)",
                    ["ansible"], ["zabbix/", "docs/zabbix-api-users.md", "ansible/roles/zabbix_agent2/",
                                  "ansible/playbooks/zabbix-agent2.yml", "ansible/playbooks/tasks/zabbix.yml"]),
+    "dns": ("Public DNS zones at external providers (Cloudflare, Active24) as data (GitHub #313)", [], ["dns/"]),
 }
 # Top-level homelab.yaml sections of a component: --add-components inserts the template's (with its comments) into a
 # repo that lacks them (GitHub issue #176).
 SECTIONS = {"proxmox": ["proxmox", "vmid_ranges", "opentofu"], "templates": ["templates"],
-            "ansible": ["ansible", "clusters", "config_management"], "discovery": ["discovery"], "monitoring": ["zabbix"]}
+            "ansible": ["ansible", "clusters", "config_management"], "discovery": ["discovery"], "monitoring": ["zabbix"],
+            "dns": ["dns"]}
 DEFAULT_ENV = "tofu/environments/homelab/"
 CORE = ["homelab.yaml", "README.md", "CLAUDE.md", "skill_issues.md", ".gitignore", ".claude/", "docs/README.md",
         "docs/decisions.md", "docs/recovery.md", "scripts/", "discovery/"]

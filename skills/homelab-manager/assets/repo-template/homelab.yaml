@@ -15,6 +15,7 @@ components:
   appliances: false
   kubernetes: false
   monitoring: false   # Zabbix: hosts, templates, maintenance as data (needs ansible)
+  dns: false          # public DNS zones at Cloudflare / Active24 as data (dns_api.py)
 
 site:
   name: homelab
@@ -153,6 +154,16 @@ config_management:           # playbooks/config.yml (references/config-managemen
     ca_cert: ""              # optional CA file for its web certificate (TLS is always verified)
     exclusion_group: hm-skill-managed   # static group the handed-over nodes go to, excluded from every rule
 
+dns:                         # public DNS zones as data (dns_api.py, references/dns.md); no zones = not used
+  config_dir: dns            # dns/<zone>.yaml, one file per zone
+  zones: []                  # [{name, provider, ro, rw, zone_id, ignore}]; `dns_api.py zones --provider …` lists them
+#   - name: example.com      # the zone (domain)
+#     provider: cloudflare   # cloudflare | active24
+#     ro: cloudflare-ro      # secret of the read credential, below (default cloudflare-ro; active24: active24)
+#     rw: cloudflare-rw      # secret of the write credential (not used yet; active24 has one key for both)
+#     zone_id: ""            # optional: the Cloudflare zone id or Active24 service id; empty = looked up by name
+#     ignore: [_acme-challenge, "_acme-challenge.*"]   # never planned (fnmatch on the relative name, "home TXT")
+
 zabbix:                      # monitoring component (references/monitoring.md); empty url = not set up
   url: ""                    # API, e.g. https://zabbix.home.arpa/api_jsonrpc.php (zabbix_api.py probe <URL> finds it)
   verify_tls: true
@@ -209,6 +220,7 @@ zabbix:                      # monitoring component (references/monitoring.md); 
 #     backup_keep: 10        # backups kept per device
 #     confirm_minutes: 5     # apply: the device restores its pre-apply backup unless confirmed within this
 
+
 # Keychain items (login keychain, account = $USER). Values are never stored in Git.
 # Store one:  python3 <plugin>/skills/homelab-manager/scripts/check_env.py --store <name>
 # (asks for the value twice, hidden; it never lands in shell history or the process list. The prompt of
@@ -230,6 +242,8 @@ secrets:
   # opnsense-fw1-rw: {service: homelab/opnsense-fw1-rw, kind: env, env: OPNSENSE_FW1_RW}  # API KEY:SECRET, write user
   # routeros-ro: {service: homelab/routeros-ro, kind: user_password, env: ROUTEROS_RO}  # REST API user:password, read
   # routeros-rw: {service: homelab/routeros-rw, kind: user_password, env: ROUTEROS_RW}  # REST API user:password, write
+  # cloudflare-ro: {service: homelab/cloudflare-ro, kind: env, env: CLOUDFLARE_RO_TOKEN}  # API token: Zone → DNS Read, Zone → Zone Read
+  # active24:   {service: homelab/active24,     kind: user_password, env: ACTIVE24}  # API_KEY:API_SECRET (full access; dns_api.py only reads)
   # rudder-ro:  {service: homelab/rudder-ro,    kind: env, env: RUDDER_RO_TOKEN}  # Rudder API token, read-only account
   # rudder-rw:  {service: homelab/rudder-rw,    kind: env, env: RUDDER_RW_TOKEN}  # Rudder API token: groups, rules, nodes (exclude, decommission)
 
