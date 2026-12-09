@@ -746,6 +746,122 @@ class ApplyTests(ProviderCase):
         self.assertEqual(len(self.a24.writes), 1)
 
 
+FACTS = {"rules": [{"match": "exact", "value": "www.example.com", "acl": "Web", "firewall": "fw1"},
+                   {"match": "exact", "value": "old.example.com", "acl": "Old", "firewall": "fw1"},
+                   {"match": "suffix", "value": "apps.example.com", "acl": "Apps", "firewall": "fw1"},
+                   {"match": "exact", "value": "other.example.org", "acl": "Other", "firewall": "fw1"}],
+         "acme": [("fw1", "web", ["www.example.com", "gone.example.com", "*.apps.example.com", "x.example.org"])],
+         "firewalls": ["fw1"], "audited_at": "2027-01-15"}
+
+
+class CheckTests(unittest.TestCase):
+    LIVE = [rec("www", "A", "192.0.2.10"), rec("x.apps", "CNAME", "www.example.com"),
+            rec("vpn", "A", "192.0.2.10"), rec("fwd", "CNAME", "www.example.com"),
+            rec("lan", "A", "192.168.1.5"), rec("v6", "AAAA", "fd00::5"), rec("pub", "A", "203.0.113.7"),
+            rec("ref", "CNAME", "missing.example.com"), rec("ok", "CNAME", "pub.example.com"),
+            rec("ext", "CNAME", "gone.example.org"), rec("ext2", "CNAME", "fine.example.org"),
+            rec("tun", "CNAME", "6ff42ae2-765d-4adf-8112-31c55c1551ef.cfargotunnel.com"),
+            rec("*.wild", "A", "203.0.113.8"), rec("@", "NS", "ns1.example.org", skip="apex NS/SOA (the provider's)")]
+
+    def run_check(self, facts=FACTS, resolve=None):
+        zones = {"example.com": {r["name"] for r in self.LIVE if not r.get("skip")}}
+        return d.check_zone(CF_ZONE, self.LIVE, zones, facts, resolve)
+
+    def test_findings(self):
+        lookups = []
+
+        def resolve(n):
+            lookups.append(n)
+            return "NXDOMAIN" if n == "gone.example.org" else "NOERROR"
+        found, notes = self.run_check(resolve=resolve)
+        got = {k: sev for k, sev, _ in found}
+        self.assertEqual(got, {
+            "dns-private-address-lan-example-com": "low", "dns-private-address-v6-example-com": "low",
+            "dns-dangling-cname-ref-example-com": "low", "dns-cname-nxdomain-ext-example-com": "medium",
+            "dns-haproxy-host-without-record-old-example-com": "low",
+            "dns-acme-name-without-record-gone-example-com": "low"})
+        self.assertEqual(sorted(lookups), ["fine.example.org", "gone.example.org"])   # not the tunnel, not inside
+        text = {k: t for k, _, t in found}
+        self.assertIn("subdomain takeover", text["dns-cname-nxdomain-ext-example-com"])
+        self.assertIn("HAProxy routes old.example.com (fw1 Old)", text["dns-haproxy-host-without-record-old-example-com"])
+        self.assertEqual(notes[0], "1 name(s) through a Cloudflare Tunnel: tun.example.com")
+        self.assertEqual(notes[1], "2 name(s) on a HAProxy front address without a HAProxy rule (port forwards, or "
+                                   "leftovers after a removal): fwd.example.com, vpn.example.com")
+
+    def test_without_opnsense_or_lookups(self):
+        found, notes = self.run_check(facts={})
+        self.assertEqual(sorted(k for k, *_ in found), ["dns-dangling-cname-ref-example-com",
+                                                        "dns-private-address-lan-example-com",
+                                                        "dns-private-address-v6-example-com"])
+        self.assertEqual(len(notes), 1)
+
+    def test_names_and_wildcards(self):
+        names = {"www", "*.wild", "mail"}
+        self.assertTrue(d.exists("a.wild.example.com", "example.com", names))
+        self.assertFalse(d.exists("a.b.wild.example.com", "example.com", names))
+        self.assertTrue(d.exists("mail.example.com", "example.com", names))
+        self.assertFalse(d.exists("example.com", "example.com", {"*"}))
+        self.assertTrue(d.exists("x.example.com", "example.com", {"*"}))
+        rules = [{"match": "regex", "value": "^(a|b)\\.example\\.com$"}, {"match": "regex", "value": "("}]
+        self.assertEqual(len(d.served("A.example.com", rules)), 1)
+        self.assertEqual(d.served("c.example.com", rules), [])
+
+    def test_opnsense_facts(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self.assertEqual(d.opnsense_facts(root), {})
+            (root / "discovery").mkdir()
+            (root / "discovery/opnsense.json").write_text(json.dumps({"firewalls": {
+                "fw1": {"audited_at": "2027-01-15T10:00:00+00:00",
+                        "haproxy": {"hosts": [{"match": "exact", "value": "a.example.com", "acl": "A", "active": True},
+                                              {"match": "exact", "value": "b.example.com", "acl": "B", "active": False}]},
+                        "acme": {"certificates": [{"name": "a", "enabled": True, "names": ["A.example.com."]},
+                                                  {"name": "b", "enabled": False, "names": ["b.example.com"]}]}},
+                "fw2": {"findings": []}}}))
+            f = d.opnsense_facts(root)
+            self.assertEqual([r["value"] for r in f["rules"]], ["a.example.com"])
+            self.assertEqual(f["acme"], [("fw1", "a", ["a.example.com"])])
+            self.assertEqual((f["firewalls"], f["audited_at"]), (["fw1"], "2027-01-15"))
+
+
+class CheckCommandTests(ProviderCase):
+    def test_check_and_security_audit(self):
+        import security_audit as sa
+        (self.root / "discovery").mkdir()
+        (self.root / "discovery/opnsense.json").write_text(json.dumps({"firewalls": {"fw1": {
+            "audited_at": "2027-01-15T10:00:00+00:00",
+            "haproxy": {"hosts": [{"match": "exact", "value": "gone.example.com", "acl": "Gone", "active": True}]}}}}))
+        self.cfg["dns"]["accept"] = ["dns-private-*"]
+        self.cf.records.append({"id": "9", "type": "A", "name": "lan.example.com", "content": "10.1.2.3", "ttl": 1,
+                                "proxied": False, "proxiable": True, "comment": None, "meta": {}})
+        with unittest.mock.patch.object(d, "dig_status", lambda n: "NOERROR"):
+            rc, out = self.run_cmd("check")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("HAProxy and ACME from discovery/opnsense.json (fw1, audited 2027-01-15)", out)
+        self.assertIn("- low: HAProxy routes gone.example.com (fw1 Gone) but example.com has no record", out)
+        self.assertIn("- accepted (dns.accept): 1", out)
+        self.assertNotIn("10.1.2.3", out)
+        self.assertIn("## example.net (active24)\n\n- not checked: DELEGATED ELSEWHERE", out)
+        z = self.discovery()["example.com"]
+        self.assertEqual([(f["key"], f.get("accepted", False)) for f in z["findings"]],
+                         [("dns-haproxy-host-without-record-gone-example-com", False),
+                          ("dns-private-address-lan-example-com", True)])
+        self.assertNotIn("findings", self.discovery().get("example.net", {}))   # delegated elsewhere: not judged
+        found, when, names = sa.nas_found(self.root, {"default"}, "dns.json")
+        self.assertEqual(names, {"example.com"})
+        self.assertEqual([(n, f["key"]) for n, f in found], [("example.com", "dns-haproxy-host-without-record-gone-example-com")])
+        text = sa.report(self.cfg, {}, None, {}, set(), None, sources={"dns.json": when}, nas=found,
+                         nas_labels={"example.com": "Public DNS"})
+        self.assertIn("Public DNS: 1 low.**", text)
+        self.assertIn("## Public DNS\n\nFrom `dns_api.py check` (discovery/dns.json; its own accept list `dns.accept`)",
+                      text)
+        self.cfg["dns"]["accept"] = ["dns-private-*", "dns-gone-key"]
+        with unittest.mock.patch.object(d, "dig_status", lambda n: "NOERROR"):
+            rc, out = self.run_cmd("check", "--no-resolve", "--no-write")
+        self.assertIn("dns.accept entries no finding has any more: dns-gone-key", out)
+        self.assertIn("not looked up (--no-resolve)", out)
+
+
 class TemplateTests(unittest.TestCase):
     def test_template_documents_the_settings(self):
         text = (SCRIPTS.parent / "assets/repo-template/homelab.yaml").read_text()

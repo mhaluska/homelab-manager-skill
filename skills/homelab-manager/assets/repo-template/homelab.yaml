@@ -163,6 +163,7 @@ dns:                         # public DNS zones as data (dns_api.py, references/
 #     rw: cloudflare-rw      # secret of the write credential, for apply (active24: one key for both)
 #     zone_id: ""            # optional: the Cloudflare zone id or Active24 service id; empty = looked up by name
 #     ignore: [_acme-challenge, "_acme-challenge.*"]   # never planned (fnmatch on the relative name, "home TXT")
+  # accept: []               # `dns_api.py check` finding keys the user keeps (patterns allowed: dns-private-address-*)
 
 zabbix:                      # monitoring component (references/monitoring.md); empty url = not set up
   url: ""                    # API, e.g. https://zabbix.home.arpa/api_jsonrpc.php (zabbix_api.py probe <URL> finds it)

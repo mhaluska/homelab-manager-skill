@@ -59,7 +59,7 @@ import hmlib  # noqa: E402
 from hmlib import clean  # noqa: E402
 
 DISCOVERY = "dns"                 # discovery/dns.json
-SETTINGS_KEYS = {"config_dir", "zones"}
+SETTINGS_KEYS = {"config_dir", "zones", "accept"}
 ZONE_KEYS = {"name", "provider", "ro", "rw", "zone_id", "ignore"}
 PROVIDERS = ("cloudflare", "active24")
 SECRET_DEFAULTS = {"cloudflare": ("cloudflare-ro", "cloudflare-rw"), "active24": ("active24", "active24")}
@@ -837,7 +837,10 @@ def settings(cfg: dict) -> dict:
         raise hmlib.ConfigError("dns must be a mapping (config_dir, zones).")
     extra = set(raw) - SETTINGS_KEYS
     if extra:
-        raise hmlib.ConfigError(f"dns: unknown key(s) {', '.join(sorted(extra))} (config_dir, zones).")
+        raise hmlib.ConfigError(f"dns: unknown key(s) {', '.join(sorted(extra))} (config_dir, zones, accept).")
+    acc = raw.get("accept")
+    if acc is not None and not (isinstance(acc, list) and all(isinstance(x, str) and x.strip() for x in acc)):
+        raise hmlib.ConfigError("dns.accept is a list of `check` finding keys the user keeps (patterns allowed).")
     cd = Path(str(raw.get("config_dir") or "dns"))
     if cd.is_absolute() or ".." in cd.parts:
         raise hmlib.ConfigError("dns.config_dir is a folder inside the repository (default dns).")
@@ -870,7 +873,7 @@ def settings(cfg: dict) -> dict:
         ro, rw = SECRET_DEFAULTS[prov]
         out.append({"name": name, "provider": prov, "ro": str(z.get("ro") or ro), "rw": str(z.get("rw") or rw),
                     "zone_id": str(z.get("zone_id") or ""), "ignore": [x.strip() for x in ign]})
-    return {"config_dir": str(cd), "zones": out}
+    return {"config_dir": str(cd), "zones": out, "accept": hmlib.accept_keys(acc or [])}
 
 
 def pick(s: dict, names: list[str]) -> list[dict]:
@@ -965,7 +968,7 @@ def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def store(cfg: dict, zone: str, part: str, rec: dict) -> Path:
+def store(cfg: dict, zone: str, part: str, rec) -> Path:
     path = hmlib.discovery_file(cfg["_root"], DISCOVERY)
     path.parent.mkdir(parents=True, exist_ok=True)
     with hmlib.file_lock(path):
@@ -1288,6 +1291,231 @@ def cmd_apply(cfg, a) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- check (cross-checks, GitHub #313)
+
+ADDRESS_TYPES = ("A", "AAAA", "CNAME")
+NON_PUBLIC = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+                                                "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128")]
+TUNNEL_SUFFIX = ".cfargotunnel.com"
+MAX_LOOKUPS = 300
+ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
+
+
+def dig_status(name: str) -> str | None:
+    """The public DNS answer status of name (NOERROR, NXDOMAIN, SERVFAIL …), or None when dig is missing or fails."""
+    dig = shutil.which("dig")
+    if not dig:
+        return None
+    try:
+        r = subprocess.run([dig, "+noall", "+comments", "+time=3", "+tries=2", "A", name], capture_output=True,
+                           text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"status: ([A-Z]+)", r.stdout)
+    return m.group(1) if m else None
+
+
+def key_part(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:80] or "x"
+
+
+def fqdn(name: str, zone: str) -> str:
+    return zone if name == "@" else f"{name}.{zone}"
+
+
+def in_zone(host: str, zone: str) -> bool:
+    return host == zone or host.endswith("." + zone)
+
+
+def exists(host: str, zone: str, names: set[str]) -> bool:
+    """Whether the zone answers for host (relative names of its records in names): the name itself, or the wildcard
+    of its parent when the name has no records of its own."""
+    r = relative(host, zone)
+    if r in names:
+        return True
+    parent = r.split(".", 1)[1] if "." in r else "@"
+    return r != "@" and ("*" if parent == "@" else f"*.{parent}") in names
+
+
+def served(host: str, rules: list[dict]) -> list[dict]:
+    """The HAProxy rules (opnsense.json haproxy.hosts) that route host."""
+    out = []
+    for h in rules:
+        v, m = h["value"], h["match"]
+        if m == "regex":
+            try:
+                hit = re.search(v, host, re.IGNORECASE) is not None
+            except re.error:
+                hit = False
+        else:
+            hit = {"exact": host == v, "suffix": host.endswith(v), "prefix": host.startswith(v),
+                   "sub": v in host}.get(m, False)
+        if hit:
+            out.append(h)
+    return out
+
+
+def opnsense_facts(root: Path) -> dict:
+    """{rules: active HAProxy host rules, acme: [(firewall, cert name, names)], firewalls, audited_at} from
+    discovery/opnsense.json (`opnsense_api.py audit`); empty when it has none."""
+    try:
+        doc = json.loads((root / "discovery" / "opnsense.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    rules, acme, fws, when = [], [], [], []
+    for name, rec in sorted(((doc or {}).get("firewalls") or {}).items()):
+        if not isinstance(rec, dict):
+            continue
+        hosts = (rec.get("haproxy") or {}).get("hosts")
+        certs = (rec.get("acme") or {}).get("certificates")
+        if not isinstance(hosts, list) and not isinstance(certs, list):
+            continue
+        fws.append(clean(name, 80))
+        when.append(str(rec.get("audited_at") or "")[:10])
+        for h in hosts or []:
+            if isinstance(h, dict) and h.get("active") and h.get("match") and isinstance(h.get("value"), str):
+                rules.append({"match": h["match"], "value": h["value"], "acl": clean(h.get("acl"), 80) or "",
+                              "firewall": clean(name, 80)})
+        for c in certs or []:
+            if isinstance(c, dict) and c.get("enabled") and isinstance(c.get("names"), list):
+                acme.append((clean(name, 80), clean(c.get("name"), 120) or "",
+                             [norm_host(n) for n in c["names"] if isinstance(n, str)]))
+    return {"rules": rules, "acme": acme, "firewalls": fws, "audited_at": max(when, default="")} if fws else {}
+
+
+def check_zone(zone: dict, recs: list[dict], zones: dict, facts: dict, resolve=None) -> tuple[list, list[str]]:
+    """([(key, severity, text)], notes) of one zone. zones {name: relative names with records} of every zone read,
+    for CNAME targets inside them; resolve(name) -> status for targets outside (None: not looked up)."""
+    z = zone["name"]
+    live = [r for r in recs if r.get("skip") in (None, "ignore pattern")]
+    names = {r["name"] for r in live}
+    addr = [r for r in live if r["type"] in ADDRESS_TYPES]
+    out, notes = [], []
+    for r in addr:
+        if r["type"] in ("A", "AAAA"):
+            try:
+                ip = ipaddress.ip_address(r["value"])
+            except ValueError:
+                continue
+            if any(ip in n for n in NON_PUBLIC if n.version == ip.version):
+                out.append((f"dns-private-address-{key_part(fqdn(r['name'], z))}", "low",
+                            f"{fqdn(r['name'], z)} {r['type']} {r['value']}: an internal address in the public zone "
+                            "(tells the internet about the inside; split-horizon names belong in the local DNS)"))
+    tunnels = sorted({fqdn(r["name"], z) for r in addr if r["type"] == "CNAME" and r["value"].endswith(TUNNEL_SUFFIX)})
+    if tunnels:
+        notes.append(f"{len(tunnels)} name(s) through a Cloudflare Tunnel: {', '.join(tunnels[:8])}"
+                     + (" …" if len(tunnels) > 8 else ""))
+    for r in addr:
+        if r["type"] != "CNAME" or r["value"].endswith(TUNNEL_SUFFIX):
+            continue
+        t, host = r["value"], fqdn(r["name"], z)
+        home = next((zn for zn in sorted(zones, key=len, reverse=True) if in_zone(t, zn)), None)
+        if home is not None:
+            if not exists(t, home, zones[home]):
+                out.append((f"dns-dangling-cname-{key_part(host)}", "low",
+                            f"{host} CNAME {t}: the target has no records in {home} (a leftover after a removal?)"))
+        elif resolve is not None and resolve(t) == "NXDOMAIN":
+            out.append((f"dns-cname-nxdomain-{key_part(host)}", "medium",
+                        f"{host} CNAME {t}: the target does not exist (NXDOMAIN). Whoever registers it serves "
+                        f"{host} (subdomain takeover): remove the record or fix the target"))
+    if not facts:
+        return out, notes
+    rules = facts["rules"]
+    served_names = {fqdn(r["name"], z) for r in addr if served(fqdn(r["name"], z), rules)}
+    hosts = sorted({h["value"] for h in rules if h["match"] == "exact" and in_zone(h["value"], z)})
+    for h in hosts:
+        if not exists(h, z, {r["name"] for r in addr}):
+            via = sorted({f"{x['firewall']} {x['acl']}" for x in rules if x["match"] == "exact" and x["value"] == h})
+            out.append((f"dns-haproxy-host-without-record-{key_part(h)}", "low",
+                        f"HAProxy routes {h} ({', '.join(via[:3])}) but {z} has no record for it: a leftover rule, or "
+                        "a missing record?"))
+    # names on the address of a name HAProxy serves, without a rule of their own: port forwards (VPN, mail, TURN)
+    # or what a removal left behind. Too many are legitimate for a finding: a note, for decommission cleanup.
+    front = {r["value"] for r in addr if fqdn(r["name"], z) in served_names} | served_names
+    bare = sorted({fqdn(r["name"], z) for r in addr if not r["name"].startswith("*")
+                   and fqdn(r["name"], z) not in served_names and r["value"] in front})
+    if bare:
+        notes.append(f"{len(bare)} name(s) on a HAProxy front address without a HAProxy rule (port forwards, or "
+                     f"leftovers after a removal): {', '.join(bare[:12])}" + (" …" if len(bare) > 12 else ""))
+    for fw, cert, cn in facts["acme"]:
+        for n in cn:
+            if n.startswith("*.") or not in_zone(n, z):
+                continue
+            if not exists(n, z, {r["name"] for r in addr}):
+                out.append((f"dns-acme-name-without-record-{key_part(n)}", "low",
+                            f"the ACME certificate {cert} on {fw} names {n}, which {z} has no record for: renewal "
+                            "by HTTP-01 fails for it (drop the name, or add the record)"))
+    return out, notes
+
+
+def cmd_check(cfg, a) -> int:
+    s = settings(cfg)
+    zs = pick(s, a.zones)
+    root = Path(cfg["_root"])
+    facts = opnsense_facts(root)
+    read, deleg, rc, keys = {}, {}, 0, set()
+    for zone in zs:
+        try:
+            c, zid, recs = read_zone(cfg, zone)
+            ns = c.zone(zid)["nameservers"]
+        except ApiError as e:
+            print(f"{zone['name']} ({zone['provider']}): {e}")
+            rc = hmlib.UNREACHABLE
+            continue
+        read[zone["name"]] = recs
+        deleg[zone["name"]] = delegation(zone["provider"], ns, dig_ns(zone["name"]))
+    zones = {z: {r["name"] for r in recs if r.get("skip") in (None, "ignore pattern")} for z, recs in read.items()}
+    looked: dict[str, str | None] = {}
+
+    def resolve(name):
+        if a.no_resolve or (name not in looked and len(looked) >= MAX_LOOKUPS):
+            return None
+        if name not in looked:
+            looked[name] = dig_status(name)
+        return looked[name]
+
+    print(f"# Public DNS check — {dt.date.today().isoformat()} (read-only)\n")
+    print("HAProxy and ACME from " + (f"discovery/opnsense.json ({', '.join(facts['firewalls'])}, audited "
+                                      f"{facts['audited_at'] or '?'})" if facts else
+                                      "nowhere: `opnsense_api.py audit` writes them (no OPNsense, or not audited yet)")
+          + ("; CNAME targets outside these zones not looked up (--no-resolve)" if a.no_resolve else "") + "\n")
+    for zone in zs:
+        if zone["name"] not in read:
+            continue
+        d = deleg[zone["name"]]
+        print(f"## {zone['name']} ({zone['provider']})\n")
+        if d["state"] == "elsewhere":
+            print(f"- not checked: {d['text']}\n")
+            continue
+        found, notes = check_zone(zone, read[zone["name"]], zones, facts, resolve)
+        fs = sorted(({"key": k, "severity": sev, "text": t, **({"accepted": True} if hmlib.accept_match(k, s["accept"], sev)
+                     else {})} for k, sev, t in found), key=lambda f: (ORDER.get(f["severity"], 9), f["key"]))
+        for f in fs:
+            if not f.get("accepted"):
+                print(f"- {f['severity']}: {f['text']} · `{f['key']}`")
+        acc = [f for f in fs if f.get("accepted")]
+        if not fs or len(acc) == len(fs):
+            print("- no findings" + (f" ({len(acc)} accepted)" if acc else ""))
+        elif acc:
+            print(f"- accepted (dns.accept): {len(acc)}")
+        keys |= {f["key"] for f in fs}
+        for n in notes:
+            print(f"- {n}")
+        print()
+        if not a.no_write:
+            store(cfg, zone["name"], "findings", fs)
+            store(cfg, zone["name"], "notes", notes)
+            store(cfg, zone["name"], "audited_at", now_iso())
+    if looked:
+        print(f"Looked up {len(looked)} CNAME target(s) outside these zones in the public DNS.")
+    stale = sorted(hmlib.accept_unused(s["accept"], keys)) if not a.zones and len(read) == len(zs) else []
+    if stale:
+        print(f"dns.accept entries no finding has any more: {', '.join(stale)} (remove them)")
+    print("Accept a finding the user keeps: dns.accept in homelab.yaml (keys or patterns); `security_audit.py` lists "
+          "the open ones with the site's.")
+    return rc
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1314,6 +1542,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("zone")
     p.add_argument("--managed", choices=("exactly", "listed"), default="exactly")
     p.add_argument("--no-write", action="store_true", help="print the YAML instead")
+    p = sp("check", help="read-only cross-checks: HAProxy rules and ACME names against the records, dangling CNAMEs, "
+                         "internal addresses -> discovery/dns.json")
+    p.add_argument("zones", nargs="*")
+    p.add_argument("--no-resolve", action="store_true", help="don't look up CNAME targets outside these zones")
+    p.add_argument("--no-write", action="store_true")
     p = sp("apply", help="writes (with --apply): make the zone match the data; else a dry run")
     p.add_argument("zone")
     p.add_argument("--plan-id", help="the plan the user approved; refused when the plan differs")
@@ -1323,7 +1556,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"zones": cmd_zones, "info": cmd_info, "get": cmd_get, "plan": cmd_plan, "drift": cmd_drift,
-            "export": cmd_export, "apply": cmd_apply}
+            "export": cmd_export, "apply": cmd_apply, "check": cmd_check}
 
 
 def main(argv=None) -> int:
