@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.82.0 — 2026-12-09
 
 The Rudder handover now runs to the end with the skill's own commands, and changing Zabbix host metadata is safe
 across sites. Also: many fixes found during a real 55-host migration, and better OpenTofu imports.
