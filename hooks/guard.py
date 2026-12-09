@@ -1676,6 +1676,7 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "get": Cmd(opts={"--name": V, "--type": V}, pos=_n(1)), "plan": Cmd(opts={"--json": F}, pos=True),
         "drift": Cmd(opts={"--no-write": F}, pos=True),
         "export": Cmd(opts={"--managed": V, "--no-write": F}, pos=_n(1)),
+        "check": Cmd(opts={"--no-resolve": F, "--no-write": F}, pos=True),   # cross-checks (#313 phase 3)
         # without --apply a dry run: the plan and its operations, nothing written at the provider
         "apply": Cmd(opts={"--plan-id": V, "--allow-destructive": F}, writes=_APPLY, pos=_n(1))}),
     "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
