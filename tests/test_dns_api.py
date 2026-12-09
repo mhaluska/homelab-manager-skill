@@ -40,13 +40,30 @@ class FakeCloudflare:
         self.records = records
         self.cap = per_page_cap
         self.calls = []
+        self.batches = []
+        self.next = 100
+        self.fail_batch = False
+
+    @staticmethod
+    def raw(x, rid):
+        """A batch body record as the list call returns it."""
+        r = {"id": rid, "type": x["type"], "name": x["name"], "ttl": x.get("ttl", 1), "proxied": x.get("proxied", False),
+             "proxiable": x["type"] in ("A", "AAAA", "CNAME"), "comment": x.get("comment"), "meta": {}}
+        if "data" in x:
+            r["data"] = x["data"]
+            r["content"] = " ".join(str(v) for v in x["data"].values())
+        else:
+            r["content"] = x["content"]
+        if "priority" in x:
+            r["priority"] = x["priority"]
+        return r
 
     def __call__(self, method, url, headers, body):
         u = urllib.parse.urlsplit(url)
         q = dict(urllib.parse.parse_qsl(u.query))
         path = u.path.removeprefix("/client/v4")
         self.calls.append((method, path, q, headers))
-        if headers.get("Authorization") != "Bearer tok":
+        if headers.get("Authorization") not in ("Bearer tok", "Bearer rwtok"):
             return 403, json.dumps({"errors": [{"message": "Authentication error"}]}).encode()
         zone = {"id": "z1", "name": "example.com", "status": "active", "plan": {"name": "Free"},
                 "name_servers": ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"]}
@@ -58,6 +75,25 @@ class FakeCloudflare:
             return 200, json.dumps({"result": zone}).encode()
         if path == "/user/tokens/verify":
             return 200, json.dumps({"result": {"status": "active"}}).encode()
+        if path == "/zones/z1/dns_records/batch" and method == "POST":
+            if headers.get("Authorization") != "Bearer rwtok":
+                return 403, json.dumps({"errors": [{"message": "Unauthorized to access requested resource"}]}).encode()
+            if self.fail_batch:
+                return 400, json.dumps({"success": False, "errors": [{"message": "synthetic"}]}).encode()
+            self.batches.append(body)
+            ids = {r["id"] for r in self.records}
+            for x in body.get("deletes", []) + body.get("puts", []):
+                if x["id"] not in ids:
+                    return 404, b'{"errors": [{"message": "Record does not exist."}]}'
+            gone = {x["id"] for x in body.get("deletes", [])}
+            self.records = [r for r in self.records if r["id"] not in gone]
+            for x in body.get("puts", []):
+                i = next(i for i, r in enumerate(self.records) if r["id"] == x["id"])
+                self.records[i] = self.raw(x, x["id"])
+            for x in body.get("posts", []):
+                self.next += 1
+                self.records.append(self.raw(x, f"n{self.next}"))
+            return 200, json.dumps({"success": True, "result": {}}).encode()
         if path == "/zones/z1/dns_records":
             page = int(q.get("page", 1))
             chunk = self.records[(page - 1) * self.cap: page * self.cap]
@@ -73,6 +109,9 @@ class FakeActive24:
         self.records = records
         self.rows = rows
         self.calls = []
+        self.writes = []
+        self.next = 100
+        self.fail_at = None
 
     def __call__(self, method, url, headers, body):
         u = urllib.parse.urlsplit(url)
@@ -90,6 +129,23 @@ class FakeActive24:
             return 200, b'{"verified": true}'
         if u.path == "/v1/user/self/zone":
             return 200, json.dumps({"items": [{"id": 42, "name": "example.net"}]}).encode()
+        if method in ("POST", "PUT", "DELETE"):
+            if self.fail_at is not None and len(self.writes) == self.fail_at:
+                return 400, b'{"title": "synthetic failure"}'
+            self.writes.append((method, u.path, body))
+            if method == "POST" and u.path == "/v2/service/42/dns/record":
+                self.next += 1
+                self.records.append({"id": self.next, "priority": None, "port": None, "weight": None, **body})
+                return 201, b"{}"
+            rid = int(u.path.rsplit("/", 1)[1])
+            i = next((i for i, r in enumerate(self.records) if r["id"] == rid), None)
+            if i is None:
+                return 404, b'{"message": "not found"}'
+            if method == "DELETE":
+                self.records.pop(i)
+                return 204, b""
+            self.records[i] = {"id": rid, "priority": None, "port": None, "weight": None, **body}
+            return 200, b"{}"
         if u.path == "/v2/service/42/dns/record":
             page, rows = int(q.get("page", 1)), min(int(q.get("rowsPerPage", 20)), self.rows)
             chunk = self.records[(page - 1) * rows: page * rows]
@@ -403,8 +459,8 @@ class ConfigTests(unittest.TestCase):
                 d.make_client(cfg, prov, "bad", env=env)
 
 
-class CommandTests(unittest.TestCase):
-    """The commands against fake providers; homelab.yaml replaced."""
+class ProviderCase(unittest.TestCase):
+    """Fake providers behind dns_api's HTTP; homelab.yaml replaced."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -413,12 +469,14 @@ class CommandTests(unittest.TestCase):
                     "dns": {"zones": [{"name": "example.com", "provider": "cloudflare"},
                                       {"name": "example.net", "provider": "active24", "zone_id": "42"}]},
                     "secrets": {"cloudflare-ro": {"service": "s", "kind": "env", "env": "CF_RO"},
+                                "cloudflare-rw": {"service": "s", "kind": "env", "env": "CF_RW"},
                                 "active24": {"service": "s", "kind": "user_password", "env": "A24"}}}
         self.cf, self.a24 = FakeCloudflare([dict(r) for r in CF_RECORDS]), FakeActive24([dict(r) for r in A24_RECORDS])
         patches = [
-            unittest.mock.patch.dict(os.environ, {"CF_RO": "tok", "A24_USER": "key", "A24_PASSWORD": "sec"}),
+            unittest.mock.patch.dict(os.environ, {"CF_RO": "tok", "CF_RW": "rwtok", "A24_USER": "key", "A24_PASSWORD": "sec"}),
             unittest.mock.patch.object(hmlib, "load_config", lambda *a, **k: self.cfg),
             unittest.mock.patch.object(d, "http", self.http),
+            unittest.mock.patch.object(d.time, "sleep", lambda x: None),
             unittest.mock.patch.object(d, "dig_ns", lambda zone: {
                 "example.com": ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
                 "example.net": ["ada.ns.cloudflare.com"]}.get(zone)),
@@ -440,13 +498,19 @@ class CommandTests(unittest.TestCase):
     def discovery(self):
         return json.loads((self.root / "discovery" / "dns.json").read_text())["zones"]
 
+
+
+class CommandTests(ProviderCase):
+    """The read-only commands against the fake providers."""
+
     def test_info_and_zones(self):
         rc, out = self.run_cmd("info")
         self.assertEqual(rc, 0, out)
         self.assertIn("example.com (cloudflare, id z1): 6 record(s) (A 1, AAAA 1, CNAME 1, MX 1, SRV 1, TXT 1) · not "
                       "managed: 1 ignore pattern, 1 read-only at Cloudflare, 1 apex NS/SOA (the provider's) · "
                       "delegated here", out)
-        self.assertIn("example.net (active24, id 42): 4 record(s)", out)
+        self.assertIn("example.net (active24, id 42): 3 record(s) (A 1, MX 1, SRV 1) · not managed: 1 ignore pattern, "
+                      "1 fields not known yet", out)
         self.assertIn("DELEGATED ELSEWHERE (ada.ns.cloudflare.com)", out)
         self.assertIn("CAA: fields this script does not know yet", out)
         z = self.discovery()
@@ -508,6 +572,171 @@ class CommandTests(unittest.TestCase):
         rc, out = self.run_cmd("plan", "example.org")
         self.assertEqual(rc, 3)
         self.assertIn("not in dns.zones", out)
+
+
+class OperationTests(unittest.TestCase):
+    LIVE = [rec("@", "MX", "10 a.example.org", rid="m1"), rec("@", "MX", "20 b.example.org", rid="m2"),
+            rec("www", "CNAME", "old.example.org", "auto", rid="c1", proxied=True, proxiable=True, comment="web"),
+            rec("t", "TXT", "x", 300, rid="t1"), rec("gone", "A", "192.0.2.9", rid="g1"),
+            rec("_acme-challenge", "TXT", "keep", rid="a1", skip="ignore pattern")]
+
+    def ops(self, zone, *records):
+        sp = d.spec({"records": list(records), "managed": "listed"}, zone, "f")
+        return d.operations(zone, d.plan(zone, sp, self.LIVE), self.LIVE)
+
+    def test_changes_become_record_operations(self):
+        ops = self.ops(CF_ZONE, {"name": "@", "type": "MX", "values": ["10 a.example.org", "30 c.example.org"]},
+                       {"name": "www", "type": "CNAME", "values": ["new.example.org"]},
+                       {"name": "t", "type": "TXT", "values": ["x", "y", "z"], "ttl": 600},
+                       {"name": "gone", "type": "A", "absent": True},
+                       {"name": "new", "type": "A", "values": ["192.0.2.1"], "proxied": False})
+        view = [(o["op"], o["name"], o["type"], o["value"], o.get("id")) for o in ops]
+        self.assertEqual(view, [
+            ("update", "@", "MX", "30 c.example.org", "m2"),           # a dropped value paired with a new one
+            ("delete", "gone", "A", "192.0.2.9", "g1"),
+            ("create", "new", "A", "192.0.2.1", None),
+            ("update", "t", "TXT", "x", "t1"),                          # its TTL
+            ("create", "t", "TXT", "y", None), ("create", "t", "TXT", "z", None),
+            ("update", "www", "CNAME", "new.example.org", "c1")])       # one update, not delete + create
+        www = ops[-1]
+        self.assertEqual((www["proxied"], www["comment"], www["ttl"]), (True, "web", "auto"))   # kept
+        self.assertEqual(ops[3]["ttl"], 600)
+        self.assertFalse(any(o["name"] == "_acme-challenge" for o in ops))
+        text = "\n".join(d.render_ops(ops))
+        self.assertIn("update www CNAME old.example.org -> new.example.org (id c1) (ttl auto, proxied, comment 'web')",
+                      text)
+        self.assertIn("delete gone A 192.0.2.9 (id g1)", text)
+
+    def test_cloudflare_bodies(self):
+        o = {"name": "@", "type": "MX", "value": "10 mail.example.org", "ttl": "auto"}
+        self.assertEqual(d.cf_body("example.com", o), {"name": "example.com", "type": "MX", "ttl": 1,
+                                                        "content": "mail.example.org", "priority": 10})
+        o = {"name": "_sip._tcp", "type": "SRV", "value": "1 2 5060 sip.example.org", "ttl": 300}
+        self.assertEqual(d.cf_body("example.com", o)["data"],
+                         {"priority": 1, "weight": 2, "port": 5060, "target": "sip.example.org"})
+        o = {"name": "@", "type": "CAA", "value": '0 issue "letsencrypt.org"', "ttl": None}
+        self.assertEqual(d.cf_body("example.com", o)["data"], {"flags": 0, "tag": "issue", "value": "letsencrypt.org"})
+        o = {"name": "x", "type": "TXT", "value": 'a"b' + "c" * 300, "proxied": None, "comment": ""}
+        body = d.cf_body("example.com", o)
+        self.assertEqual(d.unquote_txt(body["content"]), 'a"b' + "c" * 300)
+        self.assertEqual(body["content"].count('" "'), 1)                # split into strings of 255
+        self.assertEqual(body["comment"], "")
+        self.assertNotIn("proxied", body)
+        self.assertEqual(d.a24_body("example.net", {"name": "_sip._tcp", "type": "SRV", "value": "1 2 5060 s.example.org",
+                                                     "ttl": None}),
+                         {"type": "SRV", "name": "_sip._tcp.example.net", "ttl": 600, "content": "s.example.org",
+                          "priority": 1, "weight": 2, "port": 5060})
+
+
+class ApplyTests(ProviderCase):
+    """apply end to end against the fake providers (CommandTests' setup)."""
+
+    def edit(self, zone, old, new, extra=""):
+        f = self.root / "dns" / f"{zone}.yaml"
+        text = f.read_text()
+        self.assertIn(old, text)
+        f.write_text(text.replace(old, new) + extra)
+
+    def pid(self, zone):
+        rc, out = self.run_cmd("plan", zone, "--json")
+        return json.loads(out)[zone]["plan_id"]
+
+    def test_cloudflare_apply(self):
+        self.run_cmd("export", "example.com")
+        self.edit("example.com", "values: [192.0.2.10]", "values: [192.0.2.11]",
+                  "  - {name: new, type: TXT, values: [hello]}\n")
+        rc, out = self.run_cmd("apply", "example.com")                     # a dry run
+        self.assertEqual(rc, 0)
+        self.assertIn("2 operation(s) at cloudflare:", out)
+        self.assertIn("update @ A 192.0.2.10 -> 192.0.2.11 (id 1)", out)
+        self.assertIn("Dry run.", out)
+        self.assertIn("--allow-destructive --apply", out)
+        self.assertEqual(self.cf.batches, [])
+        self.assertFalse(any(m != "GET" for m, *_ in self.cf.calls))
+        rc, out = self.run_cmd("apply", "example.com", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("refused: --apply needs --plan-id", out)
+        pid = self.pid("example.com")
+        rc, out = self.run_cmd("apply", "example.com", "--plan-id", "000000000000", "--apply")
+        self.assertIn(f"refused: the plan is {pid}", out)
+        rc, out = self.run_cmd("apply", "example.com", "--plan-id", pid, "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("refused: 1 destructive change(s)", out)
+        self.assertEqual(self.cf.batches, [])
+        rc, out = self.run_cmd("apply", "example.com", "--plan-id", pid, "--allow-destructive", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Snapshot of the zone before the change: dns/export/example.com.yaml", out)
+        self.assertIn("read back: the zone matches dns/example.com.yaml", out)
+        self.assertEqual(len(self.cf.batches), 1)
+        b = self.cf.batches[0]
+        self.assertEqual([x["id"] for x in b["puts"]], ["1"])
+        self.assertEqual(b["posts"], [{"name": "new.example.com", "type": "TXT", "ttl": 1, "content": '"hello"'}])
+        self.assertNotIn("deletes", b)
+        writes = [x for x in self.cf.calls if x[0] != "GET"]
+        self.assertTrue(all(x[3]["Authorization"] == "Bearer rwtok" for x in writes))
+        snap = (self.root / "dns/export/example.com.yaml").read_text()
+        self.assertTrue(snap.startswith("# Snapshot of example.com at cloudflare"))
+        self.assertIn("values: [192.0.2.10]", snap)                       # the zone as it was
+        self.assertNotIn("name: new,", snap)
+        self.assertEqual(self.discovery()["example.com"]["drift"]["changes"], 0)
+        self.assertEqual(self.discovery()["example.com"]["drift"]["applied"]["plan_id"], pid)
+        rc, out = self.run_cmd("plan", "example.com")
+        self.assertIn("in sync with the data", out)
+
+    def test_cloudflare_failure_and_read_only_token(self):
+        self.run_cmd("export", "example.com")
+        self.edit("example.com", "", "", "  - {name: new, type: A, values: [192.0.2.5]}\n")
+        pid = self.pid("example.com")
+        self.cf.fail_batch = True
+        rc, out = self.run_cmd("apply", "example.com", "--plan-id", pid, "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 400", out)
+        self.assertIn("`plan example.com` shows what is left", out)
+        self.cf.fail_batch = False
+        os.environ["CF_RW"] = "tok"                                         # the read-only token as rw by mistake
+        rc, out = self.run_cmd("apply", "example.com", "--plan-id", pid, "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 403", out)
+        self.assertIn("DNS Edit for a write", out)
+
+    def test_active24_apply(self):
+        self.a24.records = [r for r in self.a24.records if r["type"] != "CAA"]
+        self.run_cmd("export", "example.net")
+        self.edit("example.net", "values: [10 mx1.example.org]", "values: [10 mx1.example.org, 20 mx2.example.org]",
+                  "  - {name: www, type: CNAME, values: [example.net]}\n")
+        self.edit("example.net", "values: [198.51.100.5]", "values: [198.51.100.6]")
+        pid = self.pid("example.net")
+        rc, out = self.run_cmd("apply", "example.net", "--plan-id", pid, "--allow-destructive", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(m, p.rsplit("/", 1)[-1]) for m, p, _ in self.a24.writes],
+                         [("PUT", "11"), ("POST", "record"), ("POST", "record")])   # updates first
+        self.assertEqual(self.a24.writes[0][2], {"type": "A", "name": "example.net", "ttl": 600,
+                                                 "content": "198.51.100.6"})
+        self.assertIn({"type": "MX", "name": "example.net", "ttl": 600, "content": "mx2.example.org", "priority": 20},
+                      [w[2] for w in self.a24.writes])
+        self.assertIn("in sync", self.run_cmd("plan", "example.net")[1])
+
+    def test_active24_stops_at_first_failure_and_unknown_types(self):
+        self.run_cmd("export", "example.net")
+        self.edit("example.net", "", "", "  - {name: a, type: A, values: [192.0.2.1]}\n"
+                  "  - {name: b, type: A, values: [192.0.2.2]}\n")
+        pid = self.pid("example.net")
+        self.a24.fail_at = 1
+        rc, out = self.run_cmd("apply", "example.net", "--plan-id", pid, "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("create b A 192.0.2.2 failed after 1 of 2 operation(s)", out)
+        self.assertEqual(len(self.a24.writes), 1)
+        self.a24.fail_at = None
+        rc, out = self.run_cmd("plan", "example.net")
+        self.assertIn("+ b A 192.0.2.2", out)
+        self.assertNotIn("+ a A", out)
+        self.assertNotIn("CAA", (self.root / "dns/example.net.yaml").read_text())   # not managed: not exported
+        self.edit("example.net", "", "", "  - {name: '@', type: CAA, values: ['0 issue \"example.org\"']}\n")
+        pid = self.pid("example.net")
+        rc, out = self.run_cmd("apply", "example.net", "--plan-id", pid, "--allow-destructive", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("@ CAA have fields this script does not know yet; Active24 writes of CAA are not verified", out)
+        self.assertEqual(len(self.a24.writes), 1)
 
 
 class TemplateTests(unittest.TestCase):
