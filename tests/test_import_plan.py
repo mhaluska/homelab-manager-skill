@@ -413,6 +413,64 @@ class ImportPlanTests(unittest.TestCase):
         self.assertIn("this environment's variables.tf has no idmaps (older template; init_repo.py --sync-managed "
                       "updates it): if /etc/pve/lxc/270.conf on the node has any, the plan would remove them", head)
 
+    def test_environment_defaults(self):   # GitHub issue #321
+        """A site that changed optional() defaults in variables.tf: an attribute is written whenever the live value
+        differs from the environment's default, not the template's."""
+        variables = self.env / "variables.tf"
+        text = variables.read_text()
+        for old, new in (("    tablet_device       = optional(bool)\n",
+                          "    tablet_device       = optional(bool, false) # a local default\n"),
+                         ('    disk_cache          = optional(string) # root disk; empty: none\n',
+                          '    disk_cache          = optional(string, "writeback")\n'),
+                         ("    serial_socket       = optional(bool)   # false: no serial0 (an imported VM); empty: "
+                          "true\n", "    serial_socket       = optional(bool, false)\n"),
+                         ("      cache     = optional(string)\n", '      cache     = optional(string, "unsafe")\n'),
+                         ("    keyctl      = optional(bool)\n", "    keyctl      = optional(bool, true)\n"),
+                         ("    on_boot          = optional(bool, true)\n", "    on_boot          = optional(bool, false)\n"),
+                         ("    mount_types = optional(list(string)) # e.g. [\"nfs\", \"cifs\"]\n",
+                          "    mount_types = optional(list(string), [\"nfs\"])\n")):
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        variables.write_text(text)
+        d = tip.entry_defaults(text)
+        self.assertEqual((d["vms"]["tablet_device"], d["vms"]["disk_cache"], d["vms"]["extra_disks.cache"]),
+                         (False, "writeback", "unsafe"))
+        self.assertNotIn("numa", d["vms"])                       # optional() without a default: the template's
+        self.assertEqual(d["containers"]["keyctl"], True)
+        self.assertIs(tip.literal("[\"a\", 1]")[1], 1)
+        self.assertIs(tip.literal("var.x"), tip.UNREAD)
+        self.snapshot({"config_version": 3, "guests": [
+            vm(180, "stock", scsi1="local-zfs:vm-180-disk-1,discard=on,iothread=1,size=10G"),
+            vm(181, "local", tablet="0", serial0=None,
+               scsi0="local-zfs:vm-181-disk-0,cache=writeback,discard=on,iothread=1,size=32G,ssd=1",
+               scsi1="local-zfs:vm-181-disk-1,cache=unsafe,discard=on,iothread=1,size=10G"),
+            lxc(280, "ct", features="nesting=1"), lxc(281, "ct2", features="nesting=1,keyctl=1,mount=nfs")]})
+        r = self.plan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+
+        def entry(key):
+            e = out[out.index(f'"{key}" = {{'):]
+            return e[:e.index("\n  }")]
+        stock = entry("stock")    # Proxmox's defaults: tablet on, cache none, serial0 socket
+        for line in ("tablet_device  = true", 'disk_cache     = "none"', "serial_socket  = true",
+                     'extra_disks    = [{ interface = "scsi1", size_gib = 10, cache = "none" }]'):
+            self.assertIn(line, stock)
+        self.assertNotIn("on_boot", stock)  # only the containers' on_boot default changed
+        local = entry("local")    # what the environment's defaults already give
+        for name in ("tablet_device", "disk_cache", "serial_socket", "cache ="):
+            self.assertNotIn(name, local)
+        ct = entry("ct")
+        self.assertIn("keyctl           = false", ct)
+        self.assertIn("on_boot          = true", ct)
+        self.assertIn("# 280 ct: the first plan will also change", out)
+        self.assertIn('mount_types: unset in Proxmox, but this environment\'s variables.tf defaults it to ["nfs"]',
+                      out)
+        ct2 = entry("ct2")
+        for name in ("keyctl", "mount_types"):
+            self.assertNotIn(name, ct2)
+        self.assertIn("on_boot          = true", ct2)
+
     def test_uefi_and_pci_devices(self):
         """bios, the EFI disk and the TPM state as the provider reads them; PCI devices by resource mapping only."""
         self.snapshot({"config_version": 3, "guests": [

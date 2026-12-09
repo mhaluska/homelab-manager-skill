@@ -11,8 +11,10 @@ cpu_type, on_boot, protection, description, started, unprivileged and nesting, a
 cloned one doesn't (0.62.0: sockets, NUMA, CPU flags, ballooning, disk cache/ssd/iothread/discard/backup, start
 order, OS type, machine, no cloud-init drive or serial port, a CD-ROM, NIC firewall/MTU/queues, LXC features, mount
 points and console; 0.63.0: further NICs as extra_nics; 0.64.0: UEFI firmware, EFI disk and TPM state, PCI
-devices passed through by resource mapping; 0.85.0: an LXC's devices, devN). Above an entry a comment names what the first plan will still change
-(the few settings the modules don't carry, e.g. disk I/O limits). A guest the modules can't represent without a
+devices passed through by resource mapping; 0.85.0: an LXC's devices, devN). An attribute is left out where
+Proxmox's value equals the environment's default for it: its variables.tf optional() default, else the template's.
+Above an entry a comment names what the first plan will still change (the few settings the modules don't carry,
+e.g. disk I/O limits). A guest the modules can't represent without a
 rebuild or lost hardware (a raw PCI ID or USB passthrough, a root disk other than scsi0, NICs or mount points
 numbered with a gap, VLAN trunks, ...) gets no entry: it stays unmanaged, with a line for docs/decisions.md.
 A Windows VM gets ansible_groups = ["windows"]; a guest without Proxmox tags that discovery knows (its inventory
@@ -158,19 +160,89 @@ def read_tfvars(text: str) -> dict:
     return {"ids": ids, "keys": keys, "defaults": d, "has_defaults": "defaults" in blocks}
 
 
+def entry_object(variables_tf: str, masked: str, kind: str) -> tuple[int, int] | None:
+    """The span inside the braces of the `vms` / `containers` variable's object({ … }) type."""
+    m = re.search(r'variable[ \t]+"' + kind + r'"[ \t]*\{', variables_tf)
+    if not m:
+        return None
+    o = masked.find("object(", m.end())
+    b = masked.find("{", o) if o >= 0 else -1
+    e = closing(masked, b) if b >= 0 else -1
+    return (b + 1, e) if e > b >= 0 else None
+
+
 def entry_attributes(variables_tf: str) -> dict[str, set[str]]:
     """{vms|containers: attribute names} of the environment's variables.tf: an older repo lacks the newer ones."""
     masked = mask(variables_tf)
     out = {}
     for kind in ("vms", "containers"):
-        m = re.search(r'variable[ \t]+"' + kind + r'"[ \t]*\{', variables_tf)
+        span = entry_object(variables_tf, masked, kind)
+        if span:
+            out[kind] = {k for k, _, _ in assignments(variables_tf, masked, *span)}
+    return out
+
+
+UNREAD = object()   # an optional() default the script can't read: the attribute is always written
+
+
+def literal(raw: str):
+    """An HCL literal (bool, number, string, list of those) as Python; null as None; else UNREAD."""
+    raw = raw.strip()
+    if raw in ("true", "false"):
+        return raw == "true"
+    if raw == "null":
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return UNREAD
+
+
+def object_defaults(text: str, masked: str, start: int, end: int, prefix: str = "") -> dict[str, object]:
+    """{name: default} of the `optional(type, default)` attributes inside an object type's braces; the fields of a
+    nested list(object({ … })) as "name.field" (extra_disks.cache). An optional() without a default (or null)
+    is left out: the template's default applies."""
+    out = {}
+    for name, vs, ve in assignments(text, masked, start, end):
+        m = re.match(r"optional[ \t]*\(", masked[vs:ve])
         if not m:
             continue
-        o = masked.find("object(", m.end())
-        b = masked.find("{", o) if o >= 0 else -1
+        o = vs + m.end() - 1
+        c = closing(masked, o)
+        if c < 0:
+            continue
+        depth, comma = 0, -1
+        for i in range(o + 1, c):
+            if masked[i] in "{[(":
+                depth += 1
+            elif masked[i] in "}])":
+                depth -= 1
+            elif masked[i] == "," and depth == 0:
+                comma = i
+                break
+        type_end = comma if comma >= 0 else c
+        ob = masked.find("object(", o, type_end)
+        b = masked.find("{", ob, type_end) if ob >= 0 else -1
         e = closing(masked, b) if b >= 0 else -1
-        if e > b >= 0:
-            out[kind] = {k for k, _, _ in assignments(variables_tf, masked, b + 1, e)}
+        if e > b >= 0 and not prefix:
+            out.update(object_defaults(text, masked, b + 1, e, f"{name}."))
+        if comma >= 0:
+            value = literal("".join(" " if m == " " and not t.isspace() else t   # comments left out
+                                    for t, m in zip(text[comma + 1:c], masked[comma + 1:c])))
+            if value is not None:
+                out[prefix + name] = value
+    return out
+
+
+def entry_defaults(variables_tf: str) -> dict[str, dict[str, object]]:
+    """{vms|containers: {attribute: default}} of the environment's variables.tf: the optional() defaults a site may
+    have changed from the template's (GitHub issue #321)."""
+    masked = mask(variables_tf)
+    out = {}
+    for kind in ("vms", "containers"):
+        span = entry_object(variables_tf, masked, kind)
+        if span:
+            out[kind] = object_defaults(variables_tf, masked, *span)
     return out
 
 
@@ -229,8 +301,9 @@ def nets(conf: dict) -> list[str]:
 
 
 class Entry:
-    def __init__(self, g: dict, kind: str, key: str):
+    def __init__(self, g: dict, kind: str, key: str, ctx: dict | None = None):
         self.g, self.kind, self.key = g, kind, key
+        self.env = ((ctx or {}).get("env_defaults") or {}).get(kind) or {}   # variables.tf optional() defaults
         self.attrs: list[tuple[str, object]] = []
         self.notes: list[str] = []       # what the first plan will still change
         self.comments: list[str] = []    # other lines above the entry (why a setting is there, suggestions)
@@ -238,6 +311,25 @@ class Entry:
 
     def set(self, name: str, value):
         self.attrs.append((name, value))
+
+    def keep(self, name: str, live, template, out: dict | None = None, key: str | None = None):
+        """The live value as attribute `name` (or out[name]: an extra_disks / extra_nics item, key "extra_disks.x")
+        unless it equals the environment's effective default: its variables.tf optional() default, else the
+        template's (GitHub issue #321). live is Proxmox's effective value, None when unset there and the entry
+        can't express that: a note then, where the environment's default sets something."""
+        key = key or name
+        want = self.env.get(key, template)
+        if want is not UNREAD and live == want and type(live) is type(want):
+            return
+        if live is None:
+            if want is not UNREAD and want is not None:
+                self.notes.append(f"{key}: unset in Proxmox, but this environment's variables.tf defaults it to "
+                                  f"{hcl(want)}, which the plan sets")
+            return
+        if out is None:
+            self.set(name, live)
+        else:
+            out[name] = live
 
 
 def common(e: Entry, conf: dict):
@@ -250,12 +342,9 @@ def common(e: Entry, conf: dict):
     t = tags(g)
     if t:
         e.set("tags", t)
-    if g.get("status") != "running":
-        e.set("started", False)
-    if not flag(conf, "onboot"):
-        e.set("on_boot", False)
-    if flag(conf, "protection"):
-        e.set("protection", True)
+    e.keep("started", g.get("status") == "running", True)
+    e.keep("on_boot", flag(conf, "onboot"), True)
+    e.keep("protection", flag(conf, "protection"), False)
     if conf.get("startup"):
         names, start, parts = {"order": "order", "up": "up_delay", "down": "down_delay"}, {}, \
             str(conf["startup"]).split(",")
@@ -289,19 +378,19 @@ def network(e: Entry, conf: dict, ctx: dict, nic: str, ip: str | None, gw: str |
     mac = o.get("hwaddr") or next((v for k, v in o.items() if MAC_RE.match(v or "")), None)
     if mac:
         out["mac_address"] = mac
+    pre = "" if first else "extra_nics."   # the environment's default of the attribute or the extra_nics field
     if e.kind == "vms" and not first:
         model = next((k for k, v in o.items() if MAC_RE.match(v)), options(conf.get(nic))[0])
         if model not in VM_NIC_MODELS:
             e.blockers.append(f"{nic} model {model or 'unknown'}: not one the module knows")
-        elif model != "virtio":
-            out["model"] = model
-    if flag(o, "firewall"):
-        out["firewall"] = True
+        else:
+            e.keep("model", model, "virtio", out, pre + "model")
+    e.keep("firewall", flag(o, "firewall"), False, out, pre + "firewall")
     for k in ("mtu", "queues") if e.kind == "vms" else ("mtu",):
-        if re.fullmatch(r"\d+", o.get(k) or "") and int(o[k]) > 0:
-            out[k] = int(o[k])
-    if e.kind == "vms" and not first and flag(o, "link_down"):
-        out["disconnected"] = True
+        n = int(o[k]) if re.fullmatch(r"\d+", o.get(k) or "") and int(o[k]) > 0 else None
+        e.keep(k, n, None, out, pre + k)
+    if e.kind == "vms" and not first:
+        e.keep("disconnected", flag(o, "link_down"), False, out, pre + "disconnected")
     for k in ("rate",) + (("link_down",) if first or e.kind == "containers" else ()) + (
             ("queues",) if e.kind == "containers" else ()):
         if o.get(k) not in (None, "", "0"):
@@ -347,49 +436,42 @@ def nic_slots(e: Entry, conf: dict, what: str) -> list[str]:
 
 def vm_entry(g: dict, ctx: dict) -> Entry:
     conf, d = g.get("config") or {}, ctx["defaults"]
-    e = Entry(g, "vms", g.get("name") or "")
+    e = Entry(g, "vms", g.get("name") or "", ctx)
     e.set("vm_id", g["vmid"])
     e.set("template_vm_id", g["vmid"])   # imported, not cloned: the module ignores `clone` after creation
     if g.get("node") and g["node"] != d.get("node"):
         e.set("node", g["node"])
     e.set("cores", num(conf.get("cores"), 1))
     e.set("memory_mib", num(conf.get("memory"), 512))
-    sockets = num(conf.get("sockets"), 1)
-    if sockets != 1:
-        e.set("sockets", sockets)
+    e.keep("sockets", num(conf.get("sockets"), 1), 1)
     cputype, copts = options(conf.get("cpu"))
     cputype = copts.get("cputype", cputype) or "kvm64"
     e.set("cpu_type", cputype)
-    if copts.get("flags"):
-        e.set("cpu_flags", [f for f in copts["flags"].split(";") if f])
-    if flag(conf, "numa"):
-        e.set("numa", True)
-    if re.fullmatch(r"\d+", str(conf.get("balloon") or "")) and int(conf["balloon"]) > 0:
-        e.set("memory_floating_mib", int(conf["balloon"]))
-    if str(conf.get("tablet", "1")) == "0":
-        e.set("tablet_device", False)
+    e.keep("cpu_flags", [f for f in (copts.get("flags") or "").split(";") if f] or None, None)
+    e.keep("numa", flag(conf, "numa"), False)
+    balloon = str(conf.get("balloon") or "")
+    e.keep("memory_floating_mib", int(balloon) if re.fullmatch(r"\d+", balloon) and int(balloon) > 0 else None,
+           None)
+    e.keep("tablet_device", str(conf.get("tablet", "1")) != "0", True)
     agent_on, aopts = options(conf.get("agent"))
     if agent_on != "1" and not flag(aopts, "enabled"):
         e.notes.append("guest agent off: the module turns it on")
-    if flag(aopts, "fstrim_cloned_disks"):
-        e.set("agent_trim", True)
+    e.keep("agent_trim", flag(aopts, "fstrim_cloned_disks"), False)
     for k in ("type", "freeze-fs-on-backup"):
         if k in aopts:
             e.notes.append(f"agent {k}={aopts[k]}: the module doesn't set it")
-    if (conf.get("scsihw") or "lsi") != "virtio-scsi-single":
-        e.set("scsi_hardware", conf.get("scsihw") or "lsi")
+    e.keep("scsi_hardware", str(conf.get("scsihw") or "lsi"), "virtio-scsi-single")
     ostype = str(conf.get("ostype") or "other")
     if ostype not in VM_OS_TYPES:
         e.blockers.append(f"OS type {ostype}: not one the provider knows")
-    elif ostype != "l26":
-        e.set("os_type", ostype)
+    else:
+        e.keep("os_type", ostype, "l26")
     # the provider reads a setting equal to its own default as absent when it imports: the first plan writes it again
     if ostype == "other":
         e.notes.append(f"OS type other: {SAME_AGAIN}")
     if num(conf.get("memory"), 0) == 512 and str(conf.get("balloon") or "0") == "0" and not conf.get("hugepages"):
         e.notes.append(f"memory 512 MiB without ballooning: {SAME_AGAIN}")
-    if conf.get("machine"):
-        e.set("machine", str(conf["machine"]))
+    e.keep("machine", str(conf["machine"]) if conf.get("machine") else None, None)
     pci_devices(e, conf)
     usb = sorted(k for k in conf if re.fullmatch(r"usb\d+", k))
     if usb:
@@ -449,16 +531,15 @@ def vm_entry(g: dict, ctx: dict) -> Entry:
     if extra:
         e.set("extra_disks", extra)
     firmware(e, conf, datastore)
+    e.keep("cloud_init_drive", cloudinit, True)   # false: its network and DNS settings come from the guest
     if not cloudinit:
-        e.set("cloud_init_drive", False)   # its network and DNS settings come from the guest
-        if cdrom:
-            e.set("cdrom", cdrom)
+        e.keep("cdrom", cdrom, None)
     elif cdrom:
         e.notes.append(f"CD-ROM on ide2 ({cdrom}) next to a cloud-init drive: the module has no CD-ROM then")
     serials = sorted(k for k in conf if re.fullmatch(r"serial\d+", k))
-    if not serials:
-        e.set("serial_socket", False)
-    elif serials != ["serial0"] or conf["serial0"] != "socket":
+    if not serials or serials == ["serial0"] and conf["serial0"] == "socket":
+        e.keep("serial_socket", bool(serials), True)
+    else:
         e.notes.append(f"serial ports {', '.join(f'{k} {conf[k]}' for k in serials)}: the module has one, "
                        "serial0 socket")
 
@@ -540,8 +621,8 @@ def firmware(e: Entry, conf: dict, datastore: str | None):
     bios = str(conf.get("bios") or "seabios")
     if bios not in ("seabios", "ovmf"):
         e.blockers.append(f"bios {bios}: the module knows seabios and ovmf")
-    elif bios == "ovmf":
-        e.set("bios", "ovmf")
+    else:
+        e.keep("bios", bios, "seabios")
     for key, name in (("efidisk0", "efi_disk"), ("tpmstate0", "tpm_state")):
         if key not in conf:
             continue
@@ -572,21 +653,19 @@ CACHE_MODES = {"directsync", "writethrough", "writeback", "unsafe"}
 
 
 def disk_options(e: Entry, k: str, o: dict, root: bool) -> dict:
-    """The disk's options where they differ from the module's defaults (root disk: discard on, iothread, ssd; extra
-    disks: discard on, iothread), as the entry's disk_* attributes or extra_disks fields."""
+    """The disk's options where they differ from the environment's defaults (the template's: root disk discard on,
+    iothread, ssd, cache none, backup; extra disks the same without ssd), as the entry's disk_* attributes or
+    extra_disks fields."""
     out = {}
-    if o.get("discard") != "on":
-        out["discard"] = "ignore"
-    if not flag(o, "iothread"):
-        out["iothread"] = False
-    if flag(o, "ssd") != root:
-        out["ssd"] = flag(o, "ssd")
-    if o.get("cache") in CACHE_MODES:
-        out["cache"] = o["cache"]
-    elif o.get("cache") not in (None, "none"):
+    pre = "disk_" if root else "extra_disks."
+    e.keep("discard", "on" if o.get("discard") == "on" else "ignore", "on", out, pre + "discard")
+    e.keep("iothread", flag(o, "iothread"), True, out, pre + "iothread")
+    e.keep("ssd", flag(o, "ssd"), root, out, pre + "ssd")
+    if o.get("cache") in CACHE_MODES or o.get("cache") in (None, "none"):
+        e.keep("cache", o.get("cache") or "none", "none", out, pre + "cache")
+    else:
         e.notes.append(f"{k} cache={o['cache']}: the module doesn't know it")
-    if str(o.get("backup", "1")) == "0":
-        out["backup"] = False
+    e.keep("backup", str(o.get("backup", "1")) != "0", True, out, pre + "backup")
     if str(o.get("replicate", "1")) == "0":
         e.notes.append(f"{k} replicate=0: the module sets replicate=1")
     for kk in ("aio", "mbps_rd", "mbps_wr", "iops_rd", "iops_wr", "serial", "wwn", "ro"):
@@ -668,14 +747,14 @@ def device_passthroughs(e: Entry, conf: dict) -> list[dict]:
 
 def lxc_entry(g: dict, ctx: dict) -> Entry:
     conf, d = g.get("config") or {}, ctx["defaults"]
-    e = Entry(g, "containers", str(conf.get("hostname") or g.get("name") or ""))
+    e = Entry(g, "containers", str(conf.get("hostname") or g.get("name") or ""), ctx)
     e.set("vm_id", g["vmid"])
     e.set("template_file_id", NO_TEMPLATE_FILE)   # imported: the module ignores it after creation
     ostype = str(conf.get("ostype") or "unmanaged")
     if ostype not in LXC_OS_TYPES:
         e.blockers.append(f"OS type {ostype}: not one the provider knows")
-    elif ostype != "debian":
-        e.set("os_type", ostype)
+    else:
+        e.keep("os_type", ostype, "debian")
     if g.get("node") and g["node"] != d.get("node"):
         e.set("node", g["node"])
     if conf.get("cores") is None:
@@ -702,28 +781,24 @@ def lxc_entry(g: dict, ctx: dict) -> Entry:
     devs = device_passthroughs(e, conf)
     if devs:
         e.set("device_passthroughs", devs)
-    if not flag(conf, "unprivileged"):
-        e.set("unprivileged", False)
+    e.keep("unprivileged", flag(conf, "unprivileged"), True)
     if not conf.get("features"):      # no features line: the module would add one; nesting = false for an older
-        e.set("nesting", False)       # template without the features attribute
-        e.set("features", False)
+        e.keep("nesting", False, True)   # template without the features attribute
+        e.keep("features", False, True)
     else:
         _, feats = options(conf.get("features"))
-        if not flag(feats, "nesting"):
-            e.set("nesting", False)
+        e.keep("nesting", flag(feats, "nesting"), True)
+        e.keep("features", True, True)
+        for k in ("keyctl", "fuse", "mknod"):
+            e.keep(k, flag(feats, k), False)
+        e.keep("mount_types", [t for t in (feats.get("mount") or "").split(";") if t] or None, None)
         for k, v in feats.items():
-            if k in ("keyctl", "fuse", "mknod") and flag(feats, k):
-                e.set(k, True)
-            elif k == "mount" and v:
-                e.set("mount_types", [t for t in v.split(";") if t])
-            elif k not in ("nesting", "keyctl", "fuse", "mknod", "mount") and v not in ("0", ""):
+            if k not in ("nesting", "keyctl", "fuse", "mknod", "mount") and v not in ("0", ""):
                 e.notes.append(f"feature {k}={v}: the module doesn't set it, the plan removes it")
     # the console block: else the first plan removes Proxmox's defaults from the state (tty, 2 ttys)
     e.set("console_mode", str(conf.get("cmode") or "tty"))
-    if re.fullmatch(r"\d+", str(conf.get("tty") or "")) and int(conf["tty"]) != 2:
-        e.set("tty_count", int(conf["tty"]))
-    if str(conf.get("console", "1")) == "0":
-        e.set("console", False)
+    e.keep("tty_count", int(conf["tty"]) if re.fullmatch(r"\d+", str(conf.get("tty") or "")) else 2, 2)
+    e.keep("console", str(conf.get("console", "1")) != "0", True)
     if conf.get("arch") not in (None, "amd64"):
         e.notes.append(f"arch {conf['arch']}: the module doesn't set it")
     n = nic_slots(e, conf, "network interface")
@@ -740,11 +815,8 @@ def lxc_entry(g: dict, ctx: dict) -> Entry:
                 extra.append(nic)
         if extra:
             e.set("extra_nics", extra)
-    servers = str(conf.get("nameserver") or "").split()
-    if servers:
-        e.set("dns_servers", servers)
-    if conf.get("searchdomain"):
-        e.set("dns_domain", str(conf["searchdomain"]))
+    e.keep("dns_servers", str(conf.get("nameserver") or "").split(), [])
+    e.keep("dns_domain", str(conf["searchdomain"]) if conf.get("searchdomain") else None, None)
     common(e, conf)
     return e
 
@@ -960,7 +1032,8 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str], ansible: dict | No
     imports_file = env_dir / "imports.tf"
     imported = set(re.findall(r"^\s*to\s*=\s*(\S+)", imports_file.read_text(), re.M)) if imports_file.is_file() \
         else set()
-    ctx = {"defaults": tv["defaults"], "node_datastores": "node_datastores" in tv["defaults"]}
+    ctx = {"defaults": tv["defaults"], "node_datastores": "node_datastores" in tv["defaults"],
+           "env_defaults": entry_defaults(vtext) if vtext else {}}
 
     found, already, templates, entries, blocked = set(), [], 0, [], []
     index, known = None, {}   # read once there is an entry

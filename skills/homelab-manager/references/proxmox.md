@@ -233,7 +233,10 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    attributes: they become such notes, or a blocker where the plan would remove or rebuild something (mount
    points, extra NICs, a non-Linux OS type, `q35`, UEFI, the EFI disk, the TPM state, PCI devices, LXC
    devices);
-   `init_repo.py --sync-managed` first.
+   `init_repo.py --sync-managed` first. An attribute is left out only where Proxmox's value equals what the
+   environment would set anyway: its own `optional()` default in `variables.tf` (a site may default
+   `tablet_device = false`), else the template's; a setting unset in Proxmox that such a local default would set
+   becomes a note.
    A Windows VM (`ostype` `win*`) gets `ansible_groups = ["windows"]` with a comment line: otherwise Linux plays on
    `site_<name>` would reach it over plain SSH (the Linux playbooks skip it with `:!windows`, `group_vars/windows.yml`
    sets its connection).
