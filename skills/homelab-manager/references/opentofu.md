@@ -39,6 +39,11 @@ container's features); `console_mode` (`tty`), `tty_count`, `console`; `mount_po
 `volume` is a storage for a new volume, the volume ID of an existing one (`tank:subvol-202-disk-1`) or a host path
 for a bind mount (adding or changing one needs root@pam). Removing or reordering items changes the container's
 mount points, and a removed volume's data may go with it: treat it like a disk change (approval).
+`device_passthroughs`, a list numbered dev0, dev1, ... in order: `{ path, mode, uid, gid, deny_write }` (host
+devices such as `/dev/dri/renderD128` with `gid` the container's render group, proxmox.md "Privileged →
+unprivileged LXC"). Only root@pam may add or change a `devN`, like a bind mount, and the skill's tokens are not:
+the user changes it by hand (`pct set <vmid> -dev0 /dev/dri/renderD128,gid=104`), it is copied into the entry,
+and the plan must then show no change for it.
 
 CPU topology (VMs): vCPUs = `sockets` × `cores` (`cores` is per socket; Proxmox shows the product as the VM's
 CPUs). A VM that fits in one host socket stays at 1 socket (`sockets` left out): no gain from more, and a later

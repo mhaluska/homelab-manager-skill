@@ -11,7 +11,7 @@ cpu_type, on_boot, protection, description, started, unprivileged and nesting, a
 cloned one doesn't (0.62.0: sockets, NUMA, CPU flags, ballooning, disk cache/ssd/iothread/discard/backup, start
 order, OS type, machine, no cloud-init drive or serial port, a CD-ROM, NIC firewall/MTU/queues, LXC features, mount
 points and console; 0.63.0: further NICs as extra_nics; 0.64.0: UEFI firmware, EFI disk and TPM state, PCI
-devices passed through by resource mapping). Above an entry a comment names what the first plan will still change
+devices passed through by resource mapping; 0.85.0: an LXC's devices, devN). Above an entry a comment names what the first plan will still change
 (the few settings the modules don't carry, e.g. disk I/O limits). A guest the modules can't represent without a
 rebuild or lost hardware (a raw PCI ID or USB passthrough, a root disk other than scsi0, NICs or mount points
 numbered with a gap, VLAN trunks, ...) gets no entry: it stays unmanaged, with a line for docs/decisions.md.
@@ -630,6 +630,42 @@ def mount_points(e: Entry, conf: dict) -> list[dict]:
     return out
 
 
+DEV_OPTIONS = {"mode": "mode", "uid": "uid", "gid": "gid", "deny-write": "deny_write"}
+
+
+def device_passthroughs(e: Entry, conf: dict) -> list[dict]:
+    """The container's dev0, dev1, ... as device_passthroughs entries (the module numbers them in list order;
+    GitHub issue #319). Only root@pam may add or change them, so the entry copies them exactly."""
+    keys = sorted((k for k in conf if re.fullmatch(r"dev\d+", k)), key=lambda k: int(k[3:]))
+    if keys != [f"dev{i}" for i in range(len(keys))]:
+        e.blockers.append("devices " + ", ".join(keys) + " have a gap: the module numbers them dev0, dev1, ... in "
+                          "list order")
+        return []
+    out = []
+    for k in keys:
+        first, o = options(conf[k])
+        path = o.get("path") or first
+        if not path.startswith("/dev/"):
+            e.blockers.append(f"{k} {conf[k]}: no device path under /dev/")
+            continue
+        dev = {"path": path}
+        for opt, name in DEV_OPTIONS.items():
+            if opt not in o:
+                continue
+            if opt == "deny-write":
+                dev[name] = flag(o, opt)
+            elif opt == "mode":
+                dev[name] = o[opt]
+            elif re.fullmatch(r"\d+", o[opt]):
+                dev[name] = int(o[opt])
+            else:
+                e.blockers.append(f"{k} {opt}={o[opt]}: not a number")
+        for opt in sorted(set(o) - set(DEV_OPTIONS) - {"path"}):
+            e.notes.append(f"{k} {opt}={o[opt]}: the module doesn't set it")
+        out.append(dev)
+    return out
+
+
 def lxc_entry(g: dict, ctx: dict) -> Entry:
     conf, d = g.get("config") or {}, ctx["defaults"]
     e = Entry(g, "containers", str(conf.get("hostname") or g.get("name") or ""))
@@ -663,9 +699,9 @@ def lxc_entry(g: dict, ctx: dict) -> Entry:
     mps = mount_points(e, conf)
     if mps:
         e.set("mount_points", mps)
-    devs = sorted(k for k in conf if re.fullmatch(r"dev\d+", k))
+    devs = device_passthroughs(e, conf)
     if devs:
-        e.blockers.append("device passthrough (" + ", ".join(devs) + "): the module has none")
+        e.set("device_passthroughs", devs)
     if not flag(conf, "unprivileged"):
         e.set("unprivileged", False)
     if not conf.get("features"):      # no features line: the module would add one; nesting = false for an older
@@ -950,6 +986,7 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str], ansible: dict | No
                        "efi_disk": "the plan would remove the EFI disk",
                        "tpm_state": "the plan would remove the TPM state",
                        "pci_devices": "the plan would remove the passed-through devices",
+                       "device_passthroughs": "the plan would remove the devices",
                        "machine": "the default i440fx changes the guest's PCI layout" if "q35" in str(
                            attrs.get(n)) else ""}.get(n)
                 if why:

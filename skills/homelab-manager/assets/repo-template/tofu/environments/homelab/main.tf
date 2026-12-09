@@ -166,4 +166,7 @@ module "lxc" {
     name   = coalesce(n.name, "eth${i + 1}")
     bridge = coalesce(n.bridge, var.defaults.bridge)
   })]
+
+  # host devices: only root@pam may add or change them (references/opentofu.md "Entry attributes")
+  device_passthroughs = each.value.device_passthroughs
 }

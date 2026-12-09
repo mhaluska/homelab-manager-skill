@@ -196,6 +196,22 @@ variable "mount_points" {
     error_message = "mount_points: each needs a volume (a storage or a host path) and an absolute path inside the container."
   }
 }
+variable "device_passthroughs" {
+  type = list(object({
+    path       = string           # host device, e.g. /dev/dri/renderD128
+    mode       = optional(string) # access mode inside the container, e.g. "0660"
+    uid        = optional(number) # owner inside the container
+    gid        = optional(number) # group inside the container, e.g. render
+    deny_write = optional(bool)
+  }))
+  default     = []
+  nullable    = false
+  description = "Host devices passed into the container (dev0, dev1, ... in list order). Only root@pam may add or change them: make the change by hand (pct set <vmid> -devN ...) and copy it here."
+  validation {
+    condition     = alltrue([for d in var.device_passthroughs : startswith(d.path, "/dev/") && (d.mode == null || can(regex("^0?[0-7]{3}$", d.mode)))])
+    error_message = "device_passthroughs: path must be under /dev/; mode octal, e.g. \"0660\"."
+  }
+}
 variable "extra_nics" {
   type = list(object({
     name         = string # inside the container, e.g. eth1

@@ -72,6 +72,19 @@ resource "proxmox_virtual_environment_container" "this" {
     }
   }
 
+  # dev0, dev1, ... in list order: host devices, e.g. a GPU's /dev/dri/renderD128 (only root@pam may add or change
+  # them: by hand with pct set, then copied into the entry).
+  dynamic "device_passthrough" {
+    for_each = var.device_passthroughs
+    content {
+      path       = device_passthrough.value.path
+      mode       = device_passthrough.value.mode
+      uid        = device_passthrough.value.uid
+      gid        = device_passthrough.value.gid
+      deny_write = device_passthrough.value.deny_write
+    }
+  }
+
   network_interface {
     name        = "eth0"
     bridge      = var.bridge

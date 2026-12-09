@@ -226,11 +226,12 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    as `extra_nics`, LXC DNS, tags, `cpu_type`, `on_boot`, `protection`, `description`, `started`, `unprivileged`,
    `nesting`, and the settings of opentofu.md "Entry attributes" an imported guest keeps: sockets, NUMA,
    ballooning, disk options, start order, no cloud-init drive or serial port, a CD-ROM, UEFI with its EFI disk and
-   TPM state, PCI devices by resource mapping, LXC features, mount points and console, ...). A comment above an entry lists what the first plan will still change, the few settings the
+   TPM state, PCI devices by resource mapping, LXC features, mount points, devices and console, ...). A comment above an entry lists what the first plan will still change, the few settings the
    modules don't carry (disk I/O limits, NIC rate limit, ...) and provider defaults it writes again: show the user
    that list; it is part of the import decision. An older environment's `variables.tf` lacks the newer
    attributes: they become such notes, or a blocker where the plan would remove or rebuild something (mount
-   points, extra NICs, a non-Linux OS type, `q35`, UEFI, the EFI disk, the TPM state, PCI devices);
+   points, extra NICs, a non-Linux OS type, `q35`, UEFI, the EFI disk, the TPM state, PCI devices, LXC
+   devices);
    `init_repo.py --sync-managed` first.
    A Windows VM (`ostype` `win*`) gets `ansible_groups = ["windows"]` with a comment line: otherwise Linux plays on
    `site_<name>` would reach it over plain SSH (the Linux playbooks skip it with `:!windows`, `group_vars/windows.yml`
@@ -242,7 +243,7 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    `ansible_hosts` output would compute another one (a multi-NIC VM whose agent lists the WAN first); an older
    `variables.tf` without the attribute gets a note instead (opentofu.md "Entry attributes").
    Guests it can't represent (a raw PCI ID, see "PCI passthrough", USB or a mediated device, a root disk other than
-   `scsi0`, VLAN trunks, NICs, PCI devices or mount points numbered with a gap) get no entry: leave them unmanaged and record why in `docs/decisions.md`. A gap
+   `scsi0`, VLAN trunks, NICs, PCI devices, mount points or LXC devices numbered with a gap) get no entry: leave them unmanaged and record why in `docs/decisions.md`. A gap
    (net0, net2; mp0, mp1, mp4) can't be expressed: the provider numbers NICs and mount points by list position, so
    a later change would write them renumbered (a VM's NIC into another PCI slot, a mount point's volume into a
    second slot while the old one stays). The way in is renumbering

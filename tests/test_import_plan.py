@@ -361,6 +361,36 @@ class ImportPlanTests(unittest.TestCase):
                       "init_repo.py --sync-managed updates it), the plan would remove the NICs", r.stdout)
         self.assertIn('"one" = {', r.stdout)
 
+    def test_device_passthroughs(self):   # GitHub issue #319
+        """devN becomes device_passthroughs in order; a gap blocks, an unknown option is a note, and an older
+        variables.tf without the attribute blocks (the plan would remove the devices)."""
+        self.snapshot({"config_version": 3, "guests": [
+            lxc(260, "media", dev0="/dev/dri/renderD128,gid=104,mode=0660",
+                dev1="path=/dev/dri/card0,uid=0,deny-write=1,future=x"),
+            lxc(261, "gapdev", dev0="/dev/dri/renderD128", dev2="/dev/net/tun"),
+            lxc(262, "plain")]})
+        r = self.plan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        media = out[out.index("# 260 media"):]
+        media = media[:media.index("\n  }")]
+        self.assertIn('device_passthroughs = [\n'
+                      '      { path = "/dev/dri/renderD128", mode = "0660", gid = 104 },\n'
+                      '      { path = "/dev/dri/card0", uid = 0, deny_write = true },\n    ]', media)
+        self.assertIn("dev1 future=x: the module doesn't set it", media)
+        self.assertNotIn("device_passthroughs", out[out.index('"plain" = {'):])
+        self.assertIn("container 261 gapdev: devices dev0, dev2 have a gap", out)
+
+        variables = self.env / "variables.tf"
+        text = variables.read_text()
+        start = text.index("    device_passthroughs = optional(")
+        variables.write_text(text[:start] + text[text.index("})), [])\n", start) + len("})), [])\n"):])
+        r = self.plan()
+        self.assertIn("container 260 media: device_passthroughs: not in this environment's variables.tf (older "
+                      "template; init_repo.py --sync-managed updates it), the plan would remove the devices",
+                      r.stdout)
+        self.assertIn('"plain" = {', r.stdout)
+
     def test_uefi_and_pci_devices(self):
         """bios, the EFI disk and the TPM state as the provider reads them; PCI devices by resource mapping only."""
         self.snapshot({"config_version": 3, "guests": [
