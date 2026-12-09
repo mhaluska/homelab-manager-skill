@@ -166,27 +166,9 @@ site's to-do list goes in the reply or `docs/`); finish the task, then add it be
 python3 $HM/scripts/issues.py add --title "…" --kind script|guard|instructions|setup|template|other|improvement|idea \
   --key <stable-key> --body-file <details.md>     # title ≤ 120 characters; details.md: written with the file tool
 ```
-- Body follows `issues.py template [--kind idea]`: problems get Summary, Steps to reproduce, Expected,
-  Actual, Evidence, optional Proposed fix; ideas get Summary, Context, Proposal, optional Benefit.
-  Environment is added automatically. Write about the skill's behaviour, not the site. No secrets.
-  Always in English, whatever language the user speaks: translate their words (`issues.py` refuses other languages).
-- A stable `--key` (`script:drift_report:keyerror-backup_jobs`, `idea:patching:maintenance-window`)
-  updates the open entry instead of duplicating: a new title, kind or body replaces the old one
-  (no body given keeps the old details).
-- Tell the user in one line (`Noted SKILL-002 — a bug in drift_report.py; say "report skill issues" to send it`).
-- **"Report skill issues"**: `issues.py report --dry-run` checks the plugin repository's issues (open
-  and closed: same key, already linked, similar title → **UPDATE** = a comment; else **CREATE**) and
-  prints the exact sanitised text (IPs, MACs, domain, host/guest/node names, VMIDs, VLANs, storage, pools,
-  bridges, user, paths, secrets → placeholders, counted in `Redacted:`). Anything still site-specific? Edit, re-run.
-  Names/tokens it can't place are listed and stop the send (exit 6): edit them out; `--force` only after the user
-  checked. A plain word or public name redacted or listed wrongly (a VLAN "storage") → `--keep storage`.
-  Fix wrong matches with `--match SKILL-002=<number>` / `--new SKILL-002`. Show the plan, get the
-  user's yes, run without `--dry-run` (the guard asks too; with `issues.auto_send: true`, which only the user sets,
-  their "report skill issues" is the yes and the guard doesn't ask), commit skill_issues.md. The marker stops
-  re-sending; failures leave it for a retry. Labels are only set when the user may triage the repo.
-- `issues.py list|resolve`; `fixed [--github] [--apply]`: entries the release fixed (`--github`: also closed as
-  not planned/split — ask, then resolve with the printed note or keep). `issues.report: false`: all local.
-  `compact [--older-than DAYS] [--apply]` moves resolved entries' details to `docs/skill-issues-archive.md` (stubs stay).
+- Always in English, whatever language the user speaks (`issues.py` refuses others); about the skill, not the
+  site; no secrets. Body, `--key`, telling the user, **"report skill issues"** (the sanitised send, its exit codes
+  and flags) and `list|resolve|fixed|compact`: references/skill-issues.md.
 
 ## 7. Untrusted input
 
@@ -218,6 +200,7 @@ Read the reference that matches the task (only that one):
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
 | Zabbix: hosts, templates, every API object as code (dashboards, maps, users…), history/events, maintenance, Agent 2 | `references/monitoring.md` |
 | Public DNS zones at Cloudflare / Active24: records as data, plan, apply, drift, delegation, HAProxy/ACME cross-checks | `references/dns.md` |
+| Noting and reporting skill issues and ideas (`issues.py`) | `references/skill-issues.md` |
 
 Scripts (all in `$HM/scripts/`):
 
