@@ -246,7 +246,9 @@ when (the services on it are down during the upgrade and the reboot).
    the new release offers: they keep running on the old build). Re-enable a foreign source once it has a repository
    for the new release: change its suite, remove the `#hm-disabled ` prefix (one-line format) or the
    `#hm-disabled` and `Enabled: no` lines (deb822), and drop `.hm-disabled` from pin files; then `apt-get
-   update`. Then `check-updates.yml`, patch-linux.yml for the autoremove, and the next release in a new run.
+   update`. Then `check-updates.yml`, patch-linux.yml for the autoremove, `zabbix-agent2.yml -l <host>` when the
+   result's `zabbix_agent2` names it (the role set the host up: its HostMetadata follows the new release, through
+   the autoregistration preview; references/monitoring.md), and the next release in a new run.
    Remove the snapshot after a good run (the user's yes).
 Rollback: the snapshot (`pve_snapshot.py rollback` / `lxd_snapshot.py restore`, the user's yes). Ubuntu and
 EL (Rocky, Alma): the next sections.
@@ -276,7 +278,8 @@ offered only from its first point release (24.04.1): before that, wait, don't fo
    the systemd units against before (`units`: enabled ones now disabled or masked, running ones stopped, renamed or gone, newly enabled; `-e restore_units=true` enables and starts the ones only disabled now, else the result gives the `systemctl enable --now` line; `hm_units_expected`, `units_ignore` left out; GitHub issue #266), `health_services` and no new failed units; `ports_missing` names the unit of a port
    that no longer listens.
 3. Report `removed`, `sources_disabled` (re-enable each PPA once it has a build for the new release: uncomment
-   the line or drop `Enabled: no`, then `apt-get update`), `review_config` and `autoremovable`, as for Debian.
+   the line or drop `Enabled: no`, then `apt-get update`), `review_config`, `autoremovable` and `zabbix_agent2`,
+   as for Debian.
    Remove the snapshot after a good run (the user's yes).
 
 ## EL release upgrade (Rocky, Alma)
@@ -363,6 +366,7 @@ leapp/ELevate. Every option is listed in the playbook's header.
    `.rpmnew`/`.rpmsave` with those values replaced by `<redacted>` (`config_diff`). Also listed: GPG keys to
    check, `repositories_changed` (a third-party repository whose URL changed in another way than 8 → 9 against
    the backup, e.g. a release package's file replaced a role's `[zabbix]`: run that role's playbook again),
+   `zabbix_agent2` (a host the role set up: `zabbix-agent2.yml -l <host>`, so HostMetadata follows EL9),
    leapp's packages in `dnf.conf`'s `exclude=` (`dnf_exclude`), the SELinux mode against the one before
    (leapp leaves it permissive), pip tools and the inventory group to move the host to. Failed units are compared
    with the ones from before the upgrade; an `el_after_only` run reads those from the `.units` file next to the

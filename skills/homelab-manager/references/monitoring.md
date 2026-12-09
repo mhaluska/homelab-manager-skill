@@ -273,12 +273,33 @@ of `ansible.patch_serial`).
   the classic agent runs and Agent 2 doesn't, its file (never `zabbix_agent2.conf`, whose package defaults would
   win); a config of a removed package (dpkg `rc`) is reported, never read.
 - **Hostname**: `zabbix_host_name`, else the first matching `zabbix.host_match` pattern (as `zabbix_api.py`).
-  **HostMetadata**: kept if the host has one; else the pattern `zabbix.agent.host_metadata` (`{os}` Linux,
+  **HostMetadata**: a host without one gets the pattern `zabbix.agent.host_metadata` (`{os}` Linux,
   `{distro}`, `{major}`, `{family}`, `{virt}` LXC/KVM/Proxmox/Physical, `{site}`, `{groups}`, `{host}`), else none.
-  `-e zabbix_agent_host_metadata_force=true` replaces existing values: autoregistration runs again for those hosts.
-  The run warns when the value matches no autoregistration condition `discover` recorded. Hosts the facts can't
-  tell apart (a Raspberry Pi reads as Physical, a provider): `zabbix_agent_host_metadata` in their group_vars,
-  e.g. `":{os}:{distro}{major}:RPi:"`.
+  The drop-in records the pattern its value came from (`# HostMetadata pattern: …`, GitHub issue #303): when the
+  pattern is unchanged and only the facts moved (a release upgrade: `Debian12` → `Debian13`), the next run renders
+  it again without force. Any other existing value (no marker: set by hand, by another tool or an older role; or a
+  changed pattern, e.g. a new site tag) is kept, and the result says `HostMetadata X differs from the pattern
+  (would be Y)`; the run ends with a count of such hosts. Hosts the facts can't tell apart (a Raspberry Pi reads
+  as Physical, a provider): `zabbix_agent_host_metadata` in their group_vars, e.g. `":{os}:{distro}{major}:RPi:"`;
+  use the placeholders there, not a Jinja expression of facts, or the pattern itself changes with the release.
+  The run warns when the value matches no autoregistration condition `discover` recorded.
+- **Changing HostMetadata re-runs autoregistration** (GitHub issue #304): Zabbix runs every action the new value
+  matches again, and those add host groups and templates. Before a value changes (force, or the refresh above) the
+  role lists the actions it matches and what they add from `discovery/zabbix.json` (`discover` records each
+  action's groups and templates). An addition the host has in neither Zabbix nor `zabbix/config.yaml` (defaults,
+  its profiles, its entry) stops that host under force (nothing changed) and keeps the old value for a refresh,
+  unless `-e zabbix_agent_autoreg_additions=accept`. Force is refused while discovery has no record of the
+  operations (missing, from an older `discover`, or a token that can't read actions): run `discover` first. The order:
+  `zabbix_api.py discover`, then `zabbix-agent2.yml --check -e zabbix_agent_host_metadata_force=true` (the
+  preview for every host whose value would change, nothing written), then one host, then the rest; afterwards
+  `discover` and `plan` should show no new groups.
+- **Several sites**: an action matches by HostMetadata only, so a site whose hosts carry no tag of their own looks
+  like the default site to it. The layout that works: every site other than the default appends its tag
+  (`:<SITE>:`, via `zabbix_agent_host_metadata` in its site group_vars, or `{site}` in the pattern); the default
+  site's actions exclude each other site's tag (condition host metadata *does not contain* `:<SITE>:`); each site
+  has its own set of actions adding its own groups. `discover` warns about a site without a tag of its own and
+  about an action that could match hosts of several sites (by their patterns) but adds a group only one site's
+  hosts are in; the preview notes a site host that uses the default pattern.
 - **PSK**: run under `with_secrets.py <psk_secret> --`; written to `/etc/zabbix/zabbix_agent2.psk` (0640, owner
   zabbix), never shown. **Firewall**: the port is opened only when firewalld or ufw is active.
 - **Classic agent**: Agent 2 is installed and configured; Server, TLS and UserParameter settings are carried over,
