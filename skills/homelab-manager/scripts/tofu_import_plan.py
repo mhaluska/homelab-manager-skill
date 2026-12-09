@@ -843,6 +843,22 @@ def keep_ansible_host(e: Entry, host: tuple[str, dict] | None, supported: bool):
                        "references/opentofu.md \"Entry attributes\")")
 
 
+def idmap_comment(e: Entry, supported: bool):
+    """Custom lxc.idmap lines of an unprivileged container (GitHub issue #320): raw lxc.* keys reach root@pam only,
+    never an API token, so neither the snapshot nor the plan before the import can see them. Left out of the entry,
+    the provider removes them, and the container's files map to other host ids."""
+    conf = f"/etc/pve/lxc/{e.g['vmid']}.conf"
+    if supported:
+        e.comments.append(f"unprivileged: custom lxc.idmap lines are invisible to the API token. Check {conf} on "
+                          "the node as root and copy any into idmaps in their order, e.g. idmaps = [{ type = "
+                          "\"uid\", container_id = 0, host_id = 100000, size = 65536 }], or the plan removes them")
+    else:
+        e.comments.append(f"unprivileged: custom lxc.idmap lines are invisible to the API token, and this "
+                          "environment's variables.tf has no idmaps (older template; init_repo.py --sync-managed "
+                          f"updates it): if {conf} on the node has any, the plan would remove them. Check it as "
+                          "root before the import")
+
+
 # --- output -----------------------------------------------------------------------------------------------------
 
 def hcl(value) -> str:
@@ -998,6 +1014,8 @@ def plan(cfg: dict, site_name: str | None, wanted: list[str], ansible: dict | No
         if e.blockers:
             blocked.append(e)
             continue
+        if e.kind == "containers" and flag(g.get("config") or {}, "unprivileged"):
+            idmap_comment(e, "idmaps" in supported.get("containers", {"idmaps"}))
         if index is None:
             index = inventory_index(hmlib.load_ansible(root)[0] if ansible is None else ansible)
             known = discovery_hosts(root)

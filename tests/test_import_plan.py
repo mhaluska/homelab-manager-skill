@@ -391,6 +391,28 @@ class ImportPlanTests(unittest.TestCase):
                       r.stdout)
         self.assertIn('"plain" = {', r.stdout)
 
+    def test_idmap_comment_on_unprivileged_containers(self):   # GitHub issue #320
+        """lxc.idmap lines are invisible to the token: every unprivileged container's entry says where to look; an
+        environment without idmaps says the plan would remove them."""
+        self.snapshot({"config_version": 3, "guests": [lxc(270, "unpriv"), lxc(271, "priv", unprivileged="0")]})
+        r = self.plan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        head = r.stdout[r.stdout.index("# 270 unpriv"):r.stdout.index('"unpriv" = {')]
+        self.assertIn("# 270 unpriv: imported as is", head)
+        self.assertIn("custom lxc.idmap lines are invisible to the API token. Check /etc/pve/lxc/270.conf", head)
+        self.assertIn('copy any into idmaps in their order, e.g. idmaps = [{ type = "uid", container_id = 0', head)
+        head = r.stdout[r.stdout.index("# 271 priv"):r.stdout.index('"priv" = {')]
+        self.assertNotIn("idmap", head)
+
+        variables = self.env / "variables.tf"
+        text = variables.read_text()
+        start = text.index("    idmaps = optional(")
+        variables.write_text(text[:start] + text[text.index("})), [])\n", start) + len("})), [])\n"):])
+        r = self.plan()
+        head = r.stdout[r.stdout.index("# 270 unpriv"):r.stdout.index('"unpriv" = {')]
+        self.assertIn("this environment's variables.tf has no idmaps (older template; init_repo.py --sync-managed "
+                      "updates it): if /etc/pve/lxc/270.conf on the node has any, the plan would remove them", head)
+
     def test_uefi_and_pci_devices(self):
         """bios, the EFI disk and the TPM state as the provider reads them; PCI devices by resource mapping only."""
         self.snapshot({"config_version": 3, "guests": [

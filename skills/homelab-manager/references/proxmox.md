@@ -198,7 +198,8 @@ it breaks. Every step that changes something needs the user's yes; downtime for 
 5. **Verify**: services up (web 200, logins, monitoring without problems), the check again (no `lxc.` lines,
    nothing under mount paths), then one backup of the new container. Rollback: restore the step 3 backup without
    `--unprivileged`. Keep that backup, an old zvol and copied config files until the user approves deleting them.
-   Update the tfvars entry (`unprivileged = true`, mount points) when OpenTofu manages the container.
+   Update the tfvars entry (`unprivileged = true`, mount points, `device_passthroughs`, the `lxc.idmap` lines as
+   `idmaps`; opentofu.md "Entry attributes") when OpenTofu manages the container.
 
 **In place**, for a container whose data is too big for a stop-mode backup (ZFS subvolumes; every step with the
 user's yes): stop it, `zfs snapshot -r` of each of its datasets (the rollback: `zfs rollback` and

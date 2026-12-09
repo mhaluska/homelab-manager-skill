@@ -262,14 +262,20 @@ variable "containers" {
       replicate     = optional(bool)
       shared        = optional(bool)
     })), [])
-    # host devices (dev0, dev1, ... in list order): only root@pam may add or change them, by hand (pct set),
-    # then copied here (references/opentofu.md)
+    # host devices (dev0, dev1, ... in list order) and custom lxc.idmap lines: only root@pam may add or change
+    # them, by hand (pct set, /etc/pve/lxc/<vmid>.conf), then copied here (references/opentofu.md)
     device_passthroughs = optional(list(object({
       path       = string           # e.g. /dev/dri/renderD128
       mode       = optional(string) # e.g. "0660"
       uid        = optional(number)
       gid        = optional(number)
       deny_write = optional(bool)
+    })), [])
+    idmaps = optional(list(object({
+      type         = string # uid or gid
+      container_id = number
+      host_id      = number
+      size         = number
     })), [])
     startup      = optional(object({ order = optional(number), up_delay = optional(number), down_delay = optional(number) }))
     console_mode = optional(string) # tty, console or shell

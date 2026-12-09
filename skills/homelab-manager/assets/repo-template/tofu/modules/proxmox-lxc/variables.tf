@@ -212,6 +212,21 @@ variable "device_passthroughs" {
     error_message = "device_passthroughs: path must be under /dev/; mode octal, e.g. \"0660\"."
   }
 }
+variable "idmaps" {
+  type = list(object({
+    type         = string # uid or gid
+    container_id = number
+    host_id      = number
+    size         = number
+  }))
+  default     = []
+  nullable    = false
+  description = "Custom lxc.idmap lines in the order of the container's config; empty: Proxmox's default mapping. Only root@pam may change them: edit /etc/pve/lxc/<vmid>.conf by hand and copy them here."
+  validation {
+    condition     = alltrue([for m in var.idmaps : contains(["uid", "gid"], m.type) && m.size > 0 && m.container_id >= 0 && m.host_id >= 0])
+    error_message = "idmaps: type uid or gid, container_id and host_id 0 or more, size above 0."
+  }
+}
 variable "extra_nics" {
   type = list(object({
     name         = string # inside the container, e.g. eth1

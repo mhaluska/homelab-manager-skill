@@ -85,6 +85,18 @@ resource "proxmox_virtual_environment_container" "this" {
     }
   }
 
+  # Custom lxc.idmap lines in the config's order (only root@pam may change them: by hand in
+  # /etc/pve/lxc/<vmid>.conf, then copied into the entry). Left out, the provider removes the container's own.
+  dynamic "idmap" {
+    for_each = var.idmaps
+    content {
+      type         = idmap.value.type
+      container_id = idmap.value.container_id
+      host_id      = idmap.value.host_id
+      size         = idmap.value.size
+    }
+  }
+
   network_interface {
     name        = "eth0"
     bridge      = var.bridge

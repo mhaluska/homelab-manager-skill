@@ -167,6 +167,8 @@ module "lxc" {
     bridge = coalesce(n.bridge, var.defaults.bridge)
   })]
 
-  # host devices: only root@pam may add or change them (references/opentofu.md "Entry attributes")
+  # host devices and custom lxc.idmap lines: only root@pam may add or change them (references/opentofu.md
+  # "Entry attributes")
   device_passthroughs = each.value.device_passthroughs
+  idmaps              = each.value.idmaps
 }

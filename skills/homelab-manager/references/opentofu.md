@@ -44,6 +44,13 @@ devices such as `/dev/dri/renderD128` with `gid` the container's render group, p
 unprivileged LXC"). Only root@pam may add or change a `devN`, like a bind mount, and the skill's tokens are not:
 the user changes it by hand (`pct set <vmid> -dev0 /dev/dri/renderD128,gid=104`), it is copied into the entry,
 and the plan must then show no change for it.
+`idmaps`, the container's custom `lxc.idmap` lines in their order: `{ type, container_id, host_id, size }` (`u 0
+100000 65536` is `{ type = "uid", container_id = 0, host_id = 100000, size = 65536 }`). Raw `lxc.*` lines reach
+root@pam only: the API token never sees them, so neither the snapshot nor `tofu_import_plan.py` can, and an entry
+without them makes the provider remove them (the container's files then map to other host ids). The planner puts
+a comment above every unprivileged container: check `/etc/pve/lxc/<vmid>.conf` on the node and copy any lines into
+`idmaps`. Changing them is root@pam only too: by hand in that file, then copied into the entry; the plan shows no
+change.
 
 CPU topology (VMs): vCPUs = `sockets` × `cores` (`cores` is per socket; Proxmox shows the product as the VM's
 CPUs). A VM that fits in one host socket stays at 1 socket (`sockets` left out): no gain from more, and a later
@@ -196,6 +203,10 @@ the user's yes, without `--dry-run` (references/discovery.md), so drift and the 
 A destroy or replace of a guest with `protection = true` fails at apply: turn protection off in a separate,
 approved change first. A destroy of `…proxmox_virtual_environment_file.cloud_init` while its VM stays means a
 snippet attribute was removed: put it back (the VM still uses the file).
+
+A container's `- idmap` or `- device_passthrough` in a plan means stop, never apply: the entry lacks lines only
+root@pam can write back, and removing them changes the container's file ownership or takes its devices away. Copy
+them from `/etc/pve/lxc/<vmid>.conf` into `idmaps` / `device_passthroughs` and plan again.
 
 Unexpected `~ update` on many resources usually means a provider upgrade or a default
 changed — explain, don't apply blindly.
