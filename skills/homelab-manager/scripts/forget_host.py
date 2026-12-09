@@ -7,11 +7,13 @@ Run it after a guest is destroyed (OpenTofu apply, inventory regenerated). It dr
 local discovery data:
   - discovery/network.json: the records of the given addresses, and of addresses whose scanned host names name a
     given host (every site, or only --site);
-  - discovery/security.json and discovery/updates.json: the given inventory names under `hosts`.
+  - discovery/security.json, updates.json, containers.json, qnap-containers.json and compliance.json: the given
+    inventory names under `hosts` (GitHub issue #325).
 Each file keeps its JSON layout (indent, sorted keys, \\u escapes), so the diff shows only the removed records.
 It changes nothing else: files that still name the host (host_vars, hosts.yml, tofu tfvars, zabbix/config.yaml,
-docs, OVERVIEW.md) are listed for a decision with the user, and so are the public DNS records and the firewalls'
-HAProxy rules and ACME names that still name it (`dns_api.py forget` lists the same and edits the DNS data; GitHub
+docs, OVERVIEW.md, and the JSON files in discovery/ that keep a device until it is removed by hand: bmc.json,
+opnsense.json, routeros*.json, synology/truenas*.json, pve-patch.json, …) are listed for a decision with the user, and so
+are the public DNS records and the firewalls' HAProxy rules and ACME names that still name it (`dns_api.py forget` lists the same and edits the DNS data; GitHub
 issue #313). --dry-run only lists.
 """
 from __future__ import annotations
@@ -29,6 +31,13 @@ import hmlib  # noqa: E402
 # where a forgotten host's name may still appear (listed, never changed)
 REFERENCE_PATHS = ["ansible/inventory", "tofu/environments", "zabbix", "docs", "OVERVIEW.md", "packer"]
 REFERENCE_SUFFIXES = {".yml", ".yaml", ".tf", ".tfvars", ".md", ".json", ".hcl", ".ini", ""}
+# discovery files whose `hosts` lose the forgotten inventory names (GitHub issue #325)
+NAMED_FILES = ["security.json", "updates.json", "containers.json", "qnap-containers.json", "compliance.json"]
+# discovery files left out of the "still named" scan: cleaned here (network.json, NAMED_FILES), their DNS part
+# reported by dns_lines (dns.json), or rewritten whole by their next run, which drops the host anyway
+# (proxmox_inventory.py, zabbix_api.py discover / audit, cm_migrate.py rudder read, unifi-info.yml's site part)
+NOT_SCANNED = {"network.json", "dns.json", "proxmox.json", "zabbix.json", "zabbix-audit.json", "rudder.json",
+               "unifi.json", *NAMED_FILES}
 
 
 def is_ip(v: str) -> bool:
@@ -80,7 +89,7 @@ def forget_network(root: Path, ips: set, names: set, site: str | None) -> tuple[
 
 
 def forget_named(f: Path, names: set) -> tuple[list[str], str | None]:
-    """Removed inventory names under `hosts` of security.json / updates.json and the new text (None: unchanged)."""
+    """Removed inventory names under `hosts` of a NAMED_FILES file and the new text (None: unchanged)."""
     if not f.is_file():
         return [], None
     text = f.read_text()
@@ -97,7 +106,8 @@ def references(root: Path, names: set, ips: set) -> list[str]:
     pats = [re.compile(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", re.I) for n in names]
     pats += [re.compile(rf"(?<![\d.]){re.escape(ip)}(?![\d])") for ip in ips]
     out = []
-    for rel in REFERENCE_PATHS:
+    kept = sorted(x for x in (root / "discovery").glob("*.json") if x.name not in NOT_SCANNED)   # GitHub issue #325
+    for rel in REFERENCE_PATHS + kept:
         p = root / rel
         files = [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file()) if p.is_dir() else []
         for x in files:
@@ -162,8 +172,8 @@ def main(argv: list[str]) -> int:
     try:
         net_gone, net_text = forget_network(root, ips, names, site)
         changes = {"discovery/network.json": (net_gone, net_text)}
-        for rel in ("discovery/security.json", "discovery/updates.json"):
-            changes[rel] = forget_named(root / rel, names)
+        for name in NAMED_FILES:
+            changes[f"discovery/{name}"] = forget_named(root / "discovery" / name, names)
     except (ValueError, KeyError, AttributeError) as e:
         print(f"forget_host: a discovery file is not in the expected format ({e}): nothing changed.", file=sys.stderr)
         return 4
