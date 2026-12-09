@@ -1458,6 +1458,7 @@ class ReadonlyTests(unittest.TestCase):
             py("dns_api.py", "plan example.com"), py("dns_api.py", "drift --no-write"), py("dns_api.py", "drift"),
             py("dns_api.py", "export example.com"), py("dns_api.py", "export example.com --managed listed --no-write"),
             py("dns_api.py", "check"), py("dns_api.py", "check example.com --no-resolve --no-write"),
+            py("dns_api.py", "forget web1"), py("dns_api.py", "forget web1 192.0.2.5"),
             py("dns_api.py", "apply example.com"), py("dns_api.py", "apply example.com --plan-id abc --allow-destructive"),
             f"python3 {self.S}/with_secrets.py cloudflare-rw -- python3 {self.S}/dns_api.py apply example.com",
             f"{ws} python3 {self.S}/dns_api.py plan", f"{ws} python3 {self.S}/dns_api.py drift example.com"],
@@ -1466,6 +1467,7 @@ class ReadonlyTests(unittest.TestCase):
             py("dns_api.py", "export a.com b.com"), py("dns_api.py", "get a.com b.com"),
             py("dns_api.py", "apply example.com --plan-id abc --apply"), py("dns_api.py", "apply example.com --ap"),
             py("dns_api.py", "apply a.com b.com"), py("dns_api.py", "plan --apply"), py("dns_api.py", "check --fix"),
+            py("dns_api.py", "forget web1 --write"), py("dns_api.py", "forget"),
             f"python3 {self.S}/with_secrets.py cloudflare-rw -- python3 {self.S}/dns_api.py apply example.com --apply",
             py("dns_api.py", "info --site home"), py("dns_api.py", "zones --provider cloudflare x"),
             f"{ws} python3 {self.S}/dns_api.py plan; env"])
