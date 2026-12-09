@@ -445,6 +445,27 @@ class PlanTests(unittest.TestCase):
         p, _ = self.plan({"hosts": {"web1": {"interfaces": [{"type": "snmp", "snmp": {"bulky": 1}}]}}})
         self.assertTrue(any("unknown snmp key" in e for e in p.errors))
 
+    def test_absent_host_closes_the_skills_own_maintenance(self):   # GitHub issue #312
+        data = base_data()
+        data["maintenance"] = [
+            {"maintenanceid": "7", "name": "homelab-manager decommission web1", "hosts": [{"hostid": "10001"}],
+             "hostgroups": []},
+            {"maintenanceid": "8", "name": "Shared window", "hosts": [{"hostid": "10001"}, {"hostid": "10002"}],
+             "hostgroups": []}]
+        p, _ = self.plan({"hosts": {"web1": {"status": "absent"}}}, data)
+        self.assertEqual([(o["method"], o["params"]) for o in p.ops],
+                         [("maintenance.delete", ["7"]), ("host.delete", ["10001"])])
+        for o in p.ops:
+            zbx_sync.check_ids(o, p)
+        data["maintenance"].append({"maintenanceid": "9", "name": "Backup night", "hosts": [{"hostid": "10001"}],
+                                    "hostgroups": []})
+        p, _ = self.plan({"hosts": {"web1": {"status": "absent"}}}, data)
+        self.assertEqual(p.ops, [])
+        self.assertTrue(any("only member of maintenance 'Backup night'" in n for n in p.notes))
+        data["maintenance"][2]["hostgroups"] = [{"groupid": "100"}]       # a group keeps it alive
+        p, _ = self.plan({"hosts": {"web1": {"status": "absent"}}}, data)
+        self.assertEqual([o["method"] for o in p.ops], ["maintenance.delete", "host.delete"])
+
     def test_wrappers(self):
         conf = {"wrappers": {"Home DB": {"group": "Templates/Home/OS", "links": ["Linux by Zabbix agent"],
                                          "macros": {"{$X}": "5"}},

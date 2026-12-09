@@ -192,6 +192,9 @@ def read_state(c: zbxlib.Client, admin: zbxlib.Client | None = None) -> dict:
         st["templates"][t["host"]] = t
     st["hosts"] = zbxlib.read_hosts(c)
     st["proxies"] = {p["name"]: p["proxyid"] for p in c.call("proxy.get", {"output": ["proxyid", "name"]}) or []}
+    # a host can't be deleted while it is the only member of a maintenance (GitHub issue #312)
+    st["maintenances"] = c.call("maintenance.get", {"output": ["maintenanceid", "name"], "selectHosts": ["hostid"],
+                                                    "selectHostGroups": ["groupid"]}) or []
     st["httptests"] = c.call("httptest.get", {"output": ["httptestid", "name", "hostid", "delay", "status"],
                                               "selectSteps": "extend", "selectTags": ["tag", "value"],
                                               "tags": [{"tag": zbxlib.MANAGED_TAG, "value": zbxlib.MANAGED_VALUE,
@@ -702,6 +705,20 @@ def plan_host_update(plan: Plan, scope: zbxlib.Scope, name: str, zh: dict, want:
     hostid = zh["hostid"]
     plan.allow("host", hostid)
     if status == "absent":
+        sole = [m for m in st.get("maintenances") or []
+                if [str(h.get("hostid")) for h in m.get("hosts") or []] == [str(hostid)] and not m.get("hostgroups")]
+        foreign = [m for m in sole if not str(m.get("name") or "").startswith(zbxlib.MAINTENANCE_PREFIX)]
+        if foreign:
+            plan.notes.append(f"hosts.{name}: not deleted: it is the only member of maintenance "
+                              f"{', '.join(repr(hmlib.clean(m.get('name'), 80)) for m in foreign)}, and Zabbix keeps "
+                              "no maintenance without members. Add a host or group to it, or delete it in Zabbix, "
+                              "then plan again (the plan changes no window homelab-manager didn't open).")
+            return
+        for m in sole:          # the window the skill opened for this host's decommission closes with it
+            plan.allow("maintenance", m["maintenanceid"])
+            plan.add("maintenance", "delete", name, "maintenance.delete", [m["maintenanceid"]],
+                     [f"- maintenance {hmlib.clean(m.get('name'), 80)} (opened by homelab-manager, only this host: "
+                      "Zabbix refuses the host delete while it stays)"], destructive=True)
         plan.add("host", "delete", name, "host.delete", [hostid], [f"- host {zh['host']} (its history goes too)"],
                  destructive=True)
         return
@@ -1416,7 +1433,7 @@ ID_FIELDS = {"hostid": "host", "templateid": "template", "hostmacroid": "hostmac
              "httptestid": "httptest", "serviceid": "service", "slaid": "sla", "globalmacroid": "globalmacro",
              "actionid": "action", "mediatypeid": "mediatype", "druleid": "drule", "regexpid": "regexp",
              "usrgrpid": "usergroup"}
-DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro",
+DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro", "maintenance.delete": "maintenance",
                "httptest.delete": "httptest", "action.delete": "action", "mediatype.delete": "mediatype",
                "drule.delete": "drule", "regexp.delete": "regexp"}
 

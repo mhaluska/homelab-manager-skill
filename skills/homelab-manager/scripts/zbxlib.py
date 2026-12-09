@@ -29,6 +29,7 @@ SUPPORTED = ((7, 0), (8, 0))          # LTS lines; 7.2/7.4 work like 7.0, 6.x is
 MANAGED_TAG = "managed-by"
 MANAGED_VALUE = "homelab-manager"
 SEVERITIES = ["not_classified", "information", "warning", "average", "high", "disaster"]
+MAINTENANCE_PREFIX = "homelab-manager "   # windows the skill opens (zbx_ops.py maintenance start)
 INTERFACE_TYPES = {"1": "agent", "2": "snmp", "3": "ipmi", "4": "jmx"}
 INTERFACE_CODES = {v: k for k, v in INTERFACE_TYPES.items()}
 AVAILABLE = {"0": "unknown", "1": "available", "2": "unavailable"}

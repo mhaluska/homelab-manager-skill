@@ -23,7 +23,7 @@ from pathlib import Path
 import hmlib
 import zbxlib
 
-PREFIX = "homelab-manager "
+PREFIX = zbxlib.MAINTENANCE_PREFIX
 MAX_HOURS = 24
 
 
