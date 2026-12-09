@@ -92,8 +92,9 @@
       failed_when: hm_hardening_include.rc > 1
       check_mode: false
 
-    - name: OpenSSH version (older sshd has no -V and prints it with its usage)  # noqa: risky-shell-pipe
-      ansible.builtin.shell: /usr/sbin/sshd -V 2>&1 | grep -oE 'OpenSSH_[0-9]+\.[0-9]+' | head -n 1
+    # older sshd has no -V: it says so and prints the version with its usage (exit 1)
+    - name: OpenSSH version
+      ansible.builtin.command: /usr/sbin/sshd -V
       register: hm_hardening_openssh
       changed_when: false
       failed_when: false
@@ -102,10 +103,15 @@
 
     - name: Can sshd_config get the Include?
       ansible.builtin.set_fact:
+        hm_hardening_openssh_version: >-
+          {{ ((hm_hardening_openssh.stdout | default('')) ~ ' ' ~ (hm_hardening_openssh.stderr | default('')))
+             | regex_search('OpenSSH_[0-9]+[.][0-9]+') | default('', true) | regex_replace('^OpenSSH_', '') }}
         hm_hardening_include_possible: >-
           {{ hm_hardening_sshd_include | bool and hm_hardening_include.rc == 1
              and hm_hardening_before.results[0].content is defined
-             and (hm_hardening_openssh.stdout | default('') | regex_replace('^OpenSSH_', '') or '0') is version('8.2', '>=') }}
+             and (((hm_hardening_openssh.stdout | default('')) ~ ' ' ~ (hm_hardening_openssh.stderr | default('')))
+                  | regex_search('OpenSSH_[0-9]+[.][0-9]+') | default('OpenSSH_0', true)
+                  | regex_replace('^OpenSSH_', '')) is version('8.2', '>=') }}
 
     - name: Drop-ins sshd starts to read with the Include
       ansible.builtin.find:
@@ -163,7 +169,8 @@
           configuration tool replaced the file): the hm_hardening lines go to the top of sshd_config.{{
           ' hm_hardening_sshd_include: true adds the Include (OpenSSH 8.2 and later).'
           if not hm_hardening_sshd_include | bool else ' hm_hardening_sshd_include needs OpenSSH 8.2 or later ('
-          ~ (hm_hardening_openssh.stdout | default('', true) or 'version unknown') ~ ').' }}
+          ~ ('OpenSSH ' ~ hm_hardening_openssh_version if hm_hardening_openssh_version | default('') else 'version unknown')
+          ~ ').' }}
       when: hm_hardening_lines | length > 0 and not hm_hardening_use_dropin | bool
 
     - name: Finding fixes, read before every other file

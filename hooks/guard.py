@@ -2441,6 +2441,7 @@ REVIEWED_READ_SCRIPTS: dict[str, str] = {
     "9555bbf879c9a3c600c473f6e4dbd9b5a8bfa11d0328f80d659277e189b44fee": "roles/hm_users/tasks/root-ssh.yml, roles/hm_hardening/tasks/ssh.yml: Does sshd_config include sshd_config.d?",
     "c3cd26ff711cbbf7cf91146b077b4096e40bad3951d43bb1b9c1b19ebb98ac1a": "playbooks/tasks/sshd-dropin.yml: Does sshd_config include sshd_config.d?",
     "e80db1ab43dac63d9859cf289febfa390e53c12ed11cfb04dda45cf6ecd9685e": "roles/hm_storage/tasks/mounts.yml: Mount points in use now (from /proc, as Alpine has no findmnt by default)",
+    "9d17d7f596bf50e200989e0e1fa1d3ced8eda14d9b697e9cfe61922b06425501": "roles/hm_hardening/tasks/ssh.yml: OpenSSH version",
 }
 ROUTEROS_COMMAND_PLAYBOOK = "playbooks/routeros-command.yml"   # its routeros_commands are checked (routeros_play_read)
 

@@ -1728,6 +1728,14 @@ class ReadonlyTests(unittest.TestCase):
         gone = [label for h, label in guard.REVIEWED_READ_SCRIPTS.items() if h not in scripts]
         self.assertEqual(gone, [], "changed or removed; review the new text and update its hash:\n" + "\n".join(gone))
 
+    def test_reviewed_read_script_sshd_version(self):   # GitHub issue #298: hm_hardening reads the OpenSSH version
+        task = {"name": "OpenSSH version", "ansible.builtin.command": "/usr/sbin/sshd -V", "changed_when": False,
+                "check_mode": False}
+        self.assertTrue(guard.task_reads(task, None))
+        for cmd in ("/usr/sbin/sshd -V; reboot", "/usr/sbin/sshd -f /tmp/x", "sshd -D"):
+            self.assertFalse(guard.task_reads(dict(task, **{"ansible.builtin.command": cmd}), None), cmd)
+        self.assertFalse(guard.task_reads({k: v for k, v in task.items() if k != "changed_when"}, None))
+
     def test_remote_reads(self):  # GitHub issue #244, phase 4
         managed = {"pve1": {"ansible_host": "10.0.10.5"}, "router1": {"ansible_host": "10.0.10.2"}}
         allowed = [
