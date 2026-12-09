@@ -1729,6 +1729,8 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "pve_guest.py": _choices({"--json": F, "--timeout": V, "--site": V}, {"status": {}},
                              write=("start", "shutdown", "stop"), pos=True),
     "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
+    # prints the steps to switch a raw hostpciN to a resource mapping; the user runs them (GitHub issue #318)
+    "pve_pci_mapping.py": _choices({"--id": V, "--site": V, "--json": F}, {"plan": {}}, pos=True),
     "pve_snapshot.py": _choices(_PVE_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "rollback": _DRY,
                                             "restore": _DRY, "prune": _DRY}, pos=True),
     "routeros_api.py": Cmd(opts={"--site": V}, sub={   # bare or under with_secrets.py routeros-ro|routeros-rw
