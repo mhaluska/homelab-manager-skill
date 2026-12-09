@@ -18,7 +18,9 @@ its disks, so a plan that destroys it fails at apply. Offer it for guests whose 
 state bucket); turning it off is its own change and plan.
 `ansible_groups` (the generated inventory's groups; a Windows VM `["windows"]`) and `ansible_host`: the address
 the `ansible_hosts` output exports, instead of the computed one (the static address, else the first extra NIC's,
-else for a VM the guest agent's first address, in the agent's interface order: a router's WAN may come first).
+else for a VM the guest agent's first address that is neither loopback nor link-local `169.254.*`, in the agent's
+interface order: a router's WAN may come first). `tofu_to_inventory.py` warns about a host with no address or a
+link-local one: set `ansible_host` on its entry.
 `tofu_hosts*.yml` loads after `hosts.yml` and wins, so `tofu_to_inventory.py` warns when a generated address
 replaces a different hand-written one; set `ansible_host` on the entry when the hand-written one is right.
 

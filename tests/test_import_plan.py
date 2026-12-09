@@ -614,6 +614,19 @@ class ImportPlanTests(unittest.TestCase):
         self.assertIn("#   - the ansible_hosts output would change ansible_host of rtr from 10.0.10.1 to 198.51.100.7 "
                       "(no ansible_host attribute in this environment's variables.tf", entry("200 rtr"))
 
+    def test_output_address_skips_loopback_and_link_local(self):   # GitHub issue #323
+        """The planner computes the ansible_hosts address by the proxmox-vm module's ipv4 output rule."""
+        g = vm(204, "apipa")
+        g["ips"] = [{"ip": "127.0.0.1", "source": "agent"}, {"ip": "169.254.10.20", "source": "agent"},
+                    {"ip": "10.0.10.40", "source": "agent"}]
+        e = tip.vm_entry(g, {"defaults": {}, "node_datastores": False})
+        self.assertEqual(tip.output_address(e), "10.0.10.40")
+        g["ips"] = g["ips"][:2]
+        self.assertIsNone(tip.output_address(e))
+        outputs = (SCRIPTS.parent / "assets/repo-template/tofu/modules/proxmox-vm/outputs.tf").read_text()
+        for prefix in tip.NOT_ANSIBLE_HOST:   # the same rule in both places
+            self.assertIn(f'!startswith(ip, "{prefix}")', outputs)
+
     def test_uefi_needs_the_new_template(self):
         """An environment from before 0.64.0: its plan would switch to SeaBIOS or remove the EFI disk, the TPM state
         or a device's ROM file, so no entry."""

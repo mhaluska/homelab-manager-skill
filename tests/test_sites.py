@@ -351,6 +351,8 @@ mode = os.environ.get("FAKE_TOFU", "ok")
 if mode == "ok":
     print('{"web01": {"ansible_host": "192.0.2.10", "vm_id": 101, "node": "pve1", "kind": "vm", "groups": ["linux"]},'
           ' "db01": {"ansible_host": null, "vm_id": 102, "node": "pve1", "kind": "lxc"}}')
+elif mode == "apipa":
+    print('{"win01": {"ansible_host": "169.254.3.4", "vm_id": 103, "node": "pve1", "kind": "vm", "groups": ["windows"]}}')
 elif mode == "bad":
     print("not json")
 elif mode == "fail":
@@ -391,11 +393,21 @@ elif mode == "fail":
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Warning: web01: the generated ansible_host 192.0.2.10 replaces 192.0.2.99 from hosts.yml",
                       r.stderr)
-        self.assertNotIn("db01", r.stderr)                 # no generated address: hosts.yml stays in effect
+        self.assertNotIn("replaces 192.0.2.20", r.stderr)  # no generated address: hosts.yml stays in effect
         (inv / "host_vars").mkdir(exist_ok=True)
         (inv / "host_vars/web01.yml").write_text("ansible_host: 192.0.2.99\n")   # host_vars wins anyway
         r = self.run_it("ok")
-        self.assertNotIn("Warning", r.stderr)
+        self.assertNotIn("replaces", r.stderr)
+
+    def test_warns_about_link_local_or_missing_addresses(self):   # GitHub issue #323
+        r = self.run_it("ok")
+        self.assertIn("Warning: no ansible_host for db01: Ansible can't reach them by this file. Set ansible_host in "
+                      "their entries", r.stderr)
+        self.assertNotIn("link-local", r.stderr)
+        r = self.run_it("apipa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Warning: link-local ansible_host for win01 (169.254.3.4): not reachable from here. Set "
+                      "ansible_host in their entries", r.stderr)
 
     def test_errors_are_one_line(self):
         r = self.run_it("bad")

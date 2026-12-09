@@ -122,9 +122,19 @@ def main():
     site_group = hmlib.SITE_GROUP_PREFIX + st["name"] if st["name"] else ""   # a named default site too (#64)
     hmlib.atomic_write(out, to_yaml(groups, "" if default else env, site_group))
     print(f"Wrote {out.relative_to(root)}: {len(hosts)} host(s) in {len(groups)} group(s)")
-    missing = [n for n, h in hosts.items() if not h.get("ansible_host")]
+    missing = sorted(n for n, h in hosts.items() if not h.get("ansible_host"))
     if missing:
         print("No IP yet (DHCP, guest agent not reporting): " + ", ".join(missing))
+        print("Warning: no ansible_host for " + ", ".join(missing) + ": Ansible can't reach them by this file. Set "
+              "ansible_host in their entries in homelab.auto.tfvars (references/opentofu.md \"Entry attributes\") "
+              "or give them a static address.", file=sys.stderr)
+    link_local = sorted(n for n, h in hosts.items() if str(h.get("ansible_host") or "").startswith("169.254."))
+    if link_local:   # GitHub issue #323: an APIPA address from a guest agent (an older proxmox-vm module)
+        print("Warning: link-local ansible_host for " + ", ".join(
+            f"{n} ({hosts[n]['ansible_host']})" for n in link_local) + ": not reachable from here. Set ansible_host "
+              "in their entries in homelab.auto.tfvars (references/opentofu.md \"Entry attributes\"); "
+              "init_repo.py --sync-managed updates a proxmox-vm module that still reports such addresses.",
+              file=sys.stderr)
     try:   # GitHub issue #289: the generated file loads after hosts.yml, so its address silently wins
         hand = handwritten_hosts(out.parent)
     except (hmlib.ConfigError, OSError, subprocess.TimeoutExpired) as e:

@@ -882,10 +882,13 @@ def suggested_tags(e: Entry, known: dict | None) -> list[str]:
 
 # --- the ansible_hosts output (GitHub issue #289) ---------------------------------------------------------------
 
+NOT_ANSIBLE_HOST = ("127.", "169.254.")   # agent addresses the proxmox-vm module's ipv4 output skips
+
 def output_address(e: Entry) -> str | None:
     """The address the environment's ansible_hosts output computes for the entry, as the modules' ipv4 output does:
     the static address of the first NIC, else of the first extra NIC with one, else (VMs) the guest agent's first
-    IPv4 address in its interface order (the snapshot's, which leaves out link-local ones)."""
+    IPv4 address in its interface order that is neither loopback nor link-local (the module's rule, GitHub issue
+    #323)."""
     attrs = dict(e.attrs)
     for ip in [attrs.get("ipv4_address")] + [n.get("ipv4_address") for n in attrs.get("extra_nics") or []]:
         if ip and ip != "dhcp":
@@ -893,7 +896,8 @@ def output_address(e: Entry) -> str | None:
     if e.kind == "vms":
         for a in e.g.get("ips") or []:
             ip = str(a.get("ip") or "")
-            if a.get("source") == "agent" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip) and not ip.startswith("127."):
+            if a.get("source") == "agent" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip) and not ip.startswith(
+                    NOT_ANSIBLE_HOST):
                 return ip
     return None
 
