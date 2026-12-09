@@ -97,6 +97,15 @@
       {%- endfor -%}
       {{ zabbix_agent_hostname or ns.name }}
     zbx_metadata_have: "{{ zbx_cur.HostMetadata | default('') }}"
+    # the pattern the role rendered the drop-in's HostMetadata from (its comment line, GitHub issue #303)
+    zbx_metadata_marker: >-
+      {%- set out = [] -%}
+      {%- for r in zbx_read.results if r.item.item == zbx_dropin and zbx_installed.dropin | bool -%}
+        {%- for l in (r.content | b64decode).splitlines() if l.startswith(zbx_metadata_marker_prefix) -%}
+          {%- set _ = out.append(l[zbx_metadata_marker_prefix | length:] | trim) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ (out + [''])[0] }}
     zbx_metadata_new: >-
       {{ zabbix_agent_host_metadata
          | replace('{os}', ansible_facts.system | default('Linux'))
@@ -141,6 +150,12 @@
           'operations': ar is not none and (ar | rejectattr('adds', 'defined') | list | length == 0),
           'has': {'groups': zh.groups | default([], true), 'templates': zh.templates | default([], true)},
           'wants': wants} }}
+    # the value the agent has was rendered by this role from the pattern it has now: only the facts moved (a
+    # release upgrade), so it follows them without force (GitHub issue #303)
+    zbx_metadata_refresh: >-
+      {{ zbx_metadata_marker | length > 0 and zbx_metadata_marker == zabbix_agent_host_metadata
+         and zbx_metadata_have == zbx_now.dropin.HostMetadata | default('')
+         and not zabbix_agent_host_metadata_force | bool }}
 
 - name: HostMetadata
   ansible.builtin.set_fact:
@@ -167,7 +182,7 @@
     # an existing value replaced: autoregistration runs again
     zbx_metadata_change: >-
       {{ (zbx_metadata_new | length > 0 and zbx_metadata_have | length > 0 and zbx_metadata_new != zbx_metadata_have
-          and zabbix_agent_host_metadata_force | bool) }}
+          and (zabbix_agent_host_metadata_force | bool or zbx_metadata_refresh | bool)) }}
 
 # What those actions would add that the host has in neither Zabbix nor zabbix/config.yaml; unknown (known: false) when
 # discovery/zabbix.json has no record of their operations.
@@ -199,14 +214,17 @@
 - name: Autoregistration preview
   ansible.builtin.debug:
     msg: >-
-      {{ inventory_hostname }}: HostMetadata {{ zbx_metadata_have }} → {{ zbx_metadata_new }}: autoregistration runs
-      again, matching {{ (zbx_autoreg_matched | map(attribute='name') | join(', ')) or 'no action' }}
+      {{ inventory_hostname }}: HostMetadata {{ zbx_metadata_have }} → {{ zbx_metadata_new }}{{ ' (the pattern with the '
+      'facts of now)' if zbx_metadata_refresh | bool else '' }}: autoregistration runs again, matching {{ (zbx_autoreg_matched | map(attribute='name') | join(', ')) or 'no action' }}
       {%- if not zbx_autoreg_adds.known | bool %}; what the actions add is not known (discovery/zabbix.json without their
-      operations: run `zabbix_api.py discover` first)
+      operations: run `zabbix_api.py discover` first{{ '' if zabbix_agent_host_metadata_force | bool
+                                                     else '; the value is kept' }})
       {%- elif zbx_autoreg_new %}; it would add {{ zbx_autoreg_new | join(', ') }} (in neither Zabbix nor
       zabbix/config.yaml for this host)
-      {{- '' if zbx_autoreg_accept | bool else ': the run stops for this host (-e zabbix_agent_autoreg_additions=accept '
-          'when they are wanted)' }}
+      {{- '' if zbx_autoreg_accept | bool else
+          (': the run stops for this host (-e zabbix_agent_autoreg_additions=accept when they are wanted)'
+           if zabbix_agent_host_metadata_force | bool else
+           ': the value is kept (-e zabbix_agent_autoreg_additions=accept when they are wanted)') }}
       {%- else %}; nothing this host doesn't have or zabbix/config.yaml doesn't want{% endif %}
       {%- set st = (group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | list + [''])[0] -%}
       {%- set main = ((zabbix_agent_homelab.sites | default([], true) | list + [{}])[0] or {}).name | default('') -%}
@@ -225,7 +243,7 @@
       {{ inventory_hostname }}: zabbix_agent_host_metadata_force needs to know what the autoregistration actions add:
       discovery/zabbix.json has no record of their operations (missing, older, or the token may not read actions).
       Run `zabbix_api.py discover` first. Nothing was changed.
-  when: zbx_metadata_change | bool
+  when: zbx_metadata_change | bool and zabbix_agent_host_metadata_force | bool
 
 - name: Autoregistration adds nothing unexpected
   ansible.builtin.assert:
@@ -237,7 +255,7 @@
       in neither Zabbix nor zabbix/config.yaml for this host. Fix the actions (with several sites: each site's tag,
       excluded in the other sites' actions), or -e zabbix_agent_autoreg_additions=accept when they are wanted.
       Nothing was changed.
-  when: zbx_metadata_change | bool and not ansible_check_mode
+  when: zbx_metadata_change | bool and zabbix_agent_host_metadata_force | bool and not ansible_check_mode
 
 - name: HostMetadata to write
   ansible.builtin.set_fact:
@@ -245,6 +263,18 @@
       {{ zbx_metadata_new if zbx_metadata_new and (not zbx_metadata_have
                                                    or (zbx_metadata_change | bool and not zbx_autoreg_blocked | bool))
          else zbx_metadata_have }}
+
+- name: HostMetadata kept or reported
+  ansible.builtin.set_fact:
+    # kept, but the pattern would give another value (no marker, another pattern, or the preview kept it): reported
+    zbx_metadata_differs: >-
+      {{ zbx_metadata_new | length > 0 and zbx_metadata_have | length > 0 and zbx_metadata == zbx_metadata_have
+         and zbx_metadata_new != zbx_metadata_have }}
+    # the marker written with the value: the pattern it comes from, as far as the role knows
+    zbx_metadata_pattern: >-
+      {{ zabbix_agent_host_metadata if zbx_metadata and zbx_metadata == zbx_metadata_new
+         else zbx_metadata_marker if zbx_metadata and zbx_metadata == zbx_now.dropin.HostMetadata | default('')
+         else '' }}
 
 # a value that matches none of the actions gives a new or re-registered host no groups or templates
 - name: Does an autoregistration action match it

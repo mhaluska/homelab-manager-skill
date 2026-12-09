@@ -256,6 +256,9 @@
       checks only)' }}, HostMetadata={{ zbx_metadata or '(none)' }}{{ ', PSK' if zabbix_agent_psk_secret else '' }}
       {{- (' (was ' ~ zbx_metadata_have ~ ': autoregistration runs again for this host)')
           if zbx_metadata != zbx_metadata_have and zbx_metadata_have else '' }}
+      {{- ('; HostMetadata ' ~ zbx_metadata_have ~ ' differs from the pattern (would be ' ~ zbx_metadata_new
+           ~ '): -e zabbix_agent_host_metadata_force=true after checking the autoregistration preview (--check)')
+          if zbx_metadata_differs | bool else '' }}
       {{- ('; no autoregistration action of the server matches this HostMetadata (discovery/zabbix.json): the host '
            'would get no groups or templates from it') if zbx_metadata_unmatched | bool else '' }}
       {{- ('; settings not read from ' ~ zbx_leftover | join(', ') ~ ' (its agent is not installed: a leftover file)')

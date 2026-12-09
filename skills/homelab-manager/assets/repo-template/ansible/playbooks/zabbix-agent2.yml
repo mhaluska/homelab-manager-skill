@@ -29,3 +29,25 @@
   hosts: "{{ (target | replace(',', ':') ~ ':&windows') if target is defined else '__no_target__' }}"
   roles:
     - zabbix_agent2
+
+# HostMetadata kept although the pattern gives another value (set by hand or another tool, an older pattern, or the
+# autoregistration preview kept it; GitHub issue #303): one count at the end
+- name: HostMetadata that differs from the pattern
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: HostMetadata that differs from the pattern
+      ansible.builtin.debug:
+        msg: >-
+          {{ hm_differs | length }} host(s) keep a HostMetadata that differs from the pattern: {{ hm_differs | join(', ') }}.
+          Check `zabbix-agent2.yml --check -e zabbix_agent_host_metadata_force=true -l <hosts>` (the autoregistration
+          preview), then run it without --check.
+      run_once: true
+      when: hm_differs | length > 0
+      vars:
+        hm_differs: >-
+          {%- set out = [] -%}
+          {%- for h in ansible_play_hosts_all if hostvars[h].zbx_metadata_differs | default(false) | bool -%}
+            {%- set _ = out.append(h) -%}
+          {%- endfor -%}
+          {{ out }}

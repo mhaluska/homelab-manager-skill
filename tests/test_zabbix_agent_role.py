@@ -1,7 +1,7 @@
 """The zabbix_agent2 role's settings logic (tasks/settings.yml), run on localhost with made-up agent configs, package
 states and facts: which configuration counts, Server/ServerActive by mode, HostMetadata (GitHub issues #178, #179),
 carried UserParameters and what would stop Agent 2 (#231, #233, #234), the autoregistration preview of a changed
-HostMetadata (#304)."""
+HostMetadata (#304), the pattern marker that lets a value follow new facts (#303)."""
 import base64
 import json
 import os
@@ -35,12 +35,19 @@ PLAY = '''- hosts: all
     - ansible.builtin.include_role:
         name: zabbix_agent2
         tasks_from: settings
+        public: true
     - ansible.builtin.copy:
         dest: "{{ out_dir }}/{{ inventory_hostname }}.json"
         content: >-
           {{ {'settings': zbx_settings, 'sources': zbx_sources, 'leftover': zbx_leftover, 'metadata': zbx_metadata,
               'unmatched': zbx_metadata_unmatched | bool, 'userparams': zbx_userparams,
-              'not_copied': zbx_not_copied, 'content': zbx_userparams_content} | to_json }}
+              'not_copied': zbx_not_copied, 'content': zbx_userparams_content, 'differs': zbx_metadata_differs | bool,
+              'pattern': zbx_metadata_pattern} | to_json }}
+      delegate_to: localhost
+      check_mode: false
+    - ansible.builtin.template:
+        src: "{{ dropin_template }}"
+        dest: "{{ out_dir }}/{{ inventory_hostname }}.conf"
       delegate_to: localhost
       check_mode: false
 '''
@@ -86,6 +93,7 @@ class AgentSettingsTests(unittest.TestCase):
         inv = {"all": {"hosts": {}, "children": {"proxmox_nodes": {"hosts": {}}, "site_home": {"hosts": {}}}}}
         for name, h in hosts.items():
             hv = {"ansible_python_interpreter": "auto_silent",
+                  "dropin_template": str(ROLES / "zabbix_agent2/templates/homelab-manager.conf.j2"),
                   "out_dir": str(self.d / "out"), "facts": h.get("facts") or facts(),
                   "zbx_read": read(h.get("files") or {}),
                   "zbx_inc_read": {"results": [{"item": {"path": p}, "content": base64.b64encode(t.encode()).decode()}
@@ -233,6 +241,49 @@ class AgentSettingsTests(unittest.TestCase):
         self.assertEqual(out["bare"]["metadata"], ":Linux:Debian13:LXC:")
         self.assertNotIn("autoregistration runs again", r.stdout)
 
+    def test_metadata_follows_new_facts_of_its_own_pattern(self):   # GitHub issue #303
+        pattern = ":{os}:{distro}{major}:{virt}:"
+        self.agent.update(server="z.lab", host_metadata=pattern)
+        autoreg = [{"name": "LXC", "enabled": True, "eval": "and", "adds": {"groups": ["Home/LXC"], "templates": []},
+                    "metadata": [{"op": "contains", "value": ":LXC:"}]}]
+        zhosts = {n: {"groups": ["Home/LXC"], "templates": []} for n in ("ours", "foreign", "older")}
+        agent2 = ["zabbix-agent2 ii"]
+
+        def dropin(value, marker=None):
+            return {DROPIN: (f"# HostMetadata pattern: {marker}\n" if marker else "") + f"HostMetadata={value}\n"}
+        hosts = {"ours": {"files": dropin(":Linux:Debian12:LXC:", pattern), "pkgs": agent2},     # release upgrade
+                 "foreign": {"files": dropin(":Linux:Debian12:LXC:"), "pkgs": agent2},          # no marker
+                 "older": {"files": dropin(":Linux:Debian12:LXC:", ":{os}:{virt}:"), "pkgs": agent2},
+                 "same": {"files": dropin(":Linux:Debian13:LXC:"), "pkgs": agent2}}
+        r, out = self.run_role(hosts, autoreg=autoreg, zhosts=zhosts)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out["ours"]["metadata"], ":Linux:Debian13:LXC:")                 # refreshed, no force
+        self.assertIn("ours: HostMetadata :Linux:Debian12:LXC: → :Linux:Debian13:LXC: (the pattern with the facts "
+                      "of now): autoregistration runs again, matching LXC; nothing this host", r.stdout)
+        self.assertEqual({n: (o["metadata"], o["differs"], o["pattern"]) for n, o in out.items()}, {
+            "ours": (":Linux:Debian13:LXC:", False, pattern),
+            "foreign": (":Linux:Debian12:LXC:", True, ""),                 # kept and reported, no marker written
+            "older": (":Linux:Debian12:LXC:", True, ":{os}:{virt}:"),      # another pattern: kept, its marker too
+            "same": (":Linux:Debian13:LXC:", False, pattern)})             # the pattern's value: marked from now on
+        conf = (self.d / "out/ours.conf").read_text().splitlines()
+        self.assertEqual(conf[3], f"# HostMetadata pattern: {pattern}")             # after the header
+        self.assertIn("HostMetadata=:Linux:Debian13:LXC:", conf)
+        self.assertNotIn("HostMetadata pattern", (self.d / "out/foreign.conf").read_text())
+        # the refresh goes through the preview: an action that would add a new group keeps the old value
+        zhosts["ours"] = {"groups": [], "templates": []}
+        r, out = self.run_role({"ours": hosts["ours"]}, autoreg=autoreg, zhosts=zhosts)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((out["ours"]["metadata"], out["ours"]["differs"], out["ours"]["pattern"]),
+                         (":Linux:Debian12:LXC:", True, pattern))
+        self.assertIn("it would add group Home/LXC (in neither Zabbix nor zabbix/config.yaml for this host): the value "
+                      "is kept", r.stdout)
+        # so does a discovery file without the actions' operations
+        r, out = self.run_role({"ours": hosts["ours"]}, autoreg=[{k: v for k, v in a.items() if k != "adds"}
+                                                                 for a in autoreg])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out["ours"]["metadata"], ":Linux:Debian12:LXC:")
+        self.assertIn("run `zabbix_api.py discover` first; the value is kept", r.stdout)
+
     def test_carried_userparameters_one_per_line(self):   # GitHub issue #234
         self.agent["server"] = "z.lab"
         classic = {CLASSIC: "Server=z.lab\n"}
@@ -278,6 +329,24 @@ class AgentSettingsTests(unittest.TestCase):
         host["inc"]["/etc/zabbix/zabbix_agentd.d/app.conf"] = "UserParameter=app.ok,true\n"
         r, out = self.run_role({"h1": host})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class ReleaseUpgradeHintTests(unittest.TestCase):
+    """A release upgrade leaves HostMetadata naming the old release: the summary of each dist-upgrade playbook names
+    zabbix-agent2.yml for hosts the role set up, and zabbix-agent2.yml counts the values it kept (GitHub issue #303)."""
+    def test_dist_upgrade_summaries_name_the_role(self):
+        pbs = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+        for name in ("dist-upgrade-el.yml", "dist-upgrade-debian.yml", "dist-upgrade-ubuntu.yml"):
+            text = (pbs / name).read_text()
+            result = text[text.index("    - name: Result\n"):]
+            self.assertIn("path: /etc/zabbix/zabbix_agent2.d/homelab-manager.conf\n      register: hm_zbx_dropin",
+                          text, name)
+            self.assertIn("{{ ('zabbix-agent2.yml -l ' ~ inventory_hostname ~ ': HostMetadata follows the new release",
+                          result, name)
+            self.assertIn("if hm_zbx_dropin.stat.exists", result, name)
+        play = (pbs / "zabbix-agent2.yml").read_text()
+        self.assertIn("hostvars[h].zbx_metadata_differs | default(false) | bool", play)
+        self.assertIn("keep a HostMetadata that differs from the pattern", play)
 
 
 class TemplateEscapesTests(unittest.TestCase):

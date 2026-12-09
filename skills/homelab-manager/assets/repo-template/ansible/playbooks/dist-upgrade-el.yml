@@ -1893,10 +1893,20 @@
       vars:
         hm_el_ports_phase: after
 
+    # the zabbix_agent2 role's drop-in: its HostMetadata names the old release until the role runs again (#303)
+    - name: Zabbix Agent 2 set up by the zabbix_agent2 role
+      ansible.builtin.stat:
+        path: /etc/zabbix/zabbix_agent2.d/homelab-manager.conf
+      register: hm_zbx_dropin
+
     - name: Result
       ansible.builtin.debug:
         msg:
           upgraded: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          zabbix_agent2: >-
+            {{ ('zabbix-agent2.yml -l ' ~ inventory_hostname ~ ': HostMetadata follows the new release (a value the '
+                ~ 'role keeps is reported, with the autoregistration preview)')
+               if hm_zbx_dropin.stat.exists | default(false) else 'not set up by the zabbix_agent2 role' }}
           snapshot: "{{ snapshot_name if snapshot_name is defined and snapshot | default(true) | bool else 'none' }}"
           backup: "{{ hm_backup_file.stdout | trim }}"
           prepared: "{{ hm_prepared.stdout_lines | default([]) | select('match', '^done\t') | map('regex_replace', '^done\t', '') | map('replace', '\t', ': ') | list }}"
