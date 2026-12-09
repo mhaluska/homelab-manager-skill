@@ -20,6 +20,10 @@ certificates.
   certificate names without a DNS record, CNAMEs pointing at names that don't exist (subdomain takeover risk) and
   internal addresses in a public zone; `security_audit.py` lists them. It uses what `opnsense_api.py audit` now
   records. ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
+- **Clean up DNS when a guest goes away.** `forget_host.py` now also lists a removed guest's public DNS records,
+  including the names HAProxy sent only to it and CNAMEs pointing at them, plus the HAProxy rules and certificate
+  names left on the firewalls. `dns_api.py forget <host> --write` takes the records out of the data, ready to plan
+  and apply. ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
 - **Spot domains served by another provider.** `dns_api.py info` and `zones` check each zone's delegation and say
   when the records at a provider are not what the internet sees, because the domain points to another one.
   ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
