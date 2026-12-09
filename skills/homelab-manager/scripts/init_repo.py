@@ -682,6 +682,26 @@ def suggestions(target: Path) -> tuple[list[dict], list[tuple[dict, str]]]:
     return notes, fixed
 
 
+def comment_reports(target: Path, fixed) -> list[dict]:
+    """Reported skill issues sent as comments on another issue that a newer release may have fixed without
+    linking their comment: `issues.py fixed --github` checks the releases the closed issue links (GitHub #317)."""
+    if not (target / "homelab.yaml").exists():
+        return []
+    import issues  # noqa: E402
+    try:
+        return issues.comment_reports(issues.load(issues.issues_path(issues.hmlib.load_config(target))), fixed)
+    except issues.hmlib.ConfigError:
+        return []
+
+
+def _print_comment_reports(pending: list[dict]):
+    if pending:
+        ids = ", ".join(i["id"] for i in pending)
+        print(f"Reported skill issues sent as comments on another issue ({ids}): a newer release may have fixed them "
+              "without linking the comment.\n    → `issues.py fixed --github` checks GitHub; `--apply` with the "
+              "user's yes marks the fixed ones resolved.")
+
+
 def covered_notes(target: Path) -> list[dict]:
     """Pending notes that replacing unedited files with the template settles (call before applying). A note
     about several files that still has an edited one left stays a suggestion naming only those (GitHub #76)."""
@@ -716,12 +736,14 @@ def sync_managed(target: Path, dry_run: bool) -> int:
     steps = upgrades(target)
     covered = covered_notes(target)
     notes, fixed = suggestions(target)
+    pending = comment_reports(target, fixed)
     lags = _reviewed_lags(target)
     adds = {d.split(" ", 2)[1] for d, _ in steps if d.startswith("add ")}
     adds |= {c for r, _, new in unedited_templates(target) for c in new}
     absent = missing_templates(target, adds) if (target / "homelab.yaml").exists() else []
     if not (steps or notes or fixed or lags):
         print("Up to date with the plugin — nothing to change.")
+        _print_comment_reports(pending)
         _print_absent(absent)
         return 0
     if steps:
@@ -747,6 +769,7 @@ def sync_managed(target: Path, dry_run: bool) -> int:
         for i, v in fixed:
             print(f"  {i['id']} (#{i['github_number']}) fixed in {v}: {i['title']}")
         print("    → mark them resolved with their yes: `issues.py fixed --apply`")
+    _print_comment_reports(pending)
     _print_absent(absent)
     have = upgrade_notes.installed_version()
     if dry_run:

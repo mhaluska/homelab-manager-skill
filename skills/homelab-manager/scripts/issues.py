@@ -17,7 +17,10 @@ reported to the plugin's GitHub repository.
     issues.py resolve SKILL-002 [--note TEXT]
     issues.py fixed [--apply] [--github]      # reported entries the installed release fixed (its CHANGELOG links
                                               # their GitHub issue, or the comment a report was sent as): --apply
-                                              # resolves them; --github also lists
+                                              # resolves them; --github also counts entries whose issue is
+                                              # closed as completed and a maintainer comment on it links a
+                                              # release up to the installed one (`…/releases/tag/vX.Y.Z`: reports
+                                              # sent as comments the CHANGELOG doesn't link), lists
                                               # ones closed as completed on GitHub but not in this release yet,
                                               # and ones closed as not planned / duplicate (with the follow-up
                                               # issues a maintainer named) for the user to resolve or keep
@@ -884,23 +887,54 @@ def closed_on_github(items, cfg) -> dict[int, str]:
             if g.get("number") in nums}
 
 
-def follow_ups(num: int, cfg) -> list[int]:
-    """Issue numbers named in the last maintainer comment of a closed issue ("split into #63, #64"). Only the
-    numbers, and only from the owner, members or collaborators: anyone may comment on a public repo, and comment
-    text is not passed on."""
+def maintainer_comments(num: int, cfg) -> list[str]:
+    """Bodies of the comments on a GitHub issue by the owner, members or collaborators, oldest first: anyone may
+    comment on a public repo, so other comments are never read."""
     r = gh(["issue", "view", str(num), "--repo", plugin_repo(), "--json", "comments"], cfg)
     if r.returncode != 0:
         return []
     try:
         comments = json.loads(r.stdout or "{}").get("comments") or []
-    except ValueError:
+    except (ValueError, AttributeError):
         return []
-    last = next((c for c in reversed(comments) if str(c.get("authorAssociation") or "").upper() in MAINTAINERS), None)
+    return [str(c.get("body") or "") for c in comments if isinstance(c, dict)
+            and str(c.get("authorAssociation") or "").upper() in MAINTAINERS]
+
+
+def follow_ups(num: int, cfg) -> list[int]:
+    """Issue numbers named in the last maintainer comment of a closed issue ("split into #63, #64"). Only the
+    numbers: comment text is not passed on."""
+    last = (maintainer_comments(num, cfg) or [""])[-1]
     out = []
-    for n in re.findall(r"(?<![\w/])#(\d{1,6})\b", str((last or {}).get("body") or "")):
+    for n in re.findall(r"(?<![\w/])#(\d{1,6})\b", last):
         if int(n) != num and int(n) not in out:
             out.append(int(n))
     return out
+
+
+RELEASE_LINK_RE = re.compile(r"/releases/tag/v?(\d+\.\d+\.\d+)\b")
+
+
+def seen_version(i: dict) -> tuple[int, ...]:
+    return max(vtuple(i.get("plugin_version", "")), vtuple(i.get("last_seen_version", "")))
+
+
+def released_on_github(i: dict, linked: list[str], have: str) -> str | None:
+    """The release that fixed an entry whose issue was closed as completed, from the releases its maintainer
+    comments link (`…/releases/tag/vX.Y.Z`, GitHub #317): the oldest one newer than the version the entry was last
+    seen with and not newer than the installed plugin. None: no such link, or only newer releases."""
+    ok = [v for v in linked if seen_version(i) < vtuple(v) <= vtuple(have)]
+    return min(ok, key=vtuple) if ok else None
+
+
+def comment_reports(items, fixed) -> list[dict]:
+    """Reported entries sent as comments on another issue, last seen with an older release than the installed one,
+    that the CHANGELOG doesn't credit: a release may have fixed them without linking their comment, which
+    `fixed --github` finds from the releases the closed issue links (GitHub #317)."""
+    have = vtuple(plugin_info().get("version", ""))
+    ids = {i["id"] for i, _ in fixed}
+    return [i for i in items if i["status"] == "reported" and i.get("github_comments") and not i.get("github_opened")
+            and i["id"] not in ids and seen_version(i) < have]
 
 
 def not_fixed_message(items, have: str) -> str:
@@ -923,18 +957,32 @@ def cmd_fixed(a, cfg):
     items = load(path)
     fixed = fixed_by_release(items)
     have = plugin_info().get("version", "?")
+    newer, closed = [], {}
+    if a.github:   # GitHub #317: a release the closed issue links fixed entries the CHANGELOG doesn't credit
+        closed = closed_on_github(items, cfg)
+        ids = {i["id"] for i, _ in fixed}
+        links: dict[int, list[str]] = {}
+        for i in items:
+            n = i.get("github_number")
+            if i["status"] == "resolved" or i["id"] in ids or closed.get(n) != "COMPLETED":
+                continue
+            if n not in links:   # every maintainer comment: a later "Verified" one mustn't hide the link
+                links[n] = [v for body in maintainer_comments(n, cfg) for v in RELEASE_LINK_RE.findall(body)]
+            v = released_on_github(i, links[n], have)
+            if v:
+                fixed.append((i, v))
+            else:
+                newer.append(i)
     for i, v in fixed:
         print(f"{i['id']}  #{i['github_number']} fixed in {v}  {i['title']}")
     if not fixed:
         print(not_fixed_message(items, have))
     if a.github:
         ids = {i["id"] for i, _ in fixed}
-        closed = closed_on_github(items, cfg)
         open_ = [i for i in items if i["status"] != "resolved" and i["id"] not in ids]
-        for i in open_:
-            if closed.get(i.get("github_number")) == "COMPLETED":
-                print(f"{i['id']}  #{i['github_number']} closed as completed on GitHub, not in {have}'s changelog "
-                      f"— in a newer release? (update the plugin)  {i['title']}")
+        for i in newer:
+            print(f"{i['id']}  #{i['github_number']} closed as completed on GitHub, not in {have}'s changelog "
+                  f"— in a newer release? (update the plugin)  {i['title']}")
         declined = [i for i in open_ if closed.get(i.get("github_number")) in NOT_DONE]
         if declined:
             print("\nClosed on GitHub without a fix — not resolved by --apply; decide each one "

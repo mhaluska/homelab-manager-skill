@@ -37,8 +37,9 @@ Run everything from the repository root, playbooks too: `ansible-playbook ansibl
    `init_repo.py --sync-managed --dry-run` lists one-time updates (unedited template files replaced whole), opt-in
    **suggestions** (config keys, sections of edited files, snapshots, Proxmox steps) and fixed skill issues. Show them
    apart; on the user's yes run it for real, apply each accepted suggestion, `upgrade_notes.py --decline ID` per
-   refused one (`--done ID`: a manual step), run it again, `issues.py fixed --apply`, commit (`Update repo for
-   homelab-manager`). A script older than the repo's `upgrades.reviewed` refuses to write: use the current `$HM`.
+   refused one (`--done ID`: a manual step), run it again, `issues.py fixed --apply` (`--github` too for entries it
+   lists as sent as comments), commit (`Update repo for homelab-manager`). A script older than the repo's
+   `upgrades.reviewed` refuses to write: use the current `$HM`.
 
 ## 2. Interactive setup of a new repository
 

@@ -788,6 +788,59 @@ class FixedIssuesTests(unittest.TestCase):
                            capture_output=True, text=True, env=env)
         self.assertEqual(self.m.find(self.m.load(self.path), "SKILL-002")["status"], "reported")
 
+    def test_github_release_link_resolves_comment_reports(self):
+        """GitHub #317: an entry whose issue is closed as completed and a maintainer comment links a release up to
+        the installed one counts as fixed by it, even with a later "Verified" comment; a newer release, or a link
+        only a stranger posted, keeps the "update the plugin" line; not planned is unchanged."""
+        run("issues.py", "add", "--title", "only a stranger links it", "--kind", "guard", cwd=self.d)
+        items = self.m.load(self.path)
+        u = "https://github.com/o/r"
+        for i in items:
+            if i["id"] == "SKILL-005":
+                i.update(status="reported", github_number=4243, github_url=f"{u}/issues/4243", plugin_version="0.10.0")
+            if i["id"] in ("SKILL-003", "SKILL-004"):
+                i["github_comments"] = [f"{u}/issues/{i['github_number']}#issuecomment-1"]
+        self.m.save(self.path, items)
+        fake = self.d / "fake-gh"
+        fake.write_text("""#!/usr/bin/env python3
+import json, sys
+U = "https://github.com/o/r/releases/tag/"
+if sys.argv[1:3] == ["issue", "list"]:
+    print(json.dumps([{"number": n, "stateReason": "COMPLETED"} for n in (9, 4242, 10, 4243)]
+                     + [{"number": 8, "stateReason": "NOT_PLANNED"}]))
+comments = {
+    "4242": [{"authorAssociation": "OWNER", "body": "Fixed in [0.11.0](" + U + "v0.11.0)."},
+             {"authorAssociation": "OWNER", "body": "Verified on the reporting setup."}],
+    "10": [{"authorAssociation": "OWNER", "body": "Fixed in [99.0.0](" + U + "v99.0.0)."}],
+    "4243": [{"authorAssociation": "NONE", "body": "Fixed in " + U + "v0.11.0"},
+           {"authorAssociation": "OWNER", "body": "Closing."}],
+    "8": [{"authorAssociation": "OWNER", "body": "Released in " + U + "v0.11.0, split into #63"}],
+}
+if sys.argv[1:3] == ["issue", "view"]:
+    print(json.dumps({"comments": comments.get(sys.argv[3], [])}))
+""")
+        fake.chmod(0o755)
+        env = {**os.environ, "HM_GH": str(fake), "HM_ISSUES_REPO": "o/r"}
+        dry = run("init_repo.py", str(self.d), "--sync-managed", "--dry-run", cwd=self.d).stdout
+        self.assertIn("sent as comments on another issue (SKILL-003, SKILL-004)", dry)
+        self.assertIn("issues.py fixed --github", dry)
+        r = subprocess.run([sys.executable, str(SCRIPTS / "issues.py"), "fixed", "--github"], cwd=self.d,
+                           capture_output=True, text=True, env=env)
+        self.assertIn("SKILL-003  #4242 fixed in 0.11.0", r.stdout)
+        self.assertNotIn("#4242 closed as completed", r.stdout)
+        self.assertIn("SKILL-004  #10 closed as completed on GitHub", r.stdout)   # 99.0.0 is newer than installed
+        self.assertIn("SKILL-005  #4243 closed as completed on GitHub", r.stdout)   # only a stranger linked a release
+        self.assertIn("SKILL-002  #8 closed as not planned; follow-ups: #63", r.stdout)
+        r = subprocess.run([sys.executable, str(SCRIPTS / "issues.py"), "fixed", "--github", "--apply"], cwd=self.d,
+                           capture_output=True, text=True, env=env)
+        self.assertIn("Resolved 2 entries", r.stdout)
+        got = {i["id"]: i["status"] for i in self.m.load(self.path)}
+        self.assertEqual(got, {"SKILL-001": "resolved", "SKILL-002": "reported", "SKILL-003": "resolved",
+                               "SKILL-004": "reported", "SKILL-005": "reported"})
+        self.assertIn("fixed in homelab-manager 0.11.0 (#4242)", self.m.find(self.m.load(self.path), "SKILL-003")["body"])
+        self.assertIn("sent as comments on another issue (SKILL-004)",   # resolved ones drop out of the hint
+                      run("init_repo.py", str(self.d), "--sync-managed", "--dry-run", cwd=self.d).stdout)
+
     def test_seen_again_records_version(self):
         run("issues.py", "add", "--title", "x", "--kind", "script", "--key", "k:1", cwd=self.d)
         run("issues.py", "add", "--title", "x", "--kind", "script", "--key", "k:1", cwd=self.d)

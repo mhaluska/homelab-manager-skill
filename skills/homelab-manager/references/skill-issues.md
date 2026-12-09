@@ -21,6 +21,8 @@ SKILL.md §6 says when to note one. This is how: `python3 $HM/scripts/issues.py 
   user's yes, run without `--dry-run` (the guard asks too; with `issues.auto_send: true`, which only the user sets,
   their "report skill issues" is the yes and the guard doesn't ask), commit skill_issues.md. The marker stops
   re-sending; failures leave it for a retry. Labels are only set when the user may triage the repo.
-- `issues.py list|resolve`; `fixed [--github] [--apply]`: entries the release fixed (`--github`: also closed as
-  not planned/split — ask, then resolve with the printed note or keep). `issues.report: false`: all local.
+- `issues.py list|resolve`; `fixed [--github] [--apply]`: entries the release fixed (`--github`: also entries whose
+  issue is closed as completed with a maintainer comment linking a release up to the installed one, the way to
+  credit reports sent as comments the CHANGELOG doesn't link; and ones closed as not planned/split — ask, then
+  resolve with the printed note or keep). `issues.report: false`: all local.
   `compact [--older-than DAYS] [--apply]` moves resolved entries' details to `docs/skill-issues-archive.md` (stubs stay).
