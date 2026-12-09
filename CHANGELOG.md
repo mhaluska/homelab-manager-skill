@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+The Rudder handover now runs to the end with the skill's own commands, and changing Zabbix host metadata is safe
+across sites. Also: many fixes found during a real 55-host migration, and better OpenTofu imports.
+
+### New
+- **Take hosts out of Rudder and decommission them.** `cm_migrate.py rudder exclude --host …` takes a batch out of
+  every Rudder rule through one static exclusion group (`--undo` puts them back); `rudder decommission` removes the
+  agent and its leftovers, then deletes the node. Both are dry runs until `--apply`, need a new `rudder-rw` token,
+  and `rudder handover` now prints them. ([#300](https://github.com/mhaluska/homelab-manager-skill/issues/300))
+- **Preview what autoregistration would add.** `zabbix_api.py discover` records the groups and templates each
+  action adds, and `zabbix-agent2.yml` stops a host whose new HostMetadata would add any you don't have
+  (`--check -e zabbix_agent_host_metadata_force=true` shows them all). With several sites, `discover` warns about
+  a site without its own metadata tag. ([#304](https://github.com/mhaluska/homelab-manager-skill/issues/304))
+- **`{os_tag}` in HostMetadata patterns.** `RHEL-9` for RHEL, Rocky, AlmaLinux, CentOS and Oracle Linux,
+  `Debian-13` or `Ubuntu-24` elsewhere. New repos use it by default; existing patterns render as before. ([#302](https://github.com/mhaluska/homelab-manager-skill/issues/302))
+- **An explicit `ansible_host` for guests.** VM and container entries take an optional `ansible_host`, for a
+  multi-NIC VM (a router) whose guest agent lists another address first. `tofu_import_plan.py` fills it from your
+  inventory, and `tofu_to_inventory.py` warns when a generated address replaces the one in `hosts.yml`. ([#289](https://github.com/mhaluska/homelab-manager-skill/issues/289))
+- **Opt in to the sshd_config.d include.** `hm_hardening_sshd_include: true` adds the `Include` of
+  `sshd_config.d` (OpenSSH 8.2 and later, checked with `sshd -t`) after listing the drop-ins on the host that will start to apply. ([#298](https://github.com/mhaluska/homelab-manager-skill/issues/298))
+
+### Improved
+- **HostMetadata follows a release upgrade.** A value the role rendered from your current pattern follows new
+  facts without force, through the preview; any other value is kept and reported with what it would be. The
+  release-upgrade playbooks name `zabbix-agent2.yml` for hosts with the agent. ([#303](https://github.com/mhaluska/homelab-manager-skill/issues/303))
+- **Real per-class Rudder compliance in parity.** `rudder read` asks Rudder for compliance per directive, so
+  `rudder parity` shows a value per class instead of `Rudder ?`; an older read falls back to the node's value
+  and says to read again. ([#297](https://github.com/mhaluska/homelab-manager-skill/issues/297))
+- **Imports fit your inventory.** `tofu_import_plan.py` puts Windows VMs into the `windows` group, so Linux runs
+  skip them, and suggests tags from discovery (OS, container runtime) as a comment. ([#288](https://github.com/mhaluska/homelab-manager-skill/issues/288)) ([#287](https://github.com/mhaluska/homelab-manager-skill/issues/287))
+- **The plan shows where sshd lines really go.** Where `sshd_config` doesn't read `sshd_config.d` (a file an old
+  tool replaced), `hm_hardening`'s check now shows the lines going to the top of `sshd_config`, as the apply
+  does, and says why; `cm_migrate` lists such hosts in `unmapped.md`. ([#298](https://github.com/mhaluska/homelab-manager-skill/issues/298))
+- **`ack`, `maintenance` and `gate` take hosts that only `zabbix/config.yaml` lists.** They resolve them as `plan`
+  does, by short or full name, and say why when they refuse one. ([#294](https://github.com/mhaluska/homelab-manager-skill/issues/294))
+- **A 403 from `proxmox_inventory.py get` names the real cause.** Endpoints that need more than read-only, such as
+  `/storage/<id>`, say so with read-only alternatives; the snapshot keeps each storage's `pool`, `path` and
+  `mountpoint`. ([#290](https://github.com/mhaluska/homelab-manager-skill/issues/290))
+
+### Fixed
+- **`zabbix_api.py plan` without `--admin` no longer crashes.** With `manage_access` on, it notes the users and
+  roles it skipped. ([#293](https://github.com/mhaluska/homelab-manager-skill/issues/293))
+- **`hm_users` entries without `groups` work.** The keys-only `root` entry from `rudder map` no longer fails. ([#295](https://github.com/mhaluska/homelab-manager-skill/issues/295))
+- **`hm_locale` leaves EL hosts with `glibc-all-langpacks` alone.** It no longer installs language packs there. ([#299](https://github.com/mhaluska/homelab-manager-skill/issues/299))
+- **Template paths in the docs.** `hm_files` templates belong in `ansible/playbooks/templates/` and files in
+  `ansible/playbooks/files/`; new repos get the folder. ([#296](https://github.com/mhaluska/homelab-manager-skill/issues/296))
+- **The commit hook accepts `os.environ["X"]`.** It is a reference, not a literal secret. ([#301](https://github.com/mhaluska/homelab-manager-skill/issues/301))
+
+### Upgrading
+- `upgrade_notes.py` offers, each with your yes: the `ansible_host` attribute in your environments' tofu files,
+  the `rudder-rw` token and decommission playbook for a Rudder migration, a `discover` run that records the
+  autoregistration actions, and switching your HostMetadata pattern to `{os_tag}`.
+- The next `zabbix-agent2.yml` run adds a pattern comment to each agent's drop-in, which restarts the agent once.
+
 ## 0.81.0 — 2026-12-08
 
 Moving off Rudder needs far less hand work: the migration understands the techniques a real Rudder setup uses,
