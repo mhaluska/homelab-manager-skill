@@ -10,7 +10,9 @@ local discovery data:
   - discovery/security.json and discovery/updates.json: the given inventory names under `hosts`.
 Each file keeps its JSON layout (indent, sorted keys, \\u escapes), so the diff shows only the removed records.
 It changes nothing else: files that still name the host (host_vars, hosts.yml, tofu tfvars, zabbix/config.yaml,
-docs, OVERVIEW.md) are listed for a decision with the user. --dry-run only lists.
+docs, OVERVIEW.md) are listed for a decision with the user, and so are the public DNS records and the firewalls'
+HAProxy rules and ACME names that still name it (`dns_api.py forget` lists the same and edits the DNS data; GitHub
+issue #313). --dry-run only lists.
 """
 from __future__ import annotations
 
@@ -116,6 +118,25 @@ def references(root: Path, names: set, ips: set) -> list[str]:
     return out
 
 
+def dns_lines(cfg: dict, hosts: list[str]) -> list[str] | None:
+    """The public DNS data and firewall rules that name the hosts (dns_api.py forget; GitHub issue #313): report
+    lines, [] when nothing names them, None when no dns zones are configured."""
+    import dns_api
+    try:
+        s = dns_api.settings(cfg)
+        if not s["zones"]:
+            return None
+        fp = dns_api.forget_plan(cfg, s, hosts)
+    except hmlib.ConfigError as e:
+        return [f"Public DNS not checked: {e}"]
+    if not fp["zones"] and not fp["firewall"] and not fp["other"]:
+        return []
+    out = ["Public DNS and the firewalls still name it (nothing changed):"] + ["  " + x for x in dns_api.forget_lines(fp)]
+    if fp["zones"]:
+        out.append(f"  With the user's yes: dns_api.py forget {' '.join(hosts)} --write, then plan and apply each zone.")
+    return out
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -158,7 +179,11 @@ def main(argv: list[str]) -> int:
     if refs:
         print("Still named here (decide with the user; nothing changed):\n  " + "\n  ".join(refs[:60])
               + (f"\n  … and {len(refs) - 60} more" if len(refs) > 60 else ""))
-    print("Also: its Zabbix host (zbx_sync.py plan shows it), DNS records and backups are outside these files.")
+    dns = dns_lines(cfg, a.hosts)
+    if dns:
+        print("\n".join(dns))
+    print("Also: its Zabbix host (zbx_sync.py plan shows it) and backups are outside these files"
+          + ("." if dns is not None else "; public DNS too (no dns zones in homelab.yaml)."))
     return 0
 
 
