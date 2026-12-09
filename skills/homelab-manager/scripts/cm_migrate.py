@@ -956,19 +956,42 @@ def restore_command(path: str) -> str:
     return RESTORE_CMD.format(path=shlex.quote(path))
 
 
+def class_groups(hosts: list[str], classes: list[str], plan: dict) -> list[tuple[list[str], list[str]]]:
+    """[(hosts, classes)]: the batch's hosts grouped by the classes they hand over (the asked ones they have from
+    Rudder), so `--tags` names only classes every host of the group owns: config.yml refuses a tag a host doesn't
+    own (GitHub issue #311). Hosts with none of them come last with []."""
+    groups: dict[tuple, list[str]] = {}
+    for h in hosts:
+        have = set((plan.get(h) or {}).get("classes", {}))
+        mine = [c for c in classes if c in have] if classes else sorted(have, key=cmlib.CLASSES.index)
+        groups.setdefault(tuple(mine), []).append(h)
+    return sorted(((hs, list(cs)) for cs, hs in groups.items()), key=lambda g: (not g[1], hosts.index(g[0][0])))
+
+
 def handover(hosts: list[str], classes: list[str], plan: dict) -> list[str]:
     """The approved steps of one batch."""
     classes = classes or sorted({c for h in hosts for c in (plan.get(h) or {}).get("classes", {})},
                                 key=cmlib.CLASSES.index)
+    groups = class_groups(hosts, classes, plan)
+    work = [g for g in groups if g[1]]
+    mixed = len(groups) > 1
     names = sorted({n for h in hosts for c in classes for n in (plan.get(h) or {}).get("classes", {}).get(c, [])})
-    hl, cl = ",".join(hosts), ",".join(classes)
+    hl = ",".join(hosts)
     hosts_args = " ".join(f"--host {shlex.quote(h)}" for h in hosts)
     rest = sorted({c for h in hosts for c in (plan.get(h) or {}).get("classes", {})} - set(classes),
                   key=cmlib.CLASSES.index)
-    dropins = sorted({(x["path"], x["override"]) for h in hosts for x in (plan.get(h) or {}).get("dropins", [])}
-                     ) if "files" in classes else []
-    steps = [
-        f"# Handover of {', '.join(classes) or 'nothing'} on {', '.join(hosts)}", "",
+    files_hosts = [h for hs, cs in work if "files" in cs for h in hs]
+    dropins = sorted({(x["path"], x["override"]) for h in files_hosts for x in (plan.get(h) or {}).get("dropins", [])})
+    dropin_hosts = {d: ",".join(h for h in files_hosts if any((x["path"], x["override"]) == d
+                                                              for x in (plan.get(h) or {}).get("dropins", [])))
+                    for d in dropins}
+    steps = [f"# Handover of {', '.join(classes) or 'nothing'} on {', '.join(hosts)}", ""]
+    if mixed:
+        steps += ["The hosts don't share the same classes, so steps 3–5 go once per group (config.yml refuses a "
+                  "--tags class a host doesn't own):"]
+        steps += [f"- {', '.join(hs)}: {', '.join(cs) if cs else 'none of these classes from Rudder (left out)'}"
+                  for hs, cs in groups] + [""]
+    steps += [
         "Each step changes something: show it and wait for the user's yes before the next.", "",
         f"1. Parity: `config_plan.py --parity -l {hl}`, then `cm_migrate.py rudder parity --host ...`: every line "
         "must say ready.",
@@ -980,20 +1003,22 @@ def handover(hosts: list[str], classes: list[str], plan: dict) -> list[str]:
         + (f" The exclusion takes the hosts out of every rule, also for {', '.join(rest)}, which stay with Rudder "
            "in this batch: hand them over too, or instead set only these directives to audit and then disable them "
            "in the Rudder web interface." if rest else ""),
-        f"3. ansible/ownership.yml: under hosts:, set {', '.join(f'{c}: skill' for c in classes)} for "
-        f"{', '.join(hosts)}; commit.",
+        "3. ansible/ownership.yml: under hosts:, set "
+        + "; ".join(f"{', '.join(f'{c}: skill' for c in cs)} for {', '.join(hs)}" for hs, cs in work) + "; commit.",
     ]
     if dropins:
         steps.append("3a. Full files back to the distribution's version (the overrides from `cm_migrate.py rudder "
                      "dropins` are in the data by now; Rudder's copy stays as <file>.rudder), one host first: "
-                     + "; ".join(f"`ansible {hl} -b -m ansible.builtin.shell -a {shlex.quote(restore_command(p))}`"
-                                 f" ({p}{' → ' + o if o else ''})" for p, o in dropins)
+                     + "; ".join(f"`ansible {dropin_hosts[(p, o)]} -b -m ansible.builtin.shell -a "
+                                 f"{shlex.quote(restore_command(p))}` ({p}{' → ' + o if o else ''})"
+                                 for p, o in dropins)
                      + ". Then check what the file is for still works (vim, sshd -t)." )
+    plans = [f"`config_plan.py -l {','.join(hs)} --tags {','.join(cs)}`" for hs, cs in work]
+    applies = [f"`ansible-playbook playbooks/config.yml -l {','.join(hs)} --tags {','.join(cs)}`" for hs, cs in work]
     steps += [
-        f"4. Plan: `config_plan.py -l {hl} --tags {cl}` must show no changes (or only the ones agreed"
+        f"4. Plan: {'; '.join(plans) or '–'} must show no changes (or only the ones agreed"
         + (", such as the new override files" if dropins else "") + ").",
-        f"5. Apply: `ansible-playbook playbooks/config.yml -l {hl} --tags {cl}` (one host first), then "
-        "`config_plan.py -l ...` again: compliant.",
+        f"5. Apply: {'; '.join(applies) or '–'} (one host first), then `config_plan.py -l ...` again: compliant.",
         "6. When Rudder manages nothing more on a host (every class handed over): "
         f"`with_secrets.py rudder-ro -- python3 cm_migrate.py rudder decommission {hosts_args}` checks it and "
         "runs playbooks/rudder-decommission.yml in check mode; then under `with_secrets.py rudder-rw --` with "

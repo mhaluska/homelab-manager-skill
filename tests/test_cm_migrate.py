@@ -465,6 +465,29 @@ class DropinTests(unittest.TestCase):
         self.assertNotIn("3a.", "\n".join(cm.handover(["web1"], ["packages"], plan)))
         self.assertIn("p='/etc/a b'", cm.restore_command("/etc/a b"))
 
+    def test_handover_of_a_mixed_batch_goes_per_class_set(self):  # GitHub issue #311
+        el = {"classes": {"users": ["u"], "packages": ["p"], "locale": ["l"], "files": ["f"]},
+              "dropins": [{"path": "/etc/vimrc", "override": "/etc/vimrc.local", "content": "x", "hook": "",
+                           "directive": "v"}]}
+        deb = {"classes": {"users": ["u"], "packages": ["p2"], "files": ["f2"]}, "dropins": []}
+        plan = {"el1": el, "el2": el, "deb1": deb, "other": {"classes": {"time": ["t"]}}}
+        steps = "\n".join(cm.handover(["el1", "deb1", "el2"], [], plan))
+        self.assertIn("- el1, el2: users, packages, locale, files", steps)
+        self.assertIn("- deb1: users, packages, files", steps)
+        self.assertIn("`config_plan.py -l el1,el2 --tags users,packages,locale,files`", steps)
+        self.assertIn("`config_plan.py -l deb1 --tags users,packages,files`", steps)
+        self.assertIn("`ansible-playbook playbooks/config.yml -l deb1 --tags users,packages,files`", steps)
+        self.assertNotIn("deb1 --tags users,packages,locale", steps)
+        self.assertIn("`ansible el1,el2 -b -m ansible.builtin.shell", steps)       # vimrc only where Rudder had it
+        self.assertIn("set users: skill, packages: skill, locale: skill, files: skill for el1, el2; users: skill",
+                      steps)
+        steps = "\n".join(cm.handover(["el1", "other"], ["locale"], plan))       # asked classes a host lacks
+        self.assertIn("- other: none of these classes from Rudder (left out)", steps)
+        self.assertIn("`config_plan.py -l el1 --tags locale`", steps)
+        one = "\n".join(cm.handover(["el1", "el2"], [], plan))                    # one class set: as before
+        self.assertNotIn("once per group", one)
+        self.assertIn("`config_plan.py -l el1,el2 --tags users,packages,locale,files`", one)
+
 
 class SourcePathTests(unittest.TestCase):
     """hm_files sources live next to config.yml (GitHub issue #296): ansible/playbooks/templates/ and
