@@ -194,6 +194,35 @@ class FindingTests(unittest.TestCase):
         self.assertIn("never tries a password", text["zabbix-admin-user-enabled"])
         self.assertNotIn("zabbix-standard-release", k)
 
+    def test_snmpv3_des_and_md5(self):   # GitHub issue #306: EL9's net-snmp has no DES
+        des = {"type": "2", "ip": "10.0.0.7", "details": {"version": "3", "securityname": "mon", "securitylevel": "2",
+                                                          "authprotocol": "0", "privprotocol": "0",
+                                                          "authpassphrase": "pw-auth-x9", "privpassphrase": "pw-priv-x9"}}
+        self.assertEqual(zbxlib.snmp_protocols(des), {"version": "3", "securitylevel": "2", "authprotocol": "0",
+                                                      "privprotocol": "0"})
+        self.assertEqual(zbxlib.snmp_protocols({"type": "2", "details": {"version": "2", "community": "public"}}),
+                         {"version": "2"})
+        summary = zbxlib.host_summary({"hostid": "1", "host": "nas", "interfaces": [des]})
+        self.assertNotIn("pw-", json.dumps(summary))
+        self.assertNotIn("mon", json.dumps(summary["interfaces"]))
+        self.assertEqual(summary["interfaces"][0]["snmp"]["privprotocol"], "0")
+        hosts = [dict(h) for h in ZHOSTS]
+        hosts[0] = {**hosts[0], "proxyid": "7", "interfaces": hosts[0]["interfaces"] + [des]}
+        ro = {**RO, "host.get": hosts,
+              "proxy.get": [{"proxyid": "7", "name": "px1", "operating_mode": "0", "tls_accept": "2"}]}
+        d = zbx_audit.collect(FakeClient(ro), CFG, INV, None, now=NOW, tls=fake_tls)
+        web = next(h for h in d["hosts"] if h["name"] == "web1")
+        self.assertEqual(web["poller"], "proxy px1")
+        self.assertNotIn("pw-", json.dumps(d))
+        found = {(k, w): t for k, _, t, w in sa.zabbix_findings(d, now=NOW)}
+        self.assertIn(("zabbix-snmp-des", "web1"), found)
+        self.assertIn("polled by proxy px1", found[("zabbix-snmp-des", "web1")])
+        self.assertIn(("zabbix-snmp-md5", "web1"), found)
+        aes = {**des, "details": {**des["details"], "authprotocol": "1", "privprotocol": "1"}}
+        hosts[0]["interfaces"] = [hosts[0]["interfaces"][0], aes]
+        d = zbx_audit.collect(FakeClient(ro), CFG, INV, None, now=NOW, tls=fake_tls)
+        self.assertFalse({"zabbix-snmp-des", "zabbix-snmp-md5"} & set(keys(sa.zabbix_findings(d, now=NOW))))
+
     def test_versions_and_frontend(self):
         k = keys(sa.zabbix_findings({"version": "7.4.2", "line": "7.4", "supported": True, "lts": False,
                                      "frontend": {"scheme": "http"}}))

@@ -215,8 +215,9 @@ def discover(c: zbxlib.Client, cfg: dict, inv: dict[str, dict]) -> dict:
         "maintenances": [{"name": hmlib.clean(x["name"], 128), "until": int(x.get("active_till") or 0),
                           "hosts": len(x.get("hosts") or []), "groups": [g["name"] for g in x.get("hostgroups") or []],
                           "ours": str(x["name"]).startswith(MAINT_PREFIX)} for x in maint],
-        "proxies": [{"name": hmlib.clean(p["name"], 128), "lastaccess": int(p.get("lastaccess") or 0),
-                     "version": p.get("version") or ""} for p in proxies],
+        "proxies": [{"name": hmlib.clean(p["name"], 128), "proxyid": str(p.get("proxyid") or ""),
+                     "lastaccess": int(p.get("lastaccess") or 0), "version": p.get("version") or ""}
+                    for p in proxies],
         "autoregistration": zbxlib.read_autoregistration(c),
     }
 

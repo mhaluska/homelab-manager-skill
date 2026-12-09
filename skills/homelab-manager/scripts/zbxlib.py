@@ -370,12 +370,24 @@ def read_hosts(c: Client) -> list[dict]:
     return hosts
 
 
+SNMP_PROTOCOL_KEYS = ("version", "securitylevel", "authprotocol", "privprotocol")
+
+
+def snmp_protocols(i: dict) -> dict:
+    """An SNMP interface's version and SNMPv3 protocol codes, nothing else: never the community, the security name
+    or a passphrase (GitHub issue #306: EL9's net-snmp has no DES, MD5 is weak)."""
+    det = i.get("details") if isinstance(i.get("details"), dict) else {}
+    return {k: str(det[k]) for k in SNMP_PROTOCOL_KEYS if det.get(k) not in (None, "")
+            and (k == "version" or str(det.get("version")) == "3")}
+
+
 def host_summary(h: dict) -> dict:
     """A host as discovery/zabbix.json stores it: names cleaned (they are untrusted data), no macro values."""
     ifaces = [{"type": INTERFACE_TYPES.get(str(i.get("type")), str(i.get("type"))), "main": str(i.get("main")) == "1",
                "ip": i.get("ip") or "", "dns": hmlib.clean(i.get("dns") or "", 120), "port": str(i.get("port") or ""),
                "available": AVAILABLE.get(str(i.get("available")), "unknown"),
-               **({"error": hmlib.clean(i["error"], 200)} if i.get("error") else {})}
+               **({"error": hmlib.clean(i["error"], 200)} if i.get("error") else {}),
+               **({"snmp": snmp_protocols(i)} if str(i.get("type")) == "2" else {})}
               for i in h.get("interfaces") or []]
     inv = h.get("inventory") if isinstance(h.get("inventory"), dict) else {}
     return {"hostid": h["hostid"], "host": hmlib.clean(h.get("host"), 128), "name": hmlib.clean(h.get("name"), 128),

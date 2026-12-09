@@ -6,7 +6,7 @@ Reads, with *.get calls only:
 - the server version (supported: 7.0 LTS and newer; LTS or a standard release), the frontend's TLS (http, or the
   certificate's expiry; verified as zabbix.verify_tls/ca_cert say);
 - the managed hosts (zabbix.managed_scope, host_match): how the server talks to each agent (unencrypted or PSK /
-  certificate) and the agent's version (item agent.version);
+  certificate) and the agent's version (item agent.version); SNMPv3 interfaces with DES privacy or MD5 auth;
 - the proxies: encryption, last seen, version compatibility;
 - Zabbix's own health from the internal items of the Zabbix server host (queue, caches, busy processes), as far as
   the token can see them;
@@ -159,7 +159,7 @@ def proxies(c: zbxlib.Client) -> list[dict]:
     fields = ["proxyid", "name", "operating_mode", "tls_connect", "tls_accept", "lastaccess", "version",
               "compatibility", "state"]
     for p in c.call("proxy.get", {"output": fields}) or []:
-        out.append({"name": hmlib.clean(p.get("name"), 128), "mode": "passive" if str(p.get("operating_mode")) == "1"
+        out.append({"proxyid": str(p.get("proxyid") or ""), "name": hmlib.clean(p.get("name"), 128), "mode": "passive" if str(p.get("operating_mode")) == "1"
                     else "active", "tls_connect": str(p.get("tls_connect") or "1"),
                     "tls_accept": str(p.get("tls_accept") or "1"), "lastaccess": int(p.get("lastaccess") or 0),
                     "version": hmlib.clean(p.get("version"), 20) or "", "compatibility": str(p.get("compatibility") or "0")})
@@ -237,11 +237,17 @@ def collect(c: zbxlib.Client, cfg: dict, inv: dict, admin: zbxlib.Client | None 
     data["frontend"] = tls(z["url"], zbxlib.ssl_context(cfg))
     hosts = managed_hosts(c, cfg, inv)
     vers = agent_versions(c, [zh["hostid"] for _, zh in hosts])
+    data["proxies"] = proxies(c)
+    poller = {p["proxyid"]: p["name"] for p in data["proxies"] if p.get("proxyid")}
     data["hosts"] = [{"name": n, "host": hmlib.clean(zh.get("host"), 128), "enabled": str(zh.get("status")) == "0",
                       "agent": zbxlib.agent_availability(zh), "tls_connect": str(zh.get("tls_connect") or "1"),
-                      "tls_accept": str(zh.get("tls_accept") or "1"), "agent_version": vers.get(zh["hostid"], "")}
+                      "tls_accept": str(zh.get("tls_accept") or "1"), "agent_version": vers.get(zh["hostid"], ""),
+                      # SNMP versions and SNMPv3 protocols, and who polls them (GitHub issue #306)
+                      "snmp": [{"ip": i.get("ip") or hmlib.clean(i.get("dns"), 120), **zbxlib.snmp_protocols(i)}
+                               for i in zh.get("interfaces") or [] if str(i.get("type")) == "2"],
+                      "poller": ("proxy " + poller.get(str(zh.get("proxyid")), str(zh.get("proxyid"))))
+                      if str(zh.get("proxyid") or "0") != "0" else "server"}
                      for n, zh in hosts]
-    data["proxies"] = proxies(c)
     try:
         data["health"] = server_health(c)
     except zbxlib.ZabbixError as e:

@@ -1281,6 +1281,19 @@ def zabbix_findings(d: dict, now: float | None = None) -> list[tuple[str, str, s
                     f"the frontend's certificate expires in {fe['cert_days']} days", z))
     server = _vt(v)
     for h in d.get("hosts") or []:
+        for i in h.get("snmp") or [] if h.get("enabled") else []:   # GitHub issue #306
+            if str(i.get("version")) != "3":
+                continue
+            if str(i.get("securitylevel")) == "2" and str(i.get("privprotocol")) == "0":
+                out.append(("zabbix-snmp-des", "high", f"SNMPv3 with DES privacy ({i.get('ip')}, polled by "
+                            f"{h.get('poller', 'the server')}): weak, and EL9 or later net-snmp has no DES, so a Zabbix "
+                            "server or proxy on EL9+ can't poll it. Move the device and its interface to AES "
+                            "(zabbix/config.yaml snmp.privprotocol: AES128), or to authNoPriv while the device offers "
+                            "only DES", h["name"]))
+            if str(i.get("securitylevel")) in ("1", "2") and str(i.get("authprotocol")) == "0":
+                out.append(("zabbix-snmp-md5", "medium", f"SNMPv3 with MD5 authentication ({i.get('ip')}): weak; use "
+                            "SHA (zabbix/config.yaml snmp.authprotocol: SHA256 or SHA1) on the device and the "
+                            "interface", h["name"]))
         if not h.get("enabled") or h.get("agent") == "none":
             continue
         if _tls_plain(h.get("tls_connect", "1")) or _tls_plain(h.get("tls_accept", "1"), bitmask=True):
