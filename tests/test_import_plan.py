@@ -510,8 +510,8 @@ class ImportPlanTests(unittest.TestCase):
         self.assertNotIn("efi_disk", old)
         blocked = out[out.index("Not importable"):]
         self.assertIn('VM 173 rawid: hostpci0 passes a raw PCI device (0000:02:00.0): the modules take only resource '
-                      'mappings (a raw ID needs root@pam). The user creates one in Proxmox (Datacenter → Resource '
-                      'Mappings → PCI Devices), switches hostpci0 to it and takes a new snapshot '
+                      'mappings (a raw ID needs root@pam). `pve_pci_mapping.py plan 173` prints the steps that '
+                      'switch hostpci0 to a mapping (the user runs them), then take a new snapshot '
                       '(references/proxmox.md "PCI passthrough")', blocked)
         self.assertNotIn("UEFI", blocked)
         self.assertIn("VM 174 gappci: PCI devices hostpci0, hostpci2 have a gap", blocked)

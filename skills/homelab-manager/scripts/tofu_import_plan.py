@@ -589,9 +589,9 @@ def pci_devices(e: Entry, conf: dict):
         first, o = options(conf[k])
         if not o.get("mapping"):
             e.blockers.append(f"{k} passes a raw PCI device ({o.get('host') or first}): the modules take only "
-                              "resource mappings (a raw ID needs root@pam). The user creates one in Proxmox "
-                              f"(Datacenter → Resource Mappings → PCI Devices), switches {k} to it and takes a new "
-                              "snapshot (references/proxmox.md \"PCI passthrough\")")
+                              "resource mappings (a raw ID needs root@pam). `pve_pci_mapping.py plan "
+                              f"{e.g['vmid']}` prints the steps that switch {k} to a mapping (the user runs them), "
+                              "then take a new snapshot (references/proxmox.md \"PCI passthrough\")")
             continue
         if o.get("mdev"):
             e.blockers.append(f"{k} mediated device {o['mdev']}: the module has none")
