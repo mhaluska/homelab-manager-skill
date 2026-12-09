@@ -257,7 +257,9 @@ For guests listed as "Not managed by OpenTofu" in the drift report:
    }
    ```
    (LXC: `module.lxc["name"].proxmox_virtual_environment_container.this`.)
-3. `tofu fmt`, then plan (the read-only token is enough). The goal is `N to import, 0 to add, 0 to destroy` and **no
+3. `tofu fmt homelab.auto.tfvars imports.tf` (only the files the import wrote; a `variables.tf` whose site defaults
+   were changed by hand is a locally edited file that `--sync-managed` leaves alone, so reformatting it is the
+   user's call), then plan (the read-only token is enough). The goal is `N to import, 0 to add, 0 to destroy` and **no
    replace**; each guest's updates must be the listed ones plus the tag `tofu`, the default description where it has
    none, and import noise that sets nothing on Proxmox (`vm_id`, `timeout_start`, `migrate`). Anything else: fix the
    entry (opentofu.md "Entry attributes") and plan again. Check the `ansible_hosts` output change too: each
