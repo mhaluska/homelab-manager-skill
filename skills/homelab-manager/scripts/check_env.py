@@ -5,6 +5,8 @@
                               + the skill's Proxmox tokens without an expiry or expiring soon (read-only token)
                               + whether the repo is ahead of or behind its upstream (git.auto_push)
                               + Ansible targets whose Python the installed ansible-core can't use
+                              + a remote OpenTofu state (s3, GitLab http): the state secret, the GitLab token's
+                                scope and role, the newest local copy against the remote serial (read-only)
                               + macOS Local Network access of the app this runs in (read from its setting)
     check_env.py --keychain   also run a keychain self-test (write, read, delete a dummy item)
     check_env.py --json       machine-readable output
@@ -164,8 +166,10 @@ def check_config_and_secrets():
     for name, entry in (cfg.get("secrets") or {}).items():
         if not isinstance(entry, dict) or not entry.get("service"):
             continue
-        if entry.get("kind") == "s3_credentials" and hmlib.get(cfg, "opentofu.state_backend", "local") != "s3":
-            continue  # only needed for the S3 state backend
+        backend = hmlib.get(cfg, "opentofu.state_backend", "local")
+        if (entry.get("kind") == "s3_credentials" and backend != "s3") or \
+                (entry.get("kind") == "http_credentials" and backend != "http"):
+            continue  # only needed for that remote state backend
         service, account = entry["service"], entry.get("account") or os.environ.get("USER")
         rc, _, _ = run(["/usr/bin/security", "find-generic-password", "-a", account, "-s", service], timeout=10)
         if rc != 0:
@@ -188,6 +192,7 @@ def check_config_and_secrets():
 SECRET_FORMATS = {"proxmox_token": (r"^[^@\s]+@[^!\s]+![^=\s]+=\S+$", "user@realm!tokenid=secret"),
                   "pbs_token": (r"^[^@\s]+@[^!\s]+![^:=\s]+[:=]\S+$", "user@realm!tokenid:secret"),
                   "s3_credentials": (r"^[^:\s]+:\S+$", "ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+                  "http_credentials": (r"^[^:\s]+:\S+$", "user:token"),
                   "user_password": (r"^[^:\s]+:.+$", "user:password")}
 PROMPT_LIMIT = 128   # the `security add-generic-password … -w` prompt keeps at most this many characters
 TRUNCATED_HINT = (" — exactly the keychain prompt's limit: a longer value typed or pasted into that prompt was cut; "
@@ -676,6 +681,231 @@ def check_tofu_defaults(cfg):
     return out
 
 
+GITLAB_MAINTAINER = 40   # GitLab access level that may write and lock a managed OpenTofu state
+
+
+def _http_get(url: str, headers: dict, ctx: ssl.SSLContext, timeout: float = 10) -> tuple[int, bytes]:
+    """(status, body) of a GET; an HTTP error status is returned, not raised. OSError when unreachable."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        e.close()
+        return e.code, b""
+    except urllib.error.URLError as e:
+        raise OSError(str(e.reason)) from None
+
+
+def _state_doc(data: bytes) -> dict | None:
+    import tofu_state_copy
+    return tofu_state_copy.state_meta(data)
+
+
+def _pull_s3(cfg, env_dir: Path, secret: str):
+    """`tofu state pull` in an environment initialised for s3, with the state secret's keys: (status, state)."""
+    import with_secrets
+    if not (env_dir / ".terraform" / "terraform.tfstate").is_file():
+        return None
+    env, _ = with_secrets.env_for(cfg, secret)
+    try:
+        r = subprocess.run(["tofu", "state", "pull"], cwd=env_dir, env={**os.environ, **env}, capture_output=True,
+                           timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise OSError(str(e)) from None
+    return r.returncode, r.stdout
+
+
+def gitlab_access(cfg, token: str, get, ctx) -> list[dict]:
+    """The token's scopes (api) and expiry, and its role on the project (Maintainer or higher): read-only GETs."""
+    import tofu_init
+    base = re.sub(r"/projects/[^/]+$", "", tofu_init.gitlab_project_url(cfg))
+    out, hdr = [], {"PRIVATE-TOKEN": token}
+    status, body = get(f"{base}/personal_access_tokens/self", hdr, ctx)
+    if status == 401:
+        return [{"check": "gitlab:token", "ok": False,
+                 "detail": "GitLab rejected the state token (revoked, expired or wrong): create a new one with the api "
+                           "scope and store it with check_env.py --store"}]
+    if status == 200:
+        info = json.loads(body or b"{}")
+        scopes = info.get("scopes") or []
+        if "api" not in scopes:
+            out.append({"check": "gitlab:token", "ok": False,
+                        "detail": f"the state token has scopes {', '.join(scopes) or 'none'}, not api: OpenTofu's "
+                                  "state needs api"})
+        else:
+            exp, note, ok = info.get("expires_at"), "", True
+            if exp:
+                import datetime as dt
+                days = (dt.date.fromisoformat(str(exp)[:10]) - dt.date.today()).days
+                note = f", expires in {days} days" if days >= 0 else ", expired"
+                ok = None if days < TOKEN_EXPIRY_WARN_DAYS else True
+            out.append({"check": "gitlab:token", "ok": ok, "detail": "api scope" + note})
+    else:
+        out.append({"check": "gitlab:token", "ok": None,
+                    "detail": f"scopes not readable (HTTP {status}; not a personal or project access token?)"})
+    status, body = get(tofu_init.gitlab_project_url(cfg), hdr, ctx)
+    if status in (401, 403, 404):
+        out.append({"check": "gitlab:project", "ok": False,
+                    "detail": f"opentofu.gitlab.project not found or not visible to the state token (HTTP {status})"})
+        return out
+    if status != 200:
+        out.append({"check": "gitlab:project", "ok": None, "detail": f"project not readable (HTTP {status})"})
+        return out
+    proj = json.loads(body or b"{}")
+    perms = proj.get("permissions") or {}
+    levels = [((perms.get(k) or {}).get("access_level") or 0) for k in ("project_access", "group_access")]
+    name = hmlib.clean(str(proj.get("path_with_namespace") or "project"), 80)
+    if not any(levels):
+        out.append({"check": "gitlab:project", "ok": None, "detail": f"{name}: the token's role is not shown "
+                    "(an administrator?) — Maintainer or higher is needed to write and lock the state"})
+    elif max(levels) < GITLAB_MAINTAINER:
+        out.append({"check": "gitlab:project", "ok": False,
+                    "detail": f"{name}: the state token's role is below Maintainer (access level {max(levels)}): it "
+                              "can't write or lock the state"})
+    else:
+        out.append({"check": "gitlab:project", "ok": True, "detail": f"{name}: Maintainer or higher"})
+    return out
+
+
+def _copy_status(cfg, env: str, remote: dict, now) -> dict:
+    """The newest local copy (tofu_state_copy.py) against the remote state's serial."""
+    import tofu_state_copy as tsc
+    check, found = f"tofu:state:{env}", tsc.copies(cfg, env)
+    run_it = "run tofu_state_copy.py (under with_secrets.py <state secret>) after every apply"
+    if not found:
+        return {"check": check, "ok": None, "detail": f"remote serial {remote['serial']}, no local copy yet: {run_it}"}
+    new = found[-1]
+    when = f"{tsc.age(new['time'], now)} old"
+    if new["serial"] < remote["serial"]:
+        return {"check": check, "ok": None, "detail": f"the newest local copy (serial {new['serial']}, {when}) is "
+                f"older than the remote state (serial {remote['serial']}): {run_it}"}
+    return {"check": check, "ok": True, "detail": f"remote serial {remote['serial']}; newest local copy serial "
+            f"{new['serial']}, {when} ({len(found)} kept)"}
+
+
+def _fallback_status(cfg, env: str, remote: dict | None) -> dict | None:
+    """A local state file next to a remote backend: left over from a migration, or a fallback (references/opentofu.md
+    "Local fallback") to bring back. Says whether -migrate-state would lose an apply."""
+    import tofu_init
+    try:
+        path = tofu_init.local_path(cfg, env)
+        data = path.read_bytes() if path.is_file() else None
+    except (hmlib.ConfigError, OSError):
+        return None
+    local = _state_doc(data) if data else None
+    if local is None:
+        return None
+    check, rs = f"tofu:fallback:{env}", (remote or {}).get("serial")
+    if remote and remote["lineage"] != local["lineage"]:
+        return {"check": check, "ok": None, "detail": f"local state file {path} is another state than the remote "
+                "one (different lineage): don't migrate it — find out where it comes from"}
+    if rs is not None and rs > local["serial"]:
+        return {"check": check, "ok": None, "detail": f"local state file {path} (serial {local['serial']}) is older "
+                f"than the remote state (serial {rs}): never migrate it back; move it aside"}
+    if rs is not None and rs == local["serial"]:
+        return {"check": check, "ok": None, "detail": f"local state file {path} equals the remote state (serial {rs}): "
+                "left over from a migration or a fallback — move it aside"}
+    return {"check": check, "ok": None, "detail": f"local state file {path} (serial {local['serial']}) is newer than "
+            f"the remote state ({'none' if rs is None else f'serial {rs}'}): after a fallback, bring it back with "
+            "tofu_init.py -- -migrate-state (with a yes)"}
+
+
+def check_tofu_state(cfg, get=None, pull=None, now=None):
+    """A remote state backend (GitHub issue #326): the state secret's kind, for GitLab the token (api scope,
+    Maintainer) and each environment's state; the newest local copy against the remote serial; a local state file
+    left from a fallback. Read-only: GETs and `tofu state pull` (never printed)."""
+    if not cfg or not hmlib.get(cfg, "components.proxmox", True):
+        return []
+    import datetime as dt
+    import tofu_init
+    kind = tofu_init.backend_kind(cfg)
+    if kind not in tofu_init.SECRET_KINDS:
+        return []
+    secret, want = tofu_init.state_secret(cfg), tofu_init.SECRET_KINDS[kind]
+    entry = hmlib.get(cfg, f"secrets.{secret}")
+    if not isinstance(entry, dict) or entry.get("kind") != want:
+        return [{"check": "tofu:state", "ok": False,
+                 "detail": f"opentofu.state_secret is {secret!r}: secrets.{secret} must exist with kind {want} "
+                           f"({'user:token' if kind == 'http' else 'ACCESS_KEY_ID:SECRET_ACCESS_KEY'})"}]
+    try:
+        all_sites = hmlib.sites(cfg)
+    except hmlib.ConfigError:
+        return []
+    root = Path(cfg["_root"]) / "tofu" / "environments"
+    envs = [e for e in dict.fromkeys(hmlib.tofu_env(cfg, s["name"]) for s in all_sites) if (root / e).is_dir()]
+    try:
+        value = hmlib.read_secret(cfg, secret)
+    except hmlib.ConfigError:
+        return []   # check_config_and_secrets reports it
+    now, out, remote = now or dt.datetime.now(dt.timezone.utc), [], {}
+    if kind == "http":
+        get = get or _http_get
+        try:
+            ca = hmlib.get(cfg, "opentofu.gitlab.ca_cert")
+            ca = os.path.expanduser(str(ca)) if ca else None
+            ctx = ssl.create_default_context(cafile=ca)
+            tofu_init.gitlab_project_url(cfg)
+        except (hmlib.ConfigError, OSError, ssl.SSLError) as e:
+            return [{"check": "gitlab", "ok": False, "detail": str(e)}]
+        user, _, token = value.partition(":")
+        try:
+            out += gitlab_access(cfg, token, get, ctx)
+            import base64
+            auth = {"Authorization": "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()}
+            for env in envs:
+                status, body = get(tofu_init.gitlab_state_address(cfg, env), auth, ctx)
+                if status == 200:
+                    doc = _state_doc(body)
+                    if doc is None:
+                        out.append({"check": f"tofu:state:{env}", "ok": None,
+                                    "detail": "GitLab state is no state document: not compared"})
+                    else:
+                        remote[env] = doc
+                elif status in (204, 404):
+                    remote[env] = None
+                    out.append({"check": f"tofu:state:{env}", "ok": None,
+                                "detail": f"no GitLab state {env!r} yet (tofu_init.py, then -migrate-state or a first apply)"})
+                else:
+                    out.append({"check": f"tofu:state:{env}", "ok": False,
+                                "detail": f"GitLab state {env!r} not readable (HTTP {status})"})
+        except ssl.SSLCertVerificationError as e:
+            return out + [{"check": "gitlab", "ok": None,
+                           "detail": f"TLS: {e.verify_message or e} — Python does not read the macOS keychain: set "
+                                     "opentofu.gitlab.ca_cert to the CA's PEM file to check from here"}]
+        except (OSError, ValueError) as e:
+            return out + [{"check": "gitlab", "ok": None,
+                           "detail": f"not reachable or not readable from here ({e}): the state and its local copies "
+                                     "not compared"}]
+    else:
+        pull = pull or (lambda env_dir: _pull_s3(cfg, env_dir, secret))
+        for env in envs:
+            try:
+                r = pull(root / env)
+            except (OSError, hmlib.ConfigError) as e:
+                out.append({"check": f"tofu:state:{env}", "ok": None, "detail": f"remote state not read ({e})"})
+                continue
+            if r is None:
+                out.append({"check": f"tofu:state:{env}", "ok": None,
+                            "detail": "not initialised (tofu_init.py): remote state and local copies not compared"})
+            elif r[0] != 0:
+                out.append({"check": f"tofu:state:{env}", "ok": None,
+                            "detail": f"`tofu state pull` failed (exit {r[0]}): the bucket not reachable from here?"})
+            else:
+                remote[env] = _state_doc(r[1]) if r[1].strip() else None
+    for env in envs:
+        if env not in remote:
+            continue
+        if remote[env]:
+            out.append(_copy_status(cfg, env, remote[env], now))
+        fb = _fallback_status(cfg, env, remote[env])
+        if fb:
+            out.append(fb)
+    return out
+
+
 # Targets need a Python that the controller's ansible-core still supports. EL8 ships Python 3.6, which
 # ansible-core 2.17 dropped: such hosts need e.g. python3.12 from AppStream and ansible_python_interpreter.
 EL8_GROUP = re.compile(r"^(el|rhel|rocky|alma|almalinux|centos|centos_?stream|ol|oracle|oraclelinux)_?8$", re.I)
@@ -863,7 +1093,7 @@ def main(argv):
     if "--keychain" in argv:
         results += check_keychain_selftest()
     results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_token_privileges(cfg)
-                + check_tofu_sites(cfg) + check_tofu_defaults(cfg)
+                + check_tofu_sites(cfg) + check_tofu_defaults(cfg) + check_tofu_state(cfg)
                 + check_ansible_targets(cfg)
                 + check_site_ambiguity(cfg)
                 + check_zabbix(cfg)
