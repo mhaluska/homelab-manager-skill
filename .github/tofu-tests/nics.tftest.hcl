@@ -312,3 +312,30 @@ run "bad_module_nics" {
   }
   expect_failures = [var.extra_nics]
 }
+
+# The guest agent's addresses (GitHub issue #323): the ipv4 output skips loopback and link-local (APIPA) ones, in the
+# agent's order, as tofu_import_plan.py computes it.
+run "vm_agent_address_skips_link_local" {
+  command = apply
+  module {
+    source = "../../modules/proxmox-vm"
+  }
+  override_resource {
+    target = proxmox_virtual_environment_vm.this
+    values = { ipv4_addresses = [["127.0.0.1"], ["169.254.3.4", "192.0.2.50"], ["192.0.2.60"]] }
+  }
+  variables {
+    name            = "win01"
+    node            = "pve1"
+    vm_id           = 104
+    template_vm_id  = 9050
+    datastore       = "local-zfs"
+    bridge          = "vmbr0"
+    admin_user      = "admin"
+    ssh_public_keys = []
+  }
+  assert {
+    condition     = output.ipv4 == "192.0.2.50"
+    error_message = "ipv4 output must skip 127.* and 169.254.* agent addresses"
+  }
+}
