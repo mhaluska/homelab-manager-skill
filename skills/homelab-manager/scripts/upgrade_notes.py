@@ -122,6 +122,9 @@ def _check(note: dict, cfg: dict, root: Path, replaced: frozenset = frozenset())
         return False, ph
     if w.get("config_set") and hmlib.config_value(cfg, w["config_set"]) in (None, "", [], {}):
         return False, ph
+    for key, want in (w.get("config_equals") or {}).items():   # the setting has one of these values
+        if hmlib.config_value(cfg, key) not in (want if isinstance(want, list) else [want]):
+            return False, ph
     if w.get("file_lacks"):   # any of the files exists and lacks its text
         lacking = [(rel, f) for rel, text in _pairs(w["file_lacks"]) for f in _envs(root, rel) if f not in replaced
                    and (root / f).is_file() and text not in (root / f).read_text(errors="replace")]

@@ -816,6 +816,14 @@ class UpgradeNotesTests(unittest.TestCase):
         shutil.copy(envs / "home/backup-jobs.tf", envs / "offsite/backup-jobs.tf")
         self.assertNotIn("tofu-backup-jobs-file", ids())
 
+    def test_config_equals_reads_the_setting_not_a_comment(self):   # tofu-state-copies offered for local state
+        subprocess.run(["yq", "-i", '.upgrades.reviewed = "0.84.0" | .opentofu.state_backend = "local" | '
+                        '.opentofu.state_backend line_comment = "only for state_backend: s3"', str(self.cfg)], check=True)
+        ids = lambda: [n["id"] for n in json.loads(run("upgrade_notes.py", "--json", cwd=self.d).stdout)]
+        self.assertNotIn("tofu-state-copies", ids())
+        subprocess.run(["yq", "-i", '.opentofu.state_backend = "s3"', str(self.cfg)], check=True)
+        self.assertIn("tofu-state-copies", ids())
+
     def test_notes_file_is_well_formed(self):
         notes = json.loads((SCRIPTS.parent / "assets/upgrade-notes.json").read_text())["notes"]
         have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
@@ -827,7 +835,7 @@ class UpgradeNotesTests(unittest.TestCase):
             self.assertIn(n["kind"], upgrade_notes.KIND_LABEL)
             self.assertLessEqual(upgrade_notes.vtuple(n["version"]), upgrade_notes.vtuple(have))
             self.assertIn(f"## {n['version']} ", changelog)
-            self.assertTrue(set(n["when"]) <= {"component", "config_empty", "config_set", "file_lacks", "file_has", "file_missing",
+            self.assertTrue(set(n["when"]) <= {"component", "config_empty", "config_set", "config_equals", "file_lacks", "file_has", "file_missing",
                                                "vmids_outside_ranges", "agent_ips_unread", "default_site_implicit", "multi_site",
                                                "mentions", "files_match"}, n["id"])
             if "after_replace" in n:      # only a note a file replacement can settle has a leftover step
