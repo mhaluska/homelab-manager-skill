@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+OpenTofu state can now live in your GitLab, with a local copy after every change, and importing existing guests
+got safer: containers with passed-through devices or custom uid/gid mappings, and sites with their own defaults.
+
+### New
+- **OpenTofu state in GitLab.** Set `opentofu.state_backend: http` with `opentofu.gitlab.url` and `project`. Each
+  environment gets its own GitLab-managed state with locking and version history. `tofu_init.py` sets it up from a
+  `user:token` keychain item (kind `http_credentials`); `check_env.py` checks the token's scope and role. ([#326](https://github.com/mhaluska/homelab-manager-skill/issues/326))
+- **A local copy of a remote state after every apply.** `tofu_state_copy.py` copies an S3 or GitLab state to the
+  Mac without showing it and keeps the newest `opentofu.state_copies` (default 10); `check_env.py` warns when the
+  copy falls behind. `references/opentofu.md` shows how to work from a copy while the remote is down. ([#326](https://github.com/mhaluska/homelab-manager-skill/issues/326))
+- **Containers with passed-through devices can be managed and imported.** `containers` entries take
+  `device_passthroughs` (dev0, dev1, … in order), such as `/dev/dri/renderD128` for transcoding, and
+  `tofu_import_plan.py` copies them. Only root@pam may add or change one: use `pct set`, then copy it into the
+  entry. ([#319](https://github.com/mhaluska/homelab-manager-skill/issues/319))
+- **Custom uid/gid mappings stay in place.** `containers` entries take `idmaps`, so OpenTofu no longer removes a
+  container's `lxc.idmap` lines. The token can't see them, so the import plan reminds you to copy them from
+  `/etc/pve/lxc/<vmid>.conf`; a plan that removes an idmap or a device is never applied. ([#320](https://github.com/mhaluska/homelab-manager-skill/issues/320))
+- **Exact steps from a raw PCI ID to a resource mapping.** `pve_pci_mapping.py plan <vm>` reads the VM and its
+  node's PCI devices with the read-only token and prints the mapping, the `Mapping.Use` grant and the `qm set`
+  steps with your passthrough options kept. You run them; then the VM can be imported. ([#318](https://github.com/mhaluska/homelab-manager-skill/issues/318))
+
+### Improved
+- **NUMA advice for large VMs.** The Proxmox snapshot records each node's CPU sockets. A new VM larger than one
+  host socket gets `numa = true` and a matching sockets × cores split; small VMs stay at one socket. The drift
+  report lists VMs that outgrow a socket without NUMA, as information. ([#324](https://github.com/mhaluska/homelab-manager-skill/issues/324))
+- **The import step formats only what it wrote.** It runs `tofu fmt homelab.auto.tfvars imports.tf`, so a
+  `variables.tf` whose defaults you edited stays as you left it. ([#316](https://github.com/mhaluska/homelab-manager-skill/issues/316))
+
+### Fixed
+- **Imports respect your own defaults.** When your `variables.tf` changed a default (say `tablet_device = false`
+  or `disk_cache = "writeback"`), `tofu_import_plan.py` now writes the guest's real value where it differs, so the
+  first plan no longer changes a guest marked "imported as is". ([#321](https://github.com/mhaluska/homelab-manager-skill/issues/321))
+- **No link-local `ansible_host`.** The VM module skips 169.254.* addresses from the guest agent, and
+  `tofu_to_inventory.py` warns about a host whose address is link-local or missing. ([#323](https://github.com/mhaluska/homelab-manager-skill/issues/323))
+- **No false CPU drift on multi-socket VMs.** `drift_report.py` compares cores and sockets separately instead of
+  cores per socket with total vCPUs. ([#322](https://github.com/mhaluska/homelab-manager-skill/issues/322))
+- **`forget_host.py` cleans up more.** It also removes the guest from `discovery/containers.json`,
+  `qnap-containers.json` and `compliance.json`, and lists other discovery files that still name it. ([#325](https://github.com/mhaluska/homelab-manager-skill/issues/325))
+- **Fixes for reports sent as comments are credited.** `issues.py fixed --github` counts such a report as fixed when
+  its issue is closed as completed and a maintainer comment links an installed release; `--apply` resolves it. ([#317](https://github.com/mhaluska/homelab-manager-skill/issues/317))
+- **Switching state backends works.** The instructions and `tofu_init.py` now say `-- -migrate-state -force-copy`;
+  without `-force-copy` OpenTofu stopped at its question. ([#326](https://github.com/mhaluska/homelab-manager-skill/issues/326))
+
+### Upgrading
+- `init_repo.py --sync-managed` updates unedited modules and environments itself. Where the `proxmox-lxc` module,
+  an environment's `variables.tf`/`main.tf` or `proxmox-vm/outputs.tf` has local edits, upgrade notes offer the
+  merge. Then check each unprivileged container OpenTofu manages for `lxc.idmap` lines and copy them into `idmaps`.
+- With an S3 state, make the first copy: `with_secrets.py <state secret> -- python3 tofu_state_copy.py` per environment.
+
 ## 0.84.0 — 2026-12-09
 
 Zabbix SNMP interfaces are now fully configurable and are written the way Zabbix 8.0 expects, your own templates can
