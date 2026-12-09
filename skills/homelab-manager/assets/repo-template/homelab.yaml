@@ -107,7 +107,7 @@ templates:                                  # packer_vars.py writes the Packer s
 
 opentofu:
   environment: homelab
-  state_backend: local       # local | s3 — state is never stored in Git
+  state_backend: local       # local | s3 | http (GitLab-managed state) — state is never stored in Git
   local:
     path: ""                 # empty = ~/.local/share/homelab/tofu-state/<site.name>/<environment>.tfstate;
                              # set with several sites: include {env}, e.g. ~/tofu-state/{env}.tfstate
@@ -117,7 +117,11 @@ opentofu:
     key: ""                  # empty = <site.name>/<environment>.tfstate; set with several sites: include {env}
     region: us-east-1        # most self-hosted stores ignore it
     use_path_style: true
-  state_secret: s3-state     # keychain secret with the S3 keys (only for state_backend: s3)
+  gitlab:                    # state_backend: http — one GitLab-managed state per environment, named <environment>
+    url: ""                  # e.g. https://gitlab.home.arpa
+    project: ""              # path (group/homelab-infrastructure) or numeric id; the token needs Maintainer there
+  state_secret: s3-state     # keychain secret of a remote state: S3 keys (s3) or user:token (http, e.g. gitlab-state)
+  state_copies: 10           # remote state: local copies tofu_state_copy.py keeps (next to the local state path)
 
 overview:                    # OVERVIEW.md (overview.py), regenerated after every change
   redact: false              # true for a shared or public repo: mask IPs, MACs, domain and Proxmox hosts
@@ -230,6 +234,7 @@ secrets:
   proxmox-ro:   {service: homelab/proxmox-ro,   kind: proxmox_token}   # user@pve!token=uuid
   proxmox-rw:   {service: homelab/proxmox-rw,   kind: proxmox_token}
   s3-state:     {service: homelab/s3-state,     kind: s3_credentials}  # ACCESS_KEY_ID:SECRET_ACCESS_KEY (S3 state only)
+  # gitlab-state: {service: homelab/gitlab-state, kind: http_credentials} # user:token, api scope (GitLab state only)
   # zabbix-ro:  {service: homelab/zabbix-ro,    kind: env, env: ZABBIX_RO_TOKEN}     # docs/zabbix-api-users.md
   # zabbix-rw:  {service: homelab/zabbix-rw,    kind: env, env: ZABBIX_RW_TOKEN}
   # zabbix-admin: {service: homelab/zabbix-admin, kind: env, env: ZABBIX_ADMIN_TOKEN} # optional, Super admin

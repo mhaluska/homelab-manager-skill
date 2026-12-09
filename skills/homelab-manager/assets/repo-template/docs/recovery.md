@@ -9,7 +9,7 @@ shown first and runs only after your yes; the skill's guard asks for the risky o
 | What | Where it is kept | Checked |
 |---|---|---|
 | This repository | its Git remote (`git.auto_push: true`, or push after each change) | |
-| OpenTofu state | local: `~/.local/share/homelab/tofu-state/` covered by Time Machine; S3: bucket versioning on | |
+| OpenTofu state | local: `~/.local/share/homelab/tofu-state/` covered by Time Machine; S3: bucket versioning on; GitLab: its backups; a remote state: local copies in `tofu-state/<site>/copies/` (`tofu_state_copy.py` after every apply) | |
 | Keychain item values (`secrets:` in homelab.yaml) | a password manager, or "recreate at the source" (Proxmox tokens) | |
 | SSH key for the hosts | a second authorized key kept offline, or the console of each host | |
 | Proxmox `root@pam` login | password manager (needed to create new tokens) | |
@@ -22,7 +22,7 @@ shown first and runs only after your yes; the skill's guard asks for the risky o
 3. A new SSH key (`ssh-keygen -t ed25519`, `ssh-add`); put its public key on the hosts through the offline key or
    the console, then remove the lost Mac's key from every `authorized_keys` (an Ansible run, with your yes).
 4. Rebuild the keychain items ("Rebuilding the keychain items" below).
-5. OpenTofu state: S3 backend → `python3 $HM/scripts/tofu_init.py` finds it; local state → restore
+5. OpenTofu state: S3 or GitLab backend → `python3 $HM/scripts/tofu_init.py` finds it; local state → restore
    `~/.local/share/homelab/tofu-state/` from the Mac's backup, else "A lost OpenTofu state" below.
 6. Check: `check_env.py --keychain`, `proxmox_inventory.py`, `tofu plan` in each environment (expect no changes),
    `ansible-playbook ansible/playbooks/ping.yml`.
@@ -35,7 +35,9 @@ shown first and runs only after your yes; the skill's guard asks for the risky o
 
 The guests still run; OpenTofu just no longer knows it manages them.
 1. Apply nothing: a plan without state wants to create every guest again.
-2. Restore the state if any copy exists: Time Machine (local), an older object version (S3), then `tofu plan`.
+2. Restore the state if any copy exists: Time Machine (local), an older object version (S3), a version in GitLab's
+   state history, a local copy from `tofu_state_copy.py` (the skill's references/opentofu.md "Local fallback"),
+   then `tofu plan`.
 3. Otherwise import each guest again (the skill's references/proxmox.md "Importing existing resources"): an
    `import {}` block per entry
    (`module.vm["<name>"].proxmox_virtual_environment_vm.this` / `module.lxc["<name>"]...container.this`,
