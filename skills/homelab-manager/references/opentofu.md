@@ -93,7 +93,7 @@ an IPv4 gateway on more than one NIC (several default routes).
 ## Running
 
 Always through the secrets wrapper, from the environment directory. `$STATE` = the
-`opentofu.state_secret` when `state_backend: s3`, nothing for local state (SKILL.md §5):
+`opentofu.state_secret` when `state_backend` is `s3` or `http`, nothing for local state (SKILL.md §5):
 ```bash
 W="python3 $HM/scripts/with_secrets.py"
 $W $STATE -- python3 $HM/scripts/tofu_init.py      # once, and after provider/backend changes (local: no $W needed)
@@ -101,8 +101,12 @@ tofu fmt -recursive ../../ && tofu validate        # no secrets needed
 $W proxmox-rw $STATE -- tofu plan -out=plan.tfplan -no-color
 $W proxmox-rw $STATE -- tofu apply plan.tfplan
 rm plan.tfplan
+$W $STATE -- python3 $HM/scripts/tofu_state_copy.py   # remote state only: right after every apply ("Local copies")
 ```
 - `-auto-approve` is denied by the guard. The saved plan is the approval artefact.
+- After an apply with a remote state (`s3`, `http`), always run `tofu_state_copy.py` (with `--site N` for another
+  site's environment), also after a failed apply that changed something. It runs without a prompt; if it fails,
+  say so in the report.
 - Read-only questions (`plan -refresh-only`, `output`, `show`) can use `proxmox-ro`.
 - `.terraform.lock.hcl` is committed; run `tofu init -upgrade` only on purpose, and say so.
 
@@ -117,10 +121,50 @@ State holds resource details (and sometimes cloud-init data), so it never goes i
 - **s3**: any S3-compatible bucket — MinIO, Garage, AWS (`opentofu.s3.*`), locking via a lockfile
   next to the state (`use_lockfile`), credentials `ACCESS_KEY_ID:SECRET_ACCESS_KEY` in the keychain
   (`homelab/s3-state`, kind `s3_credentials`). Turn on bucket versioning so old states can be restored.
-- Switching backend: change `opentofu.state_backend`, then `tofu_init.py -- -migrate-state` — that
-  moves state, so explain it and get a yes first. `tofu_init.py` rewrites `backend.tf` to match.
+- **http** (GitLab-managed state): `opentofu.gitlab.url` (`https://gitlab.example`) and `opentofu.gitlab.project`
+  (path `group/project` or numeric id). One state per environment, named `<env>` (Operate → Terraform states in
+  GitLab), locked by GitLab, with version history and GitLab's backups. Credentials `user:token` in the keychain
+  (`opentofu.state_secret`, e.g. `gitlab-state` → `homelab/gitlab-state`, kind `http_credentials`): a personal or
+  project access token with the `api` scope and the Maintainer role on the project (Developer can't write or lock).
+  `check_env.py` checks the scope, the role and that each state answers; `opentofu.gitlab.ca_cert` (a PEM file)
+  only for that check when the GitLab CA is trusted in the macOS keychain alone (OpenTofu reads the keychain).
+- Switching backend: change `opentofu.state_backend`, then `tofu_init.py -- -migrate-state -force-copy`
+  (`-force-copy` answers OpenTofu's copy question, which `-input=false` can't ask) — that moves state and
+  overwrites what the new backend holds, so explain it and get a yes first. `tofu_init.py` rewrites `backend.tf`.
+  Then `tofu plan`: no changes. The old local file stays: move it aside once the remote state works.
+- **GitLab caveats** (tell the user before switching): when the GitLab host (or the Proxmox node it runs on) is
+  managed by this same state, a broken GitLab blocks every plan that would fix it — the local copies below are the
+  way out. Every site's environment then needs GitLab reachable (a remote site over its VPN); a GitLab outage
+  blocks plans and applies everywhere.
 - Locked state: someone/something else is running. Do not `force-unlock` without approval and
   without checking nothing is running (`ps aux | grep tofu`).
+
+### Local copies
+
+A remote state (`s3`, `http`) is never the only copy: `tofu_state_copy.py` (`$W $STATE --`, no prompt) pulls it
+into `copies/<env>/` next to the local state path (default `~/.local/share/homelab/tofu-state/<site>/copies/<env>/`,
+mode 700, files 600, covered by the Mac's backup) as `<env>-<UTC time>-serial<N>.tfstate` and keeps the newest
+`opentofu.state_copies` (default 10). It never prints the state; a failed copy exits non-zero with the reason.
+`--list` shows the copies. `check_env.py` warns when the newest copy is older than the remote serial.
+
+### Local fallback
+
+When the remote is unreachable and must be worked around (GitLab itself is down and managed here), with the
+user's yes for each step:
+1. Newest copy: `tofu_state_copy.py --list` (last line). Copy it to the local state path,
+   `cp <copy> ~/.local/share/homelab/tofu-state/<site>/<env>.tfstate` (with `opentofu.local.path` set: that
+   file), `chmod 600` it. Never work on the copy itself.
+2. `config_set.py opentofu.state_backend=local`, then `tofu_init.py -- -reconfigure` (no migration: the remote
+   can't be read). `tofu plan`: only the changes made after that copy, if any.
+3. Warn the user: **no remote locking** now — only one operator may work, and no other Mac or CI job may plan or
+   apply against the remote state until the way back is done. Fix GitLab (or its node), then come back at once.
+
+Way back, with the remote reachable again: `config_set.py opentofu.state_backend=http` (or `s3`), then
+`check_env.py`: its `tofu:fallback:<env>` line compares the local file with the remote serial. Only when the local
+serial is newer (or equal) and the lineage is the same, `$W $STATE -- python3 $HM/scripts/tofu_init.py --
+-migrate-state -force-copy` (it overwrites the remote state). A newer remote serial means someone applied there
+meanwhile: stop and sort it out with the user, never migrate. Afterwards `tofu plan` (no changes),
+`tofu_state_copy.py`, and move the local file aside.
 
 ## Plan review — detail
 
