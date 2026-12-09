@@ -313,6 +313,81 @@ run "lxc_bad_imported_values" {
   expect_failures = [var.console_mode, var.mount_points]
 }
 
+# Host devices (GitHub issue #319) and lxc.idmap lines (#320): in list order; left out, none (as before).
+run "lxc_devices_and_idmaps" {
+  command = plan
+  module {
+    source = "../../modules/proxmox-lxc"
+  }
+  variables {
+    hostname         = "ct05"
+    node             = "pve1"
+    vm_id            = 205
+    template_file_id = "local:vztmpl/imported.tar.zst"
+    datastore        = "local-zfs"
+    bridge           = "vmbr0"
+    ssh_public_keys  = []
+    device_passthroughs = [
+      { path = "/dev/dri/renderD128", gid = 104, mode = "0660" },
+      { path = "/dev/dri/card0", deny_write = true },
+    ]
+    idmaps = [
+      { type = "uid", container_id = 0, host_id = 100000, size = 65536 },
+      { type = "gid", container_id = 0, host_id = 100000, size = 100 },
+      { type = "gid", container_id = 100, host_id = 100, size = 1 },
+    ]
+  }
+  assert {
+    condition = (proxmox_virtual_environment_container.this.device_passthrough[0].path == "/dev/dri/renderD128"
+      && proxmox_virtual_environment_container.this.device_passthrough[0].gid == 104 && proxmox_virtual_environment_container.this.device_passthrough[0].mode == "0660"
+    && proxmox_virtual_environment_container.this.device_passthrough[1].path == "/dev/dri/card0" && proxmox_virtual_environment_container.this.device_passthrough[1].deny_write)
+    error_message = "LXC devices not applied in list order"
+  }
+  assert {
+    condition     = length(proxmox_virtual_environment_container.this.idmap) == 3 && proxmox_virtual_environment_container.this.idmap[2].type == "gid" && proxmox_virtual_environment_container.this.idmap[2].host_id == 100
+    error_message = "LXC idmap lines not applied in list order"
+  }
+}
+
+run "lxc_without_devices_or_idmaps" {
+  command = plan
+  module {
+    source = "../../modules/proxmox-lxc"
+  }
+  variables {
+    hostname         = "ct06"
+    node             = "pve1"
+    vm_id            = 206
+    template_file_id = "local:vztmpl/imported.tar.zst"
+    datastore        = "local-zfs"
+    bridge           = "vmbr0"
+    ssh_public_keys  = []
+  }
+  assert {
+    condition     = length(proxmox_virtual_environment_container.this.device_passthrough) == 0 && length(proxmox_virtual_environment_container.this.idmap) == 0
+    error_message = "an entry without devices or idmaps must plan none"
+  }
+}
+
+run "lxc_bad_devices_or_idmaps" {
+  command = plan
+  module {
+    source = "../../modules/proxmox-lxc"
+  }
+  variables {
+    hostname            = "ct07"
+    node                = "pve1"
+    vm_id               = 207
+    template_file_id    = "local:vztmpl/imported.tar.zst"
+    datastore           = "local-zfs"
+    bridge              = "vmbr0"
+    ssh_public_keys     = []
+    device_passthroughs = [{ path = "/srv/x", mode = "rw" }]
+    idmaps              = [{ type = "user", container_id = 0, host_id = 100000, size = 0 }]
+  }
+  expect_failures = [var.device_passthroughs, var.idmaps]
+}
+
 # The environment passes every attribute through; entries without them plan as before (vm_new_inputs_null_as_before).
 run "environment_imported_entries" {
   command = plan
@@ -330,6 +405,9 @@ run "environment_imported_entries" {
         mount_types = ["nfs"], startup = { up_delay = 15 }, console_mode = "tty", tty_count = 4, console = true, firewall = true,
       mtu = 1500, mount_points = [{ volume = "local-zfs:subvol-202-disk-1", path = "/srv", size_gib = 8, replicate = false }] }
       ct03 = { vm_id = 203, template_file_id = "local:vztmpl/imported.tar.zst", unprivileged = false, features = false }
+      ct05 = { vm_id = 205, template_file_id = "local:vztmpl/imported.tar.zst",
+        device_passthroughs = [{ path = "/dev/dri/renderD128", gid = 104 }],
+      idmaps = [{ type = "uid", container_id = 0, host_id = 100000, size = 65536 }] }
     }
   }
 }
