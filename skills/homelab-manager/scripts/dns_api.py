@@ -20,6 +20,12 @@ Writes (each zone's write secret, dns.zones[].rw), only with --apply; without it
         back), then the writes (Cloudflare: its atomic batch endpoint; Active24: one request per record, stopping
         at the first failure), then the zone is read again and must match the data.
 
+Local (the data files and discovery/opnsense.json, no provider; GitHub #313 decommission):
+    dns_api.py forget NAME|IP ... [--write]
+        the record sets that name a removed host (its name, its addresses, CNAMEs to them) and the HAProxy rules,
+        servers and ACME names on the firewalls that still name it; --write removes the entries from the data
+        (absent: true where managed: listed), then plan and apply as usual. forget_host.py lists the same.
+
 Providers: cloudflare (REST API v4, API tokens: read Zone → DNS Read and Zone → Zone Read, write Zone → DNS Edit)
 and active24 (REST API v2 at rest.active24.cz: an API key and secret, HMAC-SHA1 signed requests). An Active24 key
 can't be limited to reads: as the read secret it only sends GET (the client refuses the rest before sending), and
@@ -1362,7 +1368,7 @@ def opnsense_facts(root: Path) -> dict:
         doc = json.loads((root / "discovery" / "opnsense.json").read_text())
     except (OSError, ValueError):
         return {}
-    rules, acme, fws, when = [], [], [], []
+    rules, acme, servers, backends, fws, when = [], [], [], [], [], []
     for name, rec in sorted(((doc or {}).get("firewalls") or {}).items()):
         if not isinstance(rec, dict):
             continue
@@ -1375,12 +1381,23 @@ def opnsense_facts(root: Path) -> dict:
         for h in hosts or []:
             if isinstance(h, dict) and h.get("active") and h.get("match") and isinstance(h.get("value"), str):
                 rules.append({"match": h["match"], "value": h["value"], "acl": clean(h.get("acl"), 80) or "",
-                              "firewall": clean(name, 80)})
+                              "firewall": clean(name, 80),
+                              "backends": [clean(b, 80) for b in h.get("backends") or [] if isinstance(b, str)]})
+        for x in (rec.get("haproxy") or {}).get("servers") or []:
+            if isinstance(x, dict) and x.get("address"):
+                servers.append({"firewall": clean(name, 80), "name": clean(x.get("name"), 80) or "",
+                                "uuid": clean(x.get("uuid"), 60) or "",
+                                "address": norm_host(clean(x["address"], 120)), "port": clean(x.get("port"), 10) or ""})
+        for b in (rec.get("haproxy") or {}).get("backends") or []:
+            if isinstance(b, dict) and b.get("name"):
+                backends.append({"firewall": clean(name, 80), "name": clean(b["name"], 80),
+                                 "servers": [clean(x, 60) for x in b.get("servers") or [] if isinstance(x, str)]})
         for c in certs or []:
             if isinstance(c, dict) and c.get("enabled") and isinstance(c.get("names"), list):
                 acme.append((clean(name, 80), clean(c.get("name"), 120) or "",
                              [norm_host(n) for n in c["names"] if isinstance(n, str)]))
-    return {"rules": rules, "acme": acme, "firewalls": fws, "audited_at": max(when, default="")} if fws else {}
+    return {"rules": rules, "acme": acme, "servers": servers, "backends": backends, "firewalls": fws,
+            "audited_at": max(when, default="")} if fws else {}
 
 
 def check_zone(zone: dict, recs: list[dict], zones: dict, facts: dict, resolve=None) -> tuple[list, list[str]]:
@@ -1516,6 +1533,190 @@ def cmd_check(cfg, a) -> int:
     return rc
 
 
+# --------------------------------------------------------------------------- forget (decommission, GitHub #313)
+
+def short_name(host: str) -> str:
+    return norm_host(host).split(".")[0]
+
+
+def server_of(server: str, names: set[str]) -> bool:
+    """A HAProxy server named after a host: the name itself, or the name and -, _ or . then more (vm-docker1-80,
+    htz-alerta1_http); vm-kube1 is not vm-kube11-6443's."""
+    n = server.lower()
+    return any(n == h or (n.startswith(h) and n[len(h)] in "-_.") for h in names)
+
+
+def forget_zone(zone: dict, doc: dict, where: str, names: set[str], ips: set[str],
+                gone: set[str], routed: dict | None = None) -> list[dict]:
+    """The entries of one zone's data that name a forgotten host: [{index, name, type, keep (values left, None: the
+    whole entry), why}]. names are short names, ips canonical addresses, routed {fqdn: backend} the names HAProxy
+    sends only to the host's backends; gone (fully removed names, fqdn) grows, so CNAMEs to them follow in a later
+    pass (forget_plan repeats until nothing changes)."""
+    z, out, routed = zone["name"], [], routed or {}
+    for i, r in enumerate(doc.get("records") or []):
+        if not isinstance(r, dict) or r.get("absent"):
+            continue
+        name, rtype = check_name(r.get("name"), where), str(r.get("type") or "").upper()
+        raw = r.get("values") if "values" in r else [r["value"]] if "value" in r else []
+        vals = [canon_value(rtype, v, where) for v in raw if v is not None]
+        why = None
+        if name.split(".")[0] in names:
+            why, keep = f"named {name.split('.')[0]}", None
+        elif rtype in ADDRESS_TYPES and fqdn(name, z) in routed:
+            why, keep = f"HAProxy sends it only to {routed[fqdn(name, z)]}", None
+        elif rtype == "CNAME" and vals and (vals[0] in gone or short_name(vals[0]) in names):
+            why, keep = f"points at {vals[0]}", None
+        elif rtype in ("A", "AAAA") and set(vals) & ips:
+            keep = [v for v, c in zip(raw, vals) if c not in ips] or None
+            why = "holds " + ", ".join(sorted(set(vals) & ips))
+        if why:
+            out.append({"index": i, "name": name, "type": rtype, "keep": keep, "why": why})
+            if keep is None and rtype in ADDRESS_TYPES:
+                gone.add(fqdn(name, z))
+    return out
+
+
+def forget_plan(cfg: dict, s: dict, hosts: list[str]) -> dict:
+    """{zones: {zone: (data file, managed, [edit])}, gone: fqdns, firewall: [lines], other: [lines]} for hosts
+    (inventory names, full names or addresses). Local: the data files and discovery/opnsense.json, no provider."""
+    names, ips = set(), set()
+    for h in hosts:
+        try:
+            ips.add(str(ipaddress.ip_address(h.strip())))
+        except ValueError:
+            names.add(short_name(h))
+    docs = {}
+    for zone in s["zones"]:
+        f = data_path(cfg, s, zone["name"])
+        doc = load_yaml(f)
+        if isinstance(doc, dict):
+            spec(doc, zone, rel(cfg, f))   # a data file that doesn't validate is not edited
+            docs[zone["name"]] = (zone, doc, rel(cfg, f))
+    facts = opnsense_facts(Path(cfg["_root"]))
+    # HAProxy: the host's servers (by address, or a server name starting with the host's name), the backends that
+    # have no other server, and the host rules that send only to those backends
+    srv = [x for x in facts.get("servers") or [] if x["address"] in ips or short_name(x["address"]) in names
+           or server_of(x["name"], names)]
+    mine = {(x["firewall"], x["uuid"]) for x in srv} | {(x["firewall"], x["name"]) for x in srv}
+    dead = {(b["firewall"], b["name"]) for b in facts.get("backends") or []
+            if b["servers"] and all((b["firewall"], u) in mine for u in b["servers"])}
+    rules = [h for h in facts.get("rules") or [] if h["backends"]
+             and all((h["firewall"], b) in dead for b in h["backends"])]
+    others = [h for h in facts.get("rules") or [] if h not in rules]
+    routed, kept = {}, []
+    for h in rules:
+        if h["match"] != "exact":
+            continue
+        still = served(h["value"], others)   # another rule (any firewall) still sends this name somewhere else
+        if still:
+            kept.append(f"{h['value']}: kept, {still[0]['firewall']} {still[0]['acl']} still routes it "
+                        f"(to {', '.join(still[0]['backends']) or '?'})")
+        else:
+            routed[h["value"]] = ", ".join(h["backends"])
+    gone: set[str] = set()
+    edits: dict = {}
+    while True:   # CNAME chains: a CNAME to a removed name goes too
+        before = len(gone)
+        for z, (zone, doc, where) in docs.items():
+            edits[z] = forget_zone(zone, doc, where, names, ips, gone, routed)
+        if len(gone) == before:
+            break
+    followers: dict[str, int] = {}
+    for e in (x for es in edits.values() for x in es):
+        if e["why"].startswith("points at "):
+            followers[e["why"][10:]] = followers.get(e["why"][10:], 0) + 1
+    shared = sorted(t for t, n in followers.items() if n > 3)
+    zones = {z: (docs[z][2], str(docs[z][1].get("managed") or "exactly"), e) for z, e in edits.items() if e}
+    other = []
+    for z, (zone, doc, where) in docs.items():
+        for r in doc.get("records") or []:
+            t = str((r or {}).get("type") or "").upper() if isinstance(r, dict) else ""
+            if t in ("MX", "SRV", "NS", "CAA", "TXT"):
+                raw = r.get("values") if "values" in r else [r.get("value")]
+                hit = [v for v in raw or [] if any(g in str(v).lower() for g in gone)]
+                if hit:
+                    other.append(f"{where}: {r.get('name')} {t} {', '.join(map(str, hit))} names a removed name "
+                                 "(not changed: decide with the user)")
+    fw = [f"{x['firewall']}: HAProxy server {x['name']} ({x['address']}:{x['port']})" for x in srv]
+    fw += [f"{f_}: HAProxy backend {b} (no other server)" for f_, b in sorted(dead)]
+    fw += [f"{h['firewall']}: HAProxy rule {h['acl']} ({h['match']} {h['value']}) sends only to {', '.join(h['backends'])}"
+           for h in rules]
+    for n in sorted(gone):
+        for h in served(n, others):
+            fw.append(f"{h['firewall']}: HAProxy rule {h['acl']} ({h['match']} {h['value']}) routes {n}")
+        for f_, cert, cn in facts.get("acme") or []:
+            if n in cn:
+                fw.append(f"{f_}: ACME certificate {cert} names {n}")
+    return {"zones": zones, "gone": sorted(gone), "firewall": sorted(set(fw)), "other": other,
+            "opnsense": bool(facts), "shared": [(t, followers[t]) for t in shared], "kept": kept}
+
+
+def forget_lines(fp: dict) -> list[str]:
+    L = [f"WARNING: {t} is the target of {n} other names: a shared front (HAProxy, a tunnel)? Forgetting it "
+         "removes them all; name the guest behind it instead." for t, n in fp.get("shared") or []]
+    for z, (where, managed, edits) in sorted(fp["zones"].items()):
+        L.append(f"{where} ({z}):")
+        for e in edits:
+            what = ("keep " + ", ".join(map(str, e["keep"]))) if e["keep"] else (
+                "absent: true" if managed == "listed" else "remove the entry")
+            L.append(f"  {e['name']} {e['type']}: {what} ({e['why']})")
+    L += fp["other"] + fp.get("kept", [])
+    if fp["firewall"]:
+        L.append("On the firewalls (OPNsense web UI; the skill doesn't change HAProxy or ACME):")
+        L += [f"  {x}" for x in fp["firewall"]]
+    return L
+
+
+def yq_json(v) -> str:
+    return json.dumps(v, ensure_ascii=False)
+
+
+def forget_write(cfg: dict, s: dict, fp: dict) -> list[str]:
+    """Edit the data files: remove entries (managed: exactly), absent: true (managed: listed), drop values."""
+    done = []
+    for z, (where, managed, edits) in sorted(fp["zones"].items()):
+        ex = []
+        for e in sorted(edits, key=lambda e: -e["index"]):
+            i = e["index"]
+            if e["keep"]:
+                ex.append(f'.records[{i}].values = {yq_json(e["keep"])} | del(.records[{i}].value)')
+            elif managed == "listed":
+                ex.append(f'.records[{i}] = {yq_json({"name": e["name"], "type": e["type"], "absent": True})}')
+            else:
+                ex.append(f"del(.records[{i}])")
+        path = Path(cfg["_root"]) / where
+        r = subprocess.run([hmlib.yq_bin(), "-i", " | ".join(ex), str(path)], capture_output=True, text=True,
+                           timeout=hmlib.YQ_TIMEOUT)
+        if r.returncode != 0:
+            raise hmlib.ConfigError(f"{where}: yq failed ({r.stderr.strip()}); {', '.join(done) or 'nothing'} written")
+        zone = next(x for x in s["zones"] if x["name"] == z)
+        spec(load_yaml(path), zone, where)   # still valid
+        done.append(where)
+    return done
+
+
+def cmd_forget(cfg, a) -> int:
+    s = settings(cfg)
+    fp = forget_plan(cfg, s, a.hosts)
+    if not fp["zones"] and not fp["firewall"] and not fp["other"]:
+        print("No DNS data and no firewall rule names " + ", ".join(a.hosts) + ".")
+        return 0
+    print("\n".join(forget_lines(fp)))
+    if not fp["opnsense"]:
+        print("HAProxy and ACME not checked: no discovery/opnsense.json (`opnsense_api.py audit` writes it).")
+    if not fp["zones"]:
+        return 0
+    if not a.write:
+        print(f"\nWith the user's yes: dns_api.py forget {' '.join(a.hosts)} --write edits the data files; then "
+              "`plan` and `apply` each zone (its own yes; removals need --allow-destructive).")
+        return 0
+    done = forget_write(cfg, s, fp)
+    print(f"\nEdited {', '.join(done)}. Next: dns_api.py plan {' '.join(sorted(fp['zones']))}, then apply with the "
+          "user's yes (with_secrets.py <the zone's write secret> -- … apply <zone> --plan-id <id> --allow-destructive "
+          "--apply).")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1542,6 +1743,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("zone")
     p.add_argument("--managed", choices=("exactly", "listed"), default="exactly")
     p.add_argument("--no-write", action="store_true", help="print the YAML instead")
+    p = sp("forget", help="local: the DNS data and firewall rules that name a removed host; --write edits the data")
+    p.add_argument("hosts", nargs="+", metavar="NAME|IP")
+    p.add_argument("--write", action="store_true", help="remove those entries from dns/<zone>.yaml")
     p = sp("check", help="read-only cross-checks: HAProxy rules and ACME names against the records, dangling CNAMEs, "
                          "internal addresses -> discovery/dns.json")
     p.add_argument("zones", nargs="*")
@@ -1556,7 +1760,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"zones": cmd_zones, "info": cmd_info, "get": cmd_get, "plan": cmd_plan, "drift": cmd_drift,
-            "export": cmd_export, "apply": cmd_apply, "check": cmd_check}
+            "export": cmd_export, "apply": cmd_apply, "check": cmd_check,
+            "forget": cmd_forget}
 
 
 def main(argv=None) -> int:

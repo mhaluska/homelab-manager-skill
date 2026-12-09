@@ -862,6 +862,119 @@ class CheckCommandTests(ProviderCase):
         self.assertIn("not looked up (--no-resolve)", out)
 
 
+class ForgetTests(unittest.TestCase):
+    """dns_api.py forget and forget_host.py: local, the data files and discovery/opnsense.json."""
+    COM = """zone: example.com
+managed: exactly
+records:
+  - {name: '@', type: A, values: [192.0.2.10]}
+  - {name: www, type: CNAME, values: [example.com]}
+  - {name: web1, type: A, values: [192.0.2.21, 192.0.2.22]}
+  - {name: blog, type: CNAME, values: [web1.example.com]}
+  - {name: old, type: CNAME, values: [blog.example.com]}
+  - {name: multi, type: A, values: [192.0.2.30, 198.51.100.7]}
+  - {name: app, type: CNAME, values: [front.example.com]}
+  - {name: shared, type: CNAME, values: [front.example.com]}
+  - {name: front, type: A, values: [192.0.2.10]}
+  - {name: '@', type: MX, values: [10 web1.example.com]}
+"""
+    NET = """zone: example.net
+managed: listed
+records:
+  - {name: alias, type: CNAME, values: [web1.example.com]}
+  - {name: keep, type: TXT, values: [hello]}
+"""
+    OPN = {"firewalls": {
+        "fw1": {"haproxy": {
+            "servers": [{"uuid": "s1", "name": "app1_http", "address": "10.0.0.5", "port": "80"},
+                        {"uuid": "s2", "name": "app1-8443", "address": "10.0.0.5", "port": "8443"},
+                        {"uuid": "s3", "name": "app10_http", "address": "10.0.0.6", "port": "80"},
+                        {"uuid": "s4", "name": "other", "address": "10.0.0.7", "port": "80"}],
+            "backends": [{"name": "bk_app1", "servers": ["s1"]}, {"name": "bk_app1_tls", "servers": ["s2"]},
+                         {"name": "bk_mixed", "servers": ["s1", "s4"]}, {"name": "bk_app10", "servers": ["s3"]}],
+            "hosts": [{"match": "exact", "value": "app.example.com", "acl": "App", "active": True, "backends": ["bk_app1"]},
+                      {"match": "exact", "value": "shared.example.com", "acl": "Shared", "active": True,
+                       "backends": ["bk_app1"]},
+                      {"match": "regex", "value": "^api\\.", "acl": "Api", "active": True, "backends": ["bk_app1_tls"]},
+                      {"match": "exact", "value": "mixed.example.com", "acl": "Mixed", "active": True,
+                       "backends": ["bk_mixed"]},
+                      {"match": "exact", "value": "app10.example.com", "acl": "App10", "active": True,
+                       "backends": ["bk_app10"]}]},
+                "acme": {"certificates": [{"name": "app", "enabled": True, "names": ["app.example.com"]}]}},
+        "fw2": {"haproxy": {"servers": [{"uuid": "t1", "name": "web2", "address": "10.0.1.2", "port": "80"}],
+                            "backends": [{"name": "bk_web2", "servers": ["t1"]}],
+                            "hosts": [{"match": "exact", "value": "shared.example.com", "acl": "Shared2",
+                                       "active": True, "backends": ["bk_web2"]}]}}}}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "dns").mkdir()
+        (self.root / "dns/example.com.yaml").write_text(self.COM)
+        (self.root / "dns/example.net.yaml").write_text(self.NET)
+        (self.root / "discovery").mkdir()
+        (self.root / "discovery/opnsense.json").write_text(json.dumps(self.OPN))
+        self.cfg = {"_root": str(self.root), "dns": {"zones": [{"name": "example.com", "provider": "cloudflare"},
+                                                                {"name": "example.net", "provider": "active24"}]}}
+        self.s = d.settings(self.cfg)
+
+    def view(self, fp):
+        return {z: [(e["name"], e["type"], e["keep"]) for e in es] for z, (_, _, es) in fp["zones"].items()}
+
+    def test_name_address_and_cname_chain(self):
+        fp = d.forget_plan(self.cfg, self.s, ["web1.lab", "198.51.100.7"])
+        self.assertEqual(self.view(fp), {
+            "example.com": [("web1", "A", None), ("blog", "CNAME", None), ("old", "CNAME", None),
+                            ("multi", "A", ["192.0.2.30"])],                   # only the address goes
+            "example.net": [("alias", "CNAME", None)]})
+        self.assertIn("dns/example.com.yaml: @ MX 10 web1.example.com names a removed name", "\n".join(fp["other"]))
+        self.assertEqual(fp["firewall"], [])
+
+    def test_haproxy_chain(self):
+        fp = d.forget_plan(self.cfg, self.s, ["app1"])
+        self.assertEqual(self.view(fp), {"example.com": [("app", "CNAME", None)]})
+        text = "\n".join(d.forget_lines(fp))
+        self.assertIn("app CNAME: remove the entry (HAProxy sends it only to bk_app1)", text)
+        self.assertIn("shared.example.com: kept, fw2 Shared2 still routes it (to bk_web2)", text)
+        self.assertIn("fw1: HAProxy rule Api (regex ^api\\.) sends only to bk_app1_tls", text)
+        self.assertIn("fw1: HAProxy server app1-8443 (10.0.0.5:8443)", text)
+        self.assertIn("fw1: ACME certificate app names app.example.com", text)
+        self.assertNotIn("bk_mixed", text)                       # another server is left in it
+        self.assertNotIn("app10", text)                          # app1 is not app10's
+        self.assertEqual(d.forget_plan(self.cfg, self.s, ["10.0.0.5"])["zones"].keys(), {"example.com"})
+
+    def test_shared_front_warning(self):
+        (self.root / "dns/example.com.yaml").write_text(self.COM + "".join(
+            f"  - {{name: s{i}, type: CNAME, values: [front.example.com]}}\n" for i in range(4)))
+        lines = d.forget_lines(d.forget_plan(self.cfg, self.s, ["front"]))
+        self.assertTrue(lines[0].startswith("WARNING: front.example.com is the target of 6 other names"))
+
+    def test_write(self):
+        rc_out = io.StringIO()
+        with unittest.mock.patch.object(hmlib, "load_config", lambda *a, **k: self.cfg), \
+                contextlib.redirect_stdout(rc_out):
+            self.assertEqual(d.main(["forget", "web1", "198.51.100.7"]), 0)
+            self.assertEqual((self.root / "dns/example.com.yaml").read_text(), self.COM)   # listed only
+            self.assertEqual(d.main(["forget", "web1", "198.51.100.7", "--write"]), 0)
+        com = d.load_yaml(self.root / "dns/example.com.yaml")
+        self.assertEqual([r["name"] for r in com["records"]], ["@", "www", "multi", "app", "shared", "front", "@"])
+        self.assertEqual(com["records"][2]["values"], ["192.0.2.30"])
+        net = d.load_yaml(self.root / "dns/example.net.yaml")
+        self.assertEqual(net["records"][0], {"name": "alias", "type": "CNAME", "absent": True})   # managed: listed
+        self.assertIn("{name: keep, type: TXT, values: [hello]}", (self.root / "dns/example.net.yaml").read_text())
+        self.assertIn("Edited dns/example.com.yaml, dns/example.net.yaml. Next: dns_api.py plan example.com "
+                      "example.net", rc_out.getvalue())
+
+    def test_forget_host_lists_it(self):
+        import forget_host
+        lines = forget_host.dns_lines(self.cfg, ["app1"])
+        self.assertEqual(lines[0], "Public DNS and the firewalls still name it (nothing changed):")
+        self.assertIn("  With the user's yes: dns_api.py forget app1 --write, then plan and apply each zone.", lines)
+        self.assertEqual(forget_host.dns_lines(self.cfg, ["nothing1"]), [])
+        self.assertIsNone(forget_host.dns_lines({"_root": str(self.root)}, ["app1"]))
+
+
 class TemplateTests(unittest.TestCase):
     def test_template_documents_the_settings(self):
         text = (SCRIPTS.parent / "assets/repo-template/homelab.yaml").read_text()
