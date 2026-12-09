@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.83.0 — 2026-12-09
 
 Your public DNS zones at Cloudflare and Active24 can now live in the repo as data: see what is in them, what
 changed at the provider, change them through a plan you approve, and check them against HAProxy and your
