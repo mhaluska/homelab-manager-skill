@@ -20,6 +20,8 @@ var `hm_extra_ips: [10.0.20.1, …]`: they count as that host's, listed as secon
 Interface addresses of audited RouterOS devices (discovery/routeros.json) count as the router's (GitHub issue #106).
 RouterOS devices whose configuration differs from routeros/<device>.yaml (discovery/routeros-api.json, written by
 `routeros_api.py drift`) are listed with their number of differences (GitHub issue #248).
+Public DNS zones whose records differ from dns/<zone>.yaml, or that are delegated to another provider
+(discovery/dns.json, written by `dns_api.py drift` and `info`), are listed the same way (GitHub issue #313).
 Container addresses from discovery/*containers.json (docker-containers.yml, or a NAS recorded by hand) are
 listed as containers, not as unmanaged devices. Attribute drift inside OpenTofu itself is best seen
 with `tofu plan -refresh-only`; this report covers the gaps between the sources.
@@ -214,7 +216,7 @@ def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | 
 
 STALE_INPUTS = ["homelab.yaml", "ansible/inventory", "discovery/proxmox.json", "discovery/network.json",
                 "discovery/containers.json", "discovery/zabbix.json", "zabbix/config.yaml",
-                "discovery/routeros-api.json", "discovery/compliance.json"]
+                "discovery/routeros-api.json", "discovery/compliance.json", "discovery/dns.json"]
 
 
 def container_ips(root: Path) -> dict[str, str]:
@@ -260,6 +262,41 @@ def routeros_config_lines(root: Path) -> tuple[list[str], int]:
                         f"(`export {name} --paths …`) or apply the data")
     L = [f"## RouterOS configuration (`routeros_api.py drift`, {len(devs)} device(s) with data)", ""]
     L += rows or ["Every device matches its `routeros/<device>.yaml`."]
+    return L + [""], len(rows)
+
+
+def dns_lines(root: Path) -> tuple[list[str], int]:
+    """Public DNS zones whose records differ from dns/<zone>.yaml, as `dns_api.py drift` last found them, and zones
+    `dns_api.py info` found delegated to another provider (discovery/dns.json; no provider call; GitHub issue #313).
+    ([report lines], findings)."""
+    f = root / "discovery" / "dns.json"
+    try:
+        doc = json.loads(f.read_text()) if f.is_file() else {}
+    except (OSError, ValueError):
+        return ["## Public DNS", "", "`discovery/dns.json` is unreadable: run `dns_api.py drift` again.", ""], 0
+    zones = {n: z for n, z in ((doc or {}).get("zones") or {}).items() if isinstance(z, dict)}
+    if not zones:
+        return [], 0
+    rows, with_data = [], 0
+    for name, z in sorted(zones.items()):
+        d, info = z.get("drift"), z.get("info")
+        if isinstance(info, dict) and (info.get("delegation") or {}).get("state") == "elsewhere":
+            ns = ", ".join(hmlib.clean(x, 60) for x in (info["delegation"].get("ns") or [])[:3])
+            rows.append(f"- `{name}`: delegated to another provider ({ns}), not {hmlib.clean(info.get('provider'), 20)}: "
+                        "the records there are not served — manage the zone where it is delegated, or fix the delegation")
+        if not isinstance(d, dict):
+            continue
+        with_data += 1
+        when = str(d.get("checked_at") or "?")[:16]
+        if d.get("error"):
+            rows.append(f"- `{name}`: not read on {when} ({hmlib.clean(d['error'], 160)})")
+        elif d.get("changes"):
+            rows.append(f"- `{name}`: {d.get('changes', 0)} difference(s) ({d.get('destructive', 0)} destructive to undo) "
+                        f"between `{hmlib.clean(d.get('data_file'), 80)}` and {hmlib.clean(d.get('provider'), 20)}, "
+                        f"{when}: changed at the provider, or not applied yet — `dns_api.py plan {name}` shows them; "
+                        f"keep the provider's (`export {name}`) or change the zone")
+    L = [f"## Public DNS (`dns_api.py drift`, {with_data} zone(s) with data)", ""]
+    L += rows or ["Every zone matches its `dns/<zone>.yaml`."]
     return L + [""], len(rows)
 
 
@@ -753,6 +790,9 @@ def main():
     ros_lines, ros_issues = routeros_config_lines(root)   # GitHub issue #248: from discovery/routeros-api.json
     L += ros_lines
     issues += ros_issues
+    dns_l, dns_issues = dns_lines(root)   # GitHub issue #313: from discovery/dns.json
+    L += dns_l
+    issues += dns_issues
 
     zdoc = zbxlib.load_discovery(root)
     if zdoc and cfg.get("zabbix"):   # GitHub issue #168: from discovery/zabbix.json, no Zabbix call

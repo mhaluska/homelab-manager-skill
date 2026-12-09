@@ -457,6 +457,12 @@ def edit_file(path: Path, ops: list[tuple], dry_run: bool = False) -> str:
             routeros_api.settings(want)
         except hmlib.ConfigError as e:
             raise EditError(f"{e} Nothing was written.") from None
+    if any(segments(op[1])[0][0] == "dns" for op in ops):
+        import dns_api   # GitHub issue #313: public DNS zones (name, provider, secrets, ignore patterns)
+        try:
+            dns_api.settings(want)
+        except hmlib.ConfigError as e:
+            raise EditError(f"{e} Nothing was written.") from None
     lang = hmlib.get(want, "site.language")
     if lang is not None and any(segments(op[1])[0][0] == "site" for op in ops) and not hmlib.language_code(lang):
         raise EditError("site.language must be a language code such as sk or pt-BR (or one word naming the "
