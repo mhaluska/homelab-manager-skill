@@ -573,27 +573,79 @@ def default_interfaces(inv: dict) -> list[dict]:
     return [{"type": "agent", "ip": ip, "port": "10050"}] if ip else []
 
 
-def iface_params(i: dict) -> dict:
+SNMP_KEYS = ("version", "community", "bulk", "max_repetitions", "contextname", "securityname", "securitylevel",
+             "authprotocol", "authpassphrase", "privprotocol", "privpassphrase")
+SNMP_V3 = {"contextname", "securityname", "securitylevel", "authprotocol", "authpassphrase", "privprotocol",
+           "privpassphrase"}
+SNMP_NAMES = {   # names besides the API's codes (GitHub issue #308)
+    "securitylevel": {"noauthnopriv": "0", "authnopriv": "1", "authpriv": "2"},
+    "authprotocol": {"md5": "0", "sha1": "1", "sha": "1", "sha224": "2", "sha256": "3", "sha384": "4", "sha512": "5"},
+    "privprotocol": {"des": "0", "aes128": "1", "aes": "1", "aes192": "2", "aes256": "3", "aes192c": "4",
+                     "aes256c": "5"},
+}
+
+
+def snmp_details(snmp, where: str, create: bool) -> dict:
+    """`snmp:` of an interface as API details. A new interface gets the defaults (v2, bulk on, the
+    {$SNMP_COMMUNITY} macro; v3 authPriv with SHA1/AES128); for an existing one only the keys given, so the
+    rest keeps what the server has: the API merges details on update (GitHub issue #308)."""
+    snmp = snmp if snmp is not None else {}
+    if not isinstance(snmp, dict):
+        raise PlanError(f"{where}: snmp is a mapping ({', '.join(SNMP_KEYS)})")
+    bad = sorted(set(snmp) - set(SNMP_KEYS))
+    if bad:
+        raise PlanError(f"{where}: unknown snmp key(s) {', '.join(bad)} (allowed: {', '.join(SNMP_KEYS)})")
+    det = {}
+    for k, v in snmp.items():
+        if k in ("community", "authpassphrase", "privpassphrase") and is_secret(v):
+            det[k] = {"$secret": v["secret"]}
+        elif k in ("authpassphrase", "privpassphrase"):
+            raise PlanError(f"{where}: snmp.{k} is a secret reference ({{secret: <name>}}), never a value")
+        elif k == "bulk":
+            if str(v).lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
+                raise PlanError(f"{where}: snmp.bulk is true or false")
+            det[k] = "1" if str(v).lower() in ("true", "1", "yes", "on") else "0"
+        elif k in SNMP_NAMES:
+            code = SNMP_NAMES[k].get(str(v).lower(), str(v))
+            if code not in SNMP_NAMES[k].values():
+                raise PlanError(f"{where}: snmp.{k} {v!r} is not one of {', '.join(SNMP_NAMES[k])} "
+                                f"(or {', '.join(sorted(set(SNMP_NAMES[k].values())))})")
+            det[k] = code
+        elif k == "version":
+            if str(v) not in ("1", "2", "3"):
+                raise PlanError(f"{where}: snmp.version is 1, 2 or 3")
+            det[k] = str(v)
+        elif k == "max_repetitions":
+            if not str(v).isdigit() or not 1 <= int(v) <= 100:
+                raise PlanError(f"{where}: snmp.max_repetitions is a number from 1 to 100")
+            det[k] = str(int(v))
+        else:
+            det[k] = str(v)
+    version = det.get("version", "2" if create else None)
+    if version in ("1", "2") and SNMP_V3 & set(det):
+        raise PlanError(f"{where}: {', '.join(sorted(SNMP_V3 & set(det)))} only apply to SNMPv3")
+    if version == "3" and "community" in det:
+        raise PlanError(f"{where}: community only applies to SNMPv1/v2c")
+    if not create:
+        return det
+    base = {"version": version, "bulk": "1"}
+    if version in ("1", "2"):
+        base["community"] = "{$SNMP_COMMUNITY}"
+    else:
+        base.update({"securityname": "", "securitylevel": "2", "authprotocol": "1", "privprotocol": "1"})
+    return {**base, **det}
+
+
+def iface_params(i: dict, where: str = "interfaces", create: bool = True) -> dict:
     t = str(i.get("type", "agent"))
     code = zbxlib.INTERFACE_CODES.get(t, t)
     ip, dns = str(i.get("ip") or ""), str(i.get("dns") or "")
     out = {"type": code, "main": "1", "useip": "1" if ip else "0", "ip": ip, "dns": dns,
            "port": str(i.get("port") or {"1": "10050", "2": "161", "3": "623", "4": "12345"}.get(code, ""))}
     if code == "2":
-        snmp = i.get("snmp") or {}
-        det = {"version": str(snmp.get("version", "2")), "bulk": "1"}
-        if det["version"] in ("1", "2"):
-            det["community"] = ({"$secret": snmp["community"]["secret"]} if is_secret(snmp.get("community"))
-                                else str(snmp.get("community", "{$SNMP_COMMUNITY}")))
-        else:
-            det.update({"securityname": str(snmp.get("securityname", "")),
-                        "securitylevel": str(snmp.get("securitylevel", "2")),
-                        "authprotocol": str(snmp.get("authprotocol", "1")),
-                        "privprotocol": str(snmp.get("privprotocol", "1"))})
-            for k in ("authpassphrase", "privpassphrase"):
-                if is_secret(snmp.get(k)):
-                    det[k] = {"$secret": snmp[k]["secret"]}
-        out["details"] = det
+        out["details"] = snmp_details(i.get("snmp"), where, create)
+    elif "snmp" in i:
+        raise PlanError(f"{where}: snmp: only applies to an snmp interface")
     return out
 
 
@@ -610,7 +662,7 @@ def plan_new_host(plan: Plan, z: dict, name: str, inv: dict, want: dict, domain:
     tags = tags_list({**(want.get("tags") or {}), zbxlib.MANAGED_TAG: zbxlib.MANAGED_VALUE})
     params = {"host": tech, "groups": [{"$hostgroup": g} for g in want["groups"]],
               "templates": [{"$template": t} for t in want.get("templates") or []], "tags": tags,
-              "interfaces": [iface_params(i) for i in ifaces],
+              "interfaces": [iface_params(i, f"hosts.{name}.interfaces[{n}]") for n, i in enumerate(ifaces)],
               "status": STATUS.get(want.get("status", "enabled"), "0")}
     if want.get("name"):
         params["name"] = str(want["name"])
@@ -746,41 +798,58 @@ def plan_encryption(cfg: dict, where: str, entry, zh: dict, params: dict, change
 
 
 def plan_interfaces(plan: Plan, name: str, zh: dict, desired: list[dict]):
-    """Interfaces matched by type and position (the first of a type is main)."""
+    """The host's interfaces as one host.update carrying the complete list (existing ones by interfaceid, so items
+    stay bound; one left out is removed): Zabbix 8.0 has no hostinterface.create/update/delete in its API (GitHub
+    issue #309), and host.update with interfaces works on every version the skill supports."""
     have: dict[str, list[dict]] = {}
     for i in zh.get("interfaces") or []:
         have.setdefault(str(i.get("type")), []).append(i)
     for lst in have.values():
         lst.sort(key=lambda i: (str(i.get("main")) != "1", int(i.get("interfaceid") or 0)))
     seen: dict[str, int] = {}
-    for d in desired:
-        p = iface_params(d)
-        t = p["type"]
+    wanted, changes, kept = [], [], []
+    for n, d in enumerate(desired):
+        where = f"hosts.{name}.interfaces[{n}]"
+        try:
+            p = iface_params(d, where, create=True)
+            t = p["type"]
+            cur = have.get(t, [])[seen.get(t, 0)] if seen.get(t, 0) < len(have.get(t, [])) else None
+            if cur is not None:
+                p = iface_params(d, where, create=False)
+        except PlanError as e:
+            plan.errors.append(str(e))
+            return
         idx = seen.get(t, 0)
         seen[t] = idx + 1
         p["main"] = "1" if idx == 0 else "0"
-        cur = have.get(t, [])[idx] if idx < len(have.get(t, [])) else None
         label = f"{zbxlib.INTERFACE_TYPES.get(t, t)} interface {p['ip'] or p['dns']}:{p['port']}"
         if cur is None:
-            plan.add("interface", "create", name, "hostinterface.create", {"hostid": zh["hostid"], **p}, [f"+ {label}"])
+            wanted.append(p)
+            changes.append(f"+ {label}")
             continue
         diff = [k for k in ("useip", "ip", "dns", "port") if str(cur.get(k) or "") != p[k]]
-        if t == "2" and "details" in p:
-            cd = cur.get("details") or {}
-            diff += [f"details.{k}" for k, v in p["details"].items()
-                     if not isinstance(v, dict) and str(cd.get(k) or "") != v]
+        if str(cur.get("main")) != p["main"]:
+            diff.append("main")
+        cd = cur.get("details") or {}
+        diff += [f"details.{k}" for k, v in (p.get("details") or {}).items()
+                 if not isinstance(v, dict) and str(cd.get(k) or "") != v]
+        entry = {"interfaceid": cur["interfaceid"], **{k: p[k] for k in ("type", "main", "useip", "ip", "dns", "port")}}
+        if diff and p.get("details"):
+            entry["details"] = p["details"]
+        wanted.append(entry)
+        kept.append(cur["interfaceid"])
         if diff:
-            plan.allow("interface", cur["interfaceid"])
-            upd = {"interfaceid": cur["interfaceid"], **{k: p[k] for k in ("useip", "ip", "dns", "port")}}
-            if "details" in p:
-                upd["details"] = p["details"]
-            plan.add("interface", "update", name, "hostinterface.update", upd, [f"~ {label} ({', '.join(diff)})"])
-    for t, lst in have.items():
-        for cur in lst[seen.get(t, 0):]:
-            plan.allow("interface", cur["interfaceid"])
-            plan.add("interface", "delete", name, "hostinterface.delete", [cur["interfaceid"]],
-                     [f"- {zbxlib.INTERFACE_TYPES.get(t, t)} interface {cur.get('ip') or cur.get('dns')}:"
-                      f"{cur.get('port')} (fails if items use it)"], destructive=True)
+            changes.append(f"~ {label} ({', '.join(diff)})")
+    removed = [cur for t, lst in have.items() for cur in lst[seen.get(t, 0):]]
+    for cur in removed:
+        changes.append(f"- {zbxlib.INTERFACE_TYPES.get(str(cur.get('type')), cur.get('type'))} interface "
+                       f"{cur.get('ip') or cur.get('dns')}:{cur.get('port')} (fails if items use it)")
+    if not changes:
+        return
+    for ident in kept:
+        plan.allow("interface", ident)
+    plan.add("interface", "update", name, "host.update", {"hostid": zh["hostid"], "interfaces": wanted}, changes,
+             destructive=bool(removed))
 
 
 # --------------------------------------------------------------------------- web, certificates, services (#171)
@@ -1347,7 +1416,7 @@ ID_FIELDS = {"hostid": "host", "templateid": "template", "hostmacroid": "hostmac
              "httptestid": "httptest", "serviceid": "service", "slaid": "sla", "globalmacroid": "globalmacro",
              "actionid": "action", "mediatypeid": "mediatype", "druleid": "drule", "regexpid": "regexp",
              "usrgrpid": "usergroup"}
-DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro", "hostinterface.delete": "interface",
+DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro",
                "httptest.delete": "httptest", "action.delete": "action", "mediatype.delete": "mediatype",
                "drule.delete": "drule", "regexp.delete": "regexp"}
 
@@ -1369,6 +1438,9 @@ def check_ids(op: dict, plan: Plan):
     else:
         bad = [f"{f}={op['params'][f]}" for f, kind in ID_FIELDS.items()
                if isinstance(op["params"].get(f), str) and op["params"][f] not in plan.allowed.get(kind, set())]
+        bad += [f"interfaceid={i['interfaceid']}" for i in op["params"].get("interfaces") or []   # GitHub #309
+                if isinstance(i, dict) and "interfaceid" in i
+                and str(i["interfaceid"]) not in plan.allowed.get("interface", set())]
     if bad:
         raise PlanError(f"{op['kind']} {op['target']}: id(s) {', '.join(map(str, bad))} are not in the managed scope")
 

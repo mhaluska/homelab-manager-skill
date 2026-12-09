@@ -384,6 +384,67 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((p.ops[0]["method"], p.ops[0]["params"], p.ops[0]["destructive"]),
                          ("host.delete", ["10001"], True))
 
+    def snmp_data(self):
+        data = base_data()
+        data["host"][0]["interfaces"].append(
+            {"interfaceid": "100012", "type": "2", "main": "1", "useip": "1", "ip": "10.0.0.1", "dns": "",
+             "port": "161", "available": "1",
+             "details": {"version": "3", "bulk": "0", "securityname": "mon", "securitylevel": "2",
+                         "authprotocol": "1", "privprotocol": "0"}})
+        return data
+
+    def test_interfaces_go_in_one_host_update(self):   # GitHub issue #309: Zabbix 8.0 has no hostinterface.*
+        agent = {"type": "agent", "ip": "10.0.0.1"}
+        snmp = {"type": "snmp", "ip": "10.0.0.1", "snmp": {"version": 3, "securitylevel": "authNoPriv"}}
+        p, _ = self.plan({"hosts": {"web1": {"interfaces": [agent, snmp]}}}, self.snmp_data())
+        self.assertEqual(p.errors, [])
+        self.assertEqual(len(p.ops), 1)
+        op = p.ops[0]
+        self.assertEqual((op["method"], op["destructive"]), ("host.update", False))
+        self.assertEqual(op["changes"], ["~ snmp interface 10.0.0.1:161 (details.securitylevel)"])
+        ifs = op["params"]["interfaces"]
+        self.assertEqual([i["interfaceid"] for i in ifs], ["100011", "100012"])
+        self.assertNotIn("details", ifs[0])
+        self.assertEqual(ifs[1]["details"], {"version": "3", "securitylevel": "1"})   # bulk left alone (#308)
+        self.assertFalse(any(o["method"].startswith("hostinterface.") for o in p.ops))
+        zbx_sync.check_ids(op, p)                      # the interface ids are in scope
+        # unchanged: nothing planned
+        same = {**snmp, "snmp": {"version": 3, "securitylevel": 2, "privprotocol": "DES", "bulk": False}}
+        p, _ = self.plan({"hosts": {"web1": {"interfaces": [agent, same]}}}, self.snmp_data())
+        self.assertEqual(p.ops, [])
+        # a new interface and a removed one: the full list, the removal destructive
+        p, _ = self.plan({"hosts": {"web1": {"interfaces": [{"type": "snmp", "ip": "10.0.0.1",
+                                                              "snmp": {"version": 3, "securitylevel": 2}}]}}},
+                         self.snmp_data())
+        op = p.ops[0]
+        self.assertTrue(op["destructive"])
+        self.assertEqual([i.get("interfaceid") for i in op["params"]["interfaces"]], ["100012"])
+        self.assertIn("- agent interface 10.0.0.1:10050 (fails if items use it)", op["changes"])
+        p, _ = self.plan({"hosts": {"web1": {"interfaces": [agent, {"type": "jmx", "ip": "10.0.0.1"}]}}})
+        op = p.ops[0]
+        self.assertEqual(op["changes"], ["+ jmx interface 10.0.0.1:12345"])
+        self.assertNotIn("interfaceid", op["params"]["interfaces"][1])
+        bad = {**op, "params": {**op["params"], "interfaces": [{"interfaceid": "999"}]}}
+        with self.assertRaises(zbx_sync.PlanError):
+            zbx_sync.check_ids(bad, p)
+
+    def test_snmp_keys(self):   # GitHub issue #308
+        new = zbx_sync.iface_params({"type": "snmp", "ip": "10.0.0.5", "snmp": {"version": 3, "bulk": False,
+                                     "authprotocol": "SHA256", "privprotocol": "aes256"}})
+        self.assertEqual(new["details"], {"version": "3", "bulk": "0", "securityname": "", "securitylevel": "2",
+                                          "authprotocol": "3", "privprotocol": "3"})
+        v2 = zbx_sync.iface_params({"type": "snmp", "ip": "10.0.0.5"})
+        self.assertEqual(v2["details"], {"version": "2", "bulk": "1", "community": "{$SNMP_COMMUNITY}"})
+        for snmp, why in (({"bulky": 1}, "unknown snmp key"), ({"privprotocol": "rot13"}, "not one of"),
+                          ({"version": 2, "securityname": "x"}, "only apply to SNMPv3"),
+                          ({"version": 3, "authpassphrase": "plain"}, "secret reference"),
+                          ({"bulk": "maybe"}, "true or false")):
+            with self.assertRaises(zbx_sync.PlanError) as e:
+                zbx_sync.iface_params({"type": "snmp", "snmp": snmp})
+            self.assertIn(why, str(e.exception))
+        p, _ = self.plan({"hosts": {"web1": {"interfaces": [{"type": "snmp", "snmp": {"bulky": 1}}]}}})
+        self.assertTrue(any("unknown snmp key" in e for e in p.errors))
+
     def test_wrappers(self):
         conf = {"wrappers": {"Home DB": {"group": "Templates/Home/OS", "links": ["Linux by Zabbix agent"],
                                          "macros": {"{$X}": "5"}},
