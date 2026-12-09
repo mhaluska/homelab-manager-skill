@@ -345,6 +345,47 @@ class AgentSettingsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class NotMonitoredTests(unittest.TestCase):
+    """zabbix_monitor: false and zabbix.ignore_groups keep the agent off a host (GitHub issue #305)."""
+
+    def test_hosts_not_monitored_are_skipped(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        pb = d / "ansible/playbooks"
+        (pb / "library").mkdir(parents=True)
+        (pb / "library/fake_facts.py").write_text(FAKE_FACTS)
+        (pb / "t.yml").write_text(textwrap.dedent('''\
+            - hosts: all
+              connection: local
+              gather_facts: false
+              tasks:
+                - fake_facts:
+                    facts: {os_family: Unsupported, distribution: Plan9, distribution_major_version: "4",
+                            distribution_version: "4"}
+                  check_mode: false
+                - ansible.builtin.include_role:
+                    name: zabbix_agent2
+            '''))
+        (d / "homelab.yaml").write_text(json.dumps({"zabbix": {"ignore_groups": ["lab"], "agent": {"version": "8.0"}}}))
+        inv = {"all": {"hosts": {"off1": {"zabbix_monitor": False}, "lab1": {}, "on1": {}},
+                       "children": {"lab": {"hosts": {"lab1": {}}}}}}
+        for h in inv["all"]["hosts"].values():
+            h["ansible_python_interpreter"] = "auto_silent"
+        (d / "inv.json").write_text(json.dumps(inv))
+        env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_LOCALHOST_WARNING="0", ANSIBLE_NOCOLOR="1")
+        r = subprocess.run(["ansible-playbook", "-i", str(d / "inv.json"), str(pb / "t.yml"), "--check"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        out = r.stdout
+        self.assertIn("off1: skipped, not monitored on purpose (zabbix_monitor: false)", out)
+        self.assertIn("lab1: skipped, not monitored on purpose (group lab in zabbix.ignore_groups)", out)
+        self.assertIn("on1: Plan9 4 is not supported", out)                 # a monitored host goes on
+        self.assertNotIn("off1: Plan9", out)
+        self.assertNotIn("lab1: Plan9", out)
+        text = (ROLES.parent / "playbooks/zabbix-agent2.yml").read_text()
+        self.assertIn("skipped, not monitored on purpose: {{ hm_skipped | join(', ') }}", text)
+
+
 class ReleaseUpgradeHintTests(unittest.TestCase):
     """A release upgrade leaves HostMetadata naming the old release: the summary of each dist-upgrade playbook names
     zabbix-agent2.yml for hosts the role set up, and zabbix-agent2.yml counts the values it kept (GitHub issue #303)."""

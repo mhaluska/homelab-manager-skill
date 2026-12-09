@@ -1,3 +1,33 @@
+# A host that isn't monitored on purpose (host var zabbix_monitor: false, or one of its groups in
+# zabbix.ignore_groups: the same rule zabbix_api.py follows) gets no agent; one already there is only reported
+# (GitHub issue #305). The playbook lists these hosts at the end.
+- name: Monitored by Zabbix (zabbix_monitor, zabbix.ignore_groups)
+  ansible.builtin.set_fact:
+    zbx_not_monitored: >-
+      {{ 'zabbix_monitor: false' if not (zabbix_monitor | default(true) | bool)
+         else ('group ' ~ (group_names | intersect(zabbix_agent_settings.ignore_groups | default([], true)) | join(', '))
+               ~ ' in zabbix.ignore_groups')
+         if group_names | intersect(zabbix_agent_settings.ignore_groups | default([], true)) else '' }}
+
+- name: Not monitored on purpose
+  when: zbx_not_monitored | length > 0
+  block:
+    - name: Zabbix Agent 2 already there
+      ansible.builtin.stat:
+        path: /etc/zabbix/zabbix_agent2.conf
+      register: zbx_unmonitored_agent
+      when: ansible_facts.os_family | default('') != 'Windows'
+
+    - name: Skipped
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: skipped, not monitored on purpose ({{ zbx_not_monitored }}).
+          {{- ' Zabbix Agent 2 is installed here: remove it by hand (with the user''s yes) if it should not run.'
+              if zbx_unmonitored_agent.stat.exists | default(false) else '' }}
+
+    - name: Nothing more on this host
+      ansible.builtin.meta: end_host
+
 - name: Agent 2 on Windows
   ansible.builtin.include_tasks: windows.yml
   when: ansible_facts.os_family == 'Windows'
