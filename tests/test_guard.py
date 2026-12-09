@@ -955,7 +955,9 @@ class GuardConfigTests(unittest.TestCase):
         for cmd in (f"{r} discover", f"{r} plan", f"{r} problems --min high", f"{r} maintenance list",
                     f"{r} plan --admin --rotate-psk",   # only a plan: apply is what asks (GitHub issue #230)
                     f"{r} templates", f"{w} template-import zabbix/templates/a.yaml --compare", f"{r} export",
-                    f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example"):
+                    f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example",
+                    f"{r} template-export 'Home Linux'",   # a read into zabbix/templates/ (GitHub issue #310)
+                    f"{r} template-export 'A' 'B' --out zabbix/templates/ab.yaml --force"):
             self.assertIsNone(self.d(cmd), cmd)
 
     def test_opnsense_writes_ask(self):  # GitHub issue #235
@@ -1390,6 +1392,8 @@ class ReadonlyTests(unittest.TestCase):
             py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance --name x stop"),
             py("zabbix_api.py", "ack a --message m"), py("zabbix_api.py", "templates --upstream"),
             py("zabbix_api.py", "template-fetch x"), py("zabbix_api.py", "template-import t.yaml"),
+            py("zabbix_api.py", "template-import t.yaml --allow-removals"),
+            py("zabbix_api.py", "template-export x --out /etc/x.yaml"),
             py("zabbix_api.py", "get host.create"), py("zabbix_api.py", "get host.get user.get"),
             py("zabbix_api.py", "plan --out /etc/plan.json"), py("zabbix_api.py"),
             py("config_set.py", "permissions.auto_allow_readonly=true --dry-run"),   # the guard asks: a finding wins
