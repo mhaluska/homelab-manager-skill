@@ -21,8 +21,9 @@ listening sockets, Samba shares, NFS exports, containers, tunnel clients). This 
   commands, a wide Server=, AllowRoot); the OPNsense firewalls' findings that `opnsense_api.py audit` wrote
   (opnsense.json, GitHub issue #235: counted with the site's, accepted like them); the Synology NAS findings that
   `synology_api.py audit` wrote (synology.json, GitHub issue #254: listed apart like the routers', with their own
-  accept list `synology_audit_accept`) and the TrueNAS findings of `truenas_api.py audit` (truenas.json, GitHub
-  issue #276, accept list `truenas_audit_accept`);
+  accept list `synology_audit_accept`), the TrueNAS findings of `truenas_api.py audit` (truenas.json, GitHub
+  issue #276, accept list `truenas_audit_accept`) and the public DNS findings of `dns_api.py check` (dns.json,
+  GitHub issue #313, of no site, accept list `dns.accept` in homelab.yaml);
 - checks this Mac (FileVault, application firewall, SIP, Gatekeeper, SSH agent keys; `softwareupdate -l` only with
   --mac-updates, it is slow and asks Apple's servers).
 It prints a Markdown report and writes the findings back into discovery/security.json (unless --no-write), which
@@ -1500,9 +1501,12 @@ def opnsense_found(root: Path, scope_keys: set) -> tuple[dict, str]:
 # --------------------------------------------------------------------------- NAS audits (GitHub issues #254, #276)
 
 # (discovery file, label, script, accept var, what the report says it read, inventory group)
-NAS_AUDITS = [("synology.json", "Synology NAS", "synology_api.py", "synology_audit_accept", "the Synology NAS audit",
-               "synology"),
-              ("truenas.json", "TrueNAS", "truenas_api.py", "truenas_audit_accept", "the TrueNAS audit", "truenas")]
+NAS_AUDITS = [("synology.json", "Synology NAS", "synology_api.py audit", "synology_audit_accept",
+               "the Synology NAS audit", "synology"),
+              ("truenas.json", "TrueNAS", "truenas_api.py audit", "truenas_audit_accept", "the TrueNAS audit", "truenas"),
+              # GitHub issue #313: public DNS zones, not of a site (always in scope), accepted in homelab.yaml
+              ("dns.json", "Public DNS", "dns_api.py check", "dns.accept", "the public DNS check", None)]
+SITELESS = {"dns.json": "zones"}     # discovery files whose records belong to no site: {file: top-level key}
 
 
 def nas_found(root: Path, scope_keys: set, file: str = "synology.json") -> tuple[list, str, set]:
@@ -1511,8 +1515,9 @@ def nas_found(root: Path, scope_keys: set, file: str = "synology.json") -> tuple
     the date of the newest audit ('' when none) and the names of the NAS audited in scope."""
     doc = read_json(root / "discovery" / file)
     out, when, names = [], [], set()
-    for name, d in sorted((doc.get("devices") or {}).items()):
-        if not isinstance(d, dict) or d.get("site") not in scope_keys or not isinstance(d.get("findings"), list):
+    for name, d in sorted((doc.get(SITELESS.get(file, "devices")) or {}).items()):
+        if not isinstance(d, dict) or (file not in SITELESS and d.get("site") not in scope_keys) \
+                or not isinstance(d.get("findings"), list):
             continue
         when.append(str(d.get("audited_at") or "?")[:10])
         names.add(name)
@@ -1668,7 +1673,7 @@ def report(cfg: dict, hosts: dict, mac: dict | None, accepts: dict, mac_accepted
             lines.append(f"- {f.get('severity')}: {clean(f.get('text'), 500)} — {dev} · `{f.get('key')}`")
         lines.append("")
     for file, label, script, var, _, _ in kinds:
-        lines += [f"## {label}", "", f"From `{script} audit` (discovery/{file}; its own accept list `{var}`): not "
+        lines += [f"## {label}", "", f"From `{script}` (discovery/{file}; its own accept list `{var}`): not "
                   "counted above.", ""]
         for dev, f in sorted(by_kind[label], key=lambda x: (ORDER.get(x[1].get("severity"), 9), x[0],
                                                             x[1].get("key", ""))):
@@ -2184,7 +2189,7 @@ def main(argv=None):
     for file, label, script, _, _, group in ([] if a.host else NAS_AUDITS):
         if file not in nas_seen and any(group in (v.get("_groups_all") or v.get("groups") or [])
                                         for v in inventory.values()):
-            todo.append(f"- {label}: `with_secrets.py {group} -- python3 …/{script} audit`, then this script again.")
+            todo.append(f"- {label}: `with_secrets.py {group} -- python3 …/{script}`, then this script again.")
     if zabbix_todo:
         todo.append("- Zabbix: `with_secrets.py zabbix-ro zabbix-admin -- python3 …/zabbix_api.py audit` (the admin "
                     "token is optional and only read with), then this script again.")
