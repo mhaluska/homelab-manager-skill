@@ -17,7 +17,8 @@ All lifecycle changes go through OpenTofu (`tofu/environments/<env>/homelab.auto
    - Template on another node: see "Storage per node" (`template_node`, or a template on that node).
    - IP: static CIDR if the user gives one or the network has a plan; otherwise `dhcp`.
    - Disk: default 20 GiB unless asked; check free space on the target storage.
-   - 8 GB = `memory_mib = 8192`.
+   - 8 GB = `memory_mib = 8192`. "4 CPUs" = 4 vCPUs = `sockets` × `cores`: 1 socket unless the VM is larger than
+     one host socket (cores or memory), then `numa = true` with the split matching the node (opentofu.md "CPU topology").
    - A Windows VM: `os_type` (e.g. `win11`) and `ansible_groups = ["windows"]` (windows-appliances.md).
    - Tags: follow the existing guests' convention; the template's OS (e.g. `rocky`) can be proposed as one.
 2. Add the entry, `tofu fmt`, `validate`, `plan -out`. Expect exactly `+1 create`

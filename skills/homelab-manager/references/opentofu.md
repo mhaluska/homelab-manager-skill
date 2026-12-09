@@ -40,6 +40,15 @@ container's features); `console_mode` (`tty`), `tty_count`, `console`; `mount_po
 for a bind mount (adding or changing one needs root@pam). Removing or reordering items changes the container's
 mount points, and a removed volume's data may go with it: treat it like a disk change (approval).
 
+CPU topology (VMs): vCPUs = `sockets` × `cores` (`cores` is per socket; Proxmox shows the product as the VM's
+CPUs). A VM that fits in one host socket stays at 1 socket (`sockets` left out): no gain from more, and a later
+migration to a single-socket node is simpler. A new VM with more vCPUs than one host socket has cores, or more
+memory than one socket's share of the node's RAM, gets `numa = true` and `sockets` × `cores` split to match the
+node (e.g. 2 sockets × 8 on a 2-socket node for 16 vCPUs); ask when the count doesn't divide evenly. The node's
+sockets and cores per socket are in `discovery/proxmox.json` (`nodes[].sockets`, `cores_per_socket`).
+`drift_report.py` lists, as information, VMs larger than one socket on a multi-socket node without NUMA, and VMs
+with several sockets on a single-socket node.
+
 UEFI (VMs): `bios` (`seabios`; `ovmf` for UEFI), `efi_disk = { datastore, type, pre_enrolled_keys }` (the UEFI
 variables; `type` `4m`, or `2m` for older VMs; `pre_enrolled_keys` false, true for Secure Boot with the
 distribution's and Microsoft's keys, needs `4m`), `tpm_state = { datastore, version }` (a vTPM; `version` `v2.0` or `v1.2`); a `datastore` left

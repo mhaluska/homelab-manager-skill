@@ -23,7 +23,8 @@ RouterOS devices whose configuration differs from routeros/<device>.yaml (discov
 Public DNS zones whose records differ from dns/<zone>.yaml, or that are delegated to another provider
 (discovery/dns.json, written by `dns_api.py drift` and `info`), are listed the same way (GitHub issue #313).
 Container addresses from discovery/*containers.json (docker-containers.yml, or a NAS recorded by hand) are
-listed as containers, not as unmanaged devices. Attribute drift inside OpenTofu itself is best seen
+listed as containers, not as unmanaged devices. VMs whose CPU topology doesn't fit their node (larger than one host
+socket without NUMA, several sockets on a single-socket node) are listed as information (GitHub #324). Attribute drift inside OpenTofu itself is best seen
 with `tofu plan -refresh-only`; this report covers the gaps between the sources.
 """
 from __future__ import annotations
@@ -201,6 +202,39 @@ def cpu_drift(m: dict, g: dict) -> list[str]:
         return [f"vCPUs {want} ({sockets} × {cores}) → live {total}"] if total and total != want else []
     total = _count(g.get("cpus"), None)
     return [f"cores {cores} → live {total}"] if total and total != cores else []
+
+
+def topology_notes(snap: dict, gref=lambda g: str(g["vmid"])) -> list[str]:
+    """VMs whose CPU topology doesn't fit their node (GitHub #324, information, not findings): a VM larger than one
+    host socket (more vCPUs than its cores, or more memory than its share) on a multi-socket node without NUMA,
+    and a VM with several sockets on a single-socket node (after a migration?). Needs the node's sockets and cores
+    per socket (a snapshot taken since GitHub #324) and the guest's config (--details)."""
+    nodes = {n.get("node"): n for n in snap.get("nodes") or []
+             if _count(n.get("sockets"), None) and _count(n.get("cores_per_socket"), None)}
+    out = []
+    for g in snap.get("guests") or []:
+        conf, n = g.get("config"), nodes.get(g.get("node"))
+        if g.get("type") != "vm" or g.get("template") or not isinstance(conf, dict) or not conf or not n:
+            continue
+        sockets, cores = _count(conf.get("sockets")), _count(conf.get("cores"))
+        if not sockets or not cores:
+            continue
+        hs, hc = int(n["sockets"]), int(n["cores_per_socket"])
+        mem = re.search(r"\d+", str(conf.get("memory") or ""))
+        mem_gib = int(mem.group(0)) / 1024 if mem else float(g.get("mem_gib") or 0)
+        share = float(n.get("mem_gib") or 0) / hs
+        numa = str(conf.get("numa") or "0").strip() in ("1", "true", "True")
+        ref = f"{gref(g)} `{g.get('name')}` on {g.get('node')}"
+        if hs > 1 and not numa and (sockets * cores > hc or (share and mem_gib > share)):
+            why = " and ".join(x for x in (f"{sockets * cores} vCPUs > {hc} cores" if sockets * cores > hc else "",
+                                           f"{mem_gib:g} GiB > {share:.0f} GiB" if share and mem_gib > share else "") if x)
+            out.append(f"- {ref}: larger than one of the node's {hs} sockets ({why} per socket) without NUMA — set "
+                       f"`numa = true` with sockets × cores split to match the node (references/opentofu.md, \"CPU "
+                       "topology\")")
+        elif hs == 1 and sockets > 1:
+            out.append(f"- {ref}: {sockets} sockets × {cores} cores on a single-socket node (migrated?) — "
+                       f"1 × {sockets * cores} gives the same vCPUs")
+    return out
 
 
 def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | None = None) -> tuple[list[str], int]:
@@ -664,6 +698,11 @@ def main():
         else:
             L.append("Each node has the configured storage, with the content it needs.")
         L.append("")
+
+    for st, p in snaps:   # GitHub #324: information only, not counted as findings
+        notes = topology_notes(p, gref)
+        if notes:
+            L += [f"## VM CPU topology{in_site(st)} (information)", "", *notes, ""]
 
     if ans:
         L += ["## Ansible inventory", ""]

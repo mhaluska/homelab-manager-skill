@@ -18,8 +18,8 @@ The snapshot goes into discovery/proxmox.json under its site (GitHub issue #75),
 (--out FILE: the snapshot alone, to that file). Several sites (sites: in homelab.yaml): --site NAME reads that
 site's Proxmox with its own token; --all-sites reads each in turn and carries on past one that can't be reached
 (exit 1 then).
-Each node's subscription (status, level, next due date), web UI certificate and each network storage's server
-are read too, and storage health (GitHub issue #152): each node's ZFS pools (state, errors, last scrub) and disks (SMART
+Each node's CPU sockets and cores per socket (from its status; GitHub #324), subscription (status, level, next due
+date), web UI certificate and each network storage's server are read too, and storage health (GitHub issue #152): each node's ZFS pools (state, errors, last scrub) and disks (SMART
 health, wear), replication jobs, and Ceph health where a storage uses the cluster's own Ceph — all with Sys.Audit; a
 read that fails is one note in storage_health, not an error. A `pbs` storage's datastore (GC, prune and verify job
 runs, snapshots verified and the newest verified one; GitHub issue #151) is read from the Proxmox Backup Server with a
@@ -709,6 +709,10 @@ def collect(pve: PVE, details: bool, jobs: int = 8, pbs=None) -> dict:
         ns = get(f"/nodes/{n['node']}/status", f"node {n['node']} status", {})
         n["pveversion"] = clean(ns.get("pveversion"))
         n["kernel"] = clean((ns.get("current-kernel") or {}).get("release") or ns.get("kversion"))
+        ci = ns.get("cpuinfo") if isinstance(ns.get("cpuinfo"), dict) else {}
+        for key, src in (("sockets", "sockets"), ("cores_per_socket", "cores")):   # GitHub #324: a VM's NUMA fit
+            if str(ci.get(src) or "").isdigit() and int(ci[src]) > 0:
+                n[key] = int(ci[src])
         sub = subscription(pve, n["node"])
         if sub:
             n["subscription"] = sub

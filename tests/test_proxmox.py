@@ -152,7 +152,7 @@ class InventoryErrorTests(unittest.TestCase):
             if path.endswith("/config"):
                 return {"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0"}
             if path.startswith("/nodes/pve1/status"):
-                return {"pveversion": "pve-manager/9.0.3"}
+                return {"pveversion": "pve-manager/9.0.3", "cpuinfo": {"cpus": 32, "sockets": 2, "cores": 8}}
             return [] if not path.endswith(("/subscription", "/current")) else {}
         pve._get = fake
         snap = inv.collect(pve, details=True)
@@ -161,6 +161,8 @@ class InventoryErrorTests(unittest.TestCase):
         self.assertIn("config", snap["guests"][0])
         self.assertNotIn("config", snap["guests"][1])
         self.assertEqual(snap["nodes"][0]["pveversion"], "pve-manager/9.0.3")
+        self.assertEqual((snap["nodes"][0]["sockets"], snap["nodes"][0]["cores_per_socket"]), (2, 8))   # GitHub #324
+        self.assertNotIn("sockets", snap["nodes"][1])   # status not read
         errs = "\n".join(snap["errors"])
         self.assertIn("node pve2 network: Proxmox API refused /nodes/pve2/network (500)", errs)
         self.assertIn("node pve2 status: Proxmox API /nodes/pve2/status: timed out", errs)
