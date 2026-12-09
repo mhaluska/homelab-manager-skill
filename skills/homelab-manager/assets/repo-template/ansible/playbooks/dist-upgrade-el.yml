@@ -39,7 +39,9 @@
 # distro-sync`, iptables-legacy excluded so iptables stays on nft), and, as the depsolve can't see file conflicts,
 # a download of the set and `rpm --test` (el_conflict_test) with the signatures of third-party packages checked
 # against the keys their repository lists; downgrades listed, and a vendor's EL9 release package compared with its
-# EL8 repository sections. It refuses depsolve problems, unknown file conflicts, packages their repository's keys
+# EL8 repository sections. On a Zabbix server or proxy: the SNMPv3 devices it polls with DES privacy (discovery/
+# zabbix.json; EL9's net-snmp has no DES), refused until moved or -e el_snmp_des_ack=true (GitHub issue #306).
+# It refuses depsolve problems, unknown file conflicts, packages their repository's keys
 # don't verify, enabled repository sections the vendor's EL9 release package dropped (el_disable_repos),
 # removals matching autoremove_protect, removals of packages installed from a repository other than the
 # distribution's (EPEL, third-party: no EL9 build of them there), and SHA-1 signed packages the transaction leaves
@@ -228,6 +230,15 @@
       ansible.builtin.shell: >-
         rpm -qa --qf '%{NAME} %{VERSION}\n' 'postgresql*-server' mariadb-server mysql-server 2>/dev/null | sort; true
       register: hm_el_db
+      changed_when: false
+      check_mode: false
+      when: hm_el_state not in ['done', 'synced']
+
+    # EL9's net-snmp has no DES: a Zabbix server or proxy upgraded to EL9 can no longer poll SNMPv3 devices that use
+    # DES privacy (GitHub issue #306)
+    - name: Zabbix server or proxy
+      ansible.builtin.shell: rpm -qa --qf '%{NAME}\n' 'zabbix-server*' 'zabbix-proxy*' 2>/dev/null; true
+      register: hm_el_zbx
       changed_when: false
       check_mode: false
       when: hm_el_state not in ['done', 'synced']
@@ -616,6 +627,46 @@
           {%- endfor -%}
           {{ out }}
 
+    - name: SNMPv3 devices with DES privacy this Zabbix server or proxy polls (discovery/zabbix.json)
+      ansible.builtin.set_fact:
+        hm_el_snmp_des: >-
+          {%- set d = (lookup('ansible.builtin.file', playbook_dir ~ '/../../discovery/zabbix.json', errors='ignore')
+                       or '{}') | from_json -%}
+          {%- set proxy = hm_el_zbx.stdout is search('zabbix-proxy') -%}
+          {%- set names = [inventory_hostname, inventory_hostname_short, ansible_facts.fqdn | default(''),
+                           zabbix_host_name | default('')] -%}
+          {%- set mine = d.proxies | default([]) | selectattr('name', 'in', names) | map(attribute='proxyid')
+                         | map('string') | list -%}
+          {%- set out = [] -%}
+          {%- if not d.hosts | default({}) -%}
+            {%- set _ = out.append('unknown: no discovery/zabbix.json, run zabbix_api.py discover') -%}
+          {%- endif -%}
+          {%- for name, h in d.hosts | default({}) | dictsort -%}
+            {%- set pid = h.proxyid | default('0') | string -%}
+            {%- set polled = (pid in mine) if proxy else (pid in ['0', '']) -%}
+            {%- if polled -%}
+              {%- for i in h.interfaces | default([]) if i.type | default('') == 'snmp' -%}
+                {%- if 'snmp' not in i -%}
+                  {%- set _ = out.append('unknown: discovery/zabbix.json has no SNMP details, run zabbix_api.py discover') -%}
+                {%- elif i.snmp.version | default('') == '3' and i.snmp.securitylevel | default('') == '2'
+                         and i.snmp.privprotocol | default('') == '0' -%}
+                  {%- set _ = out.append(name ~ ' (' ~ (i.ip | default('', true) or i.dns | default('')) ~ ')') -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out | unique }}
+      when: hm_el_zbx is not skipped and hm_el_zbx.stdout | default('') | trim | length > 0
+
+    - name: SNMPv3 DES stops the upgrade until it is dealt with (or el_snmp_des_ack=true)
+      ansible.builtin.set_fact:
+        hm_preflight: >-
+          {{ hm_preflight + ['Zabbix ' ~ ('proxy' if hm_el_zbx.stdout is search('zabbix-proxy') else 'server')
+             ~ ' on EL9 cannot poll SNMPv3 with DES privacy (EL9 net-snmp has no DES): ' ~ hm_el_snmp_des | join(', ')
+             ~ '. Move them to AES on the device and in zabbix/config.yaml (snmp.privprotocol), or to authNoPriv while a '
+             ~ 'device offers only DES; or after a review -e el_snmp_des_ack=true'] }}
+      when: hm_el_snmp_des | default([]) | length > 0 and not (el_snmp_des_ack | default(false) | bool)
+
     - name: Pre-flight report
       ansible.builtin.debug:
         msg:
@@ -664,6 +715,10 @@
           python39_stack: "{{ hm_el_python39[1:] | join(' — ') if hm_el_python39 else 'none' }}"
           iptables_ebtables: "{{ 'removed before the run (rpm -e --nodeps)' if hm_el_ebtables else 'none' }}"
           libraries_compat: "{{ hm_el_libs }}"
+          zabbix_snmpv3_des: >-
+            {{ (hm_el_snmp_des | join(', ') ~ (' (accepted: el_snmp_des_ack)' if el_snmp_des_ack | default(false) | bool
+                else '')) if hm_el_snmp_des | default([]) else ('none' if hm_el_zbx.stdout | default('') | trim
+                else 'n/a (no Zabbix server or proxy here)') }}
           pip_tools: "{{ hm_el_piptools }}"
           gpg_keys_to_remove: "{{ hm_el_keys | rejectattr(1, 'equalto', 'ok') | map('join', ' ') | list }}"
           dry_run: >-

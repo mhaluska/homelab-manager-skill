@@ -386,6 +386,54 @@ class NotMonitoredTests(unittest.TestCase):
         self.assertIn("skipped, not monitored on purpose: {{ hm_skipped | join(', ') }}", text)
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class SnmpDesPreflightTests(unittest.TestCase):
+    """dist-upgrade-el.yml: a Zabbix server or proxy going to EL9 lists the SNMPv3 DES devices it polls (#306)."""
+
+    def run_tasks(self, discovery, packages, ack=False):
+        pb = (ROLES.parent / "playbooks/dist-upgrade-el.yml").read_text()
+        a = pb.index("    - name: SNMPv3 devices with DES privacy this Zabbix server or proxy polls")
+        b = pb.index("    - name: Pre-flight report")
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "ansible/playbooks").mkdir(parents=True)
+        if discovery is not None:
+            (d / "discovery").mkdir()
+            (d / "discovery/zabbix.json").write_text(json.dumps(discovery))
+        play = ("- hosts: all\n  connection: local\n  gather_facts: false\n  tasks:\n"
+                "    - ansible.builtin.set_fact:\n        hm_preflight: []\n" + pb[a:b]
+                + "    - ansible.builtin.copy:\n        dest: \"{{ out }}\"\n"
+                  "        content: \"{{ {'des': hm_el_snmp_des | default([]), 'pre': hm_preflight} | to_json }}\"\n")
+        (d / "ansible/playbooks/t.yml").write_text(play)
+        out = d / "out.json"
+        extra = {"hm_el_zbx": {"stdout": packages}, "out": str(out),
+                 "ansible_python_interpreter": sys.executable}
+        if ack:
+            extra["el_snmp_des_ack"] = True
+        r = subprocess.run(["ansible-playbook", "-i", "zbx1,", str(d / "ansible/playbooks/t.yml"),
+                            "-e", json.dumps(extra)], capture_output=True, text=True, timeout=300,
+                           env=dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="0"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(out.read_text())
+
+    def test_des_devices_of_this_poller(self):
+        des = {"type": "snmp", "ip": "10.0.0.7", "snmp": {"version": "3", "securitylevel": "2", "privprotocol": "0"}}
+        aes = {"type": "snmp", "ip": "10.0.0.8", "snmp": {"version": "3", "securitylevel": "2", "privprotocol": "1"}}
+        disc = {"proxies": [{"name": "zbx1", "proxyid": "5"}],
+                "hosts": {"nas1": {"proxyid": "0", "interfaces": [des]}, "nas2": {"proxyid": "0", "interfaces": [aes]},
+                          "far1": {"proxyid": "5", "interfaces": [dict(des, ip="10.9.0.7")]}}}
+        out = self.run_tasks(disc, "zabbix-server-pgsql")
+        self.assertEqual(out["des"], ["nas1 (10.0.0.7)"])
+        self.assertIn("Zabbix server on EL9 cannot poll SNMPv3 with DES privacy", out["pre"][0])
+        self.assertIn("el_snmp_des_ack=true", out["pre"][0])
+        self.assertEqual(self.run_tasks(disc, "zabbix-proxy-sqlite3")["des"], ["far1 (10.9.0.7)"])
+        self.assertEqual(self.run_tasks(disc, "zabbix-server-pgsql", ack=True)["pre"], [])
+        self.assertEqual(self.run_tasks(disc, ""), {"des": [], "pre": []})            # not a Zabbix server
+        old = {"hosts": {"nas1": {"proxyid": "0", "interfaces": [{"type": "snmp", "ip": "10.0.0.7"}]}}}
+        self.assertIn("no SNMP details", self.run_tasks(old, "zabbix-server-mysql")["pre"][0])
+        self.assertIn("no discovery/zabbix.json", self.run_tasks(None, "zabbix-server-mysql")["pre"][0])
+
+
 class ReleaseUpgradeHintTests(unittest.TestCase):
     """A release upgrade leaves HostMetadata naming the old release: the summary of each dist-upgrade playbook names
     zabbix-agent2.yml for hosts the role set up, and zabbix-agent2.yml counts the values it kept (GitHub issue #303)."""

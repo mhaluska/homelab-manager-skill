@@ -286,6 +286,7 @@ class GuardInfraTests(unittest.TestCase):
         el = "ansible-playbook playbooks/dist-upgrade-el.yml -e target=ct1 -e target_release=9"
         self.assertEqual(decision(el, self.d), "ask")                                    # GitHub issue #266
         self.assertIsNone(decision(el + " --check", self.d))
+        self.assertIsNone(decision(el + " -e el_snmp_des_ack=true --check", self.d))     # GitHub issue #306
         self.assertEqual(decision(el + " -e el_after_only=true -e el_cleanup=true", self.d), "ask")
         ros = "ansible-playbook playbooks/routeros-restrict-management.yml -l sw1"      # GitHub issue #80
         self.assertIsNone(decision(ros + " --check", self.d))
