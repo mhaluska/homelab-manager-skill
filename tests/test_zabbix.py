@@ -1201,6 +1201,78 @@ class TemplateTests(unittest.TestCase):
         finally:
             zbxlib.connect = orig
 
+    def test_template_export_and_import_removals(self):  # GitHub issue #310
+        import argparse
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        data = base_data()
+        data["template"][1].update(vendor_name="", vendor_version="")
+        data["template"][0].update(vendor_name="Zabbix", vendor_version="8.0-3")
+        compare = {"templates": {"updated": [{"before": {}, "after": {"template": "Home Linux"},
+                                              "items": {"added": [{}]}}]},
+                   "triggers": {"removed": [{}, {}]}}
+        clients = []
+
+        class Fake(FakeZabbix):
+            def call(self, method, params=None):
+                if method == "template.get" and params.get("filter"):
+                    key, want = next(iter(params["filter"].items()))
+                    return [t for t in self.data["template"] if t.get(key) in want or t.get("host") in want
+                            and key == "host"]
+                if method == "configuration.export":
+                    self.calls.append(method)
+                    self.exported = params
+                    return "zabbix_export:\n  version: '8.0'\n"
+                out = super().call(method, params)
+                return compare if method == "configuration.importcompare" else out
+
+        def connect(cfg, role="ro", env=None):
+            clients.append(Fake(data, role=role))
+            return clients[-1]
+
+        cfg = {**CFG, "_root": str(tmp)}
+        orig = zbxlib.connect
+        zbxlib.connect = connect
+        try:
+            ex = argparse.Namespace(names=["Home Linux"], out=None, force=False)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(zbx_templates.cmd_template_export(ex, cfg), 0)
+            f = tmp / "zabbix" / "templates" / "home-linux.yaml"
+            self.assertTrue(f.exists())
+            self.assertEqual(clients[-1].role, "ro")
+            self.assertEqual(clients[-1].exported["options"], {"templates": ["501"]})
+            self.assertIn("template-import zabbix/templates/home-linux.yaml --compare", out.getvalue())
+            with self.assertRaises(hmlib.ConfigError):                       # your edits are not overwritten
+                zbx_templates.cmd_template_export(ex, cfg)
+            with self.assertRaises(hmlib.ConfigError) as e:
+                zbx_templates.cmd_template_export(argparse.Namespace(names=["Nope"], out=None, force=False), cfg)
+            self.assertIn("Nope: no template", str(e.exception))
+            with self.assertRaises(hmlib.ConfigError):                       # two templates need --out
+                zbx_templates.cmd_template_export(argparse.Namespace(names=["Home Linux", "Other Linux"], out=None,
+                                                                     force=False), cfg)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                zbx_templates.cmd_template_export(argparse.Namespace(names=["Linux by Zabbix agent"],
+                                                                     out=str(tmp / "o.yaml"), force=False), cfg)
+            self.assertIn("official: Zabbix 8.0-3", out.getvalue())
+            # import: removed top-level triggers are a warning in --compare and stop the import without the flag
+            f.write_text(json.dumps({"zabbix_export": {"templates": [{"template": "Home Linux",
+                                                                      "groups": [{"name": "Templates/Home/OS"}]}]}}))
+            imp = dict(file=str(f), compare=True, keep_missing=False, admin=False, allow_removals=False)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(zbx_templates.cmd_template_import(argparse.Namespace(**imp), cfg), 0)
+            self.assertIn("WARNING: the import removes", out.getvalue())
+            self.assertIn("/triggers: 2 removed", out.getvalue())
+            with self.assertRaises(hmlib.ConfigError) as e, contextlib.redirect_stdout(io.StringIO()):
+                zbx_templates.cmd_template_import(argparse.Namespace(**{**imp, "compare": False}), cfg)
+            self.assertIn("--allow-removals", str(e.exception))
+            self.assertNotIn("configuration.import", [m for m, _ in clients[-1].writes])
+            with contextlib.redirect_stdout(io.StringIO()):
+                zbx_templates.cmd_template_import(argparse.Namespace(**{**imp, "compare": False,
+                                                                        "allow_removals": True}), cfg)
+            self.assertIn("configuration.import", [m for m, _ in clients[-1].writes])
+        finally:
+            zbxlib.connect = orig
+
     def test_compare_summary(self):
         diff = {"templates": {"updated": [{"before": {}, "after": {"template": "Linux by Zabbix agent"},
                                            "items": {"added": [{}, {}], "removed": [{}]}}]}}

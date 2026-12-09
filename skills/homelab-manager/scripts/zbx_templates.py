@@ -2,9 +2,11 @@
 
     zabbix_api.py templates [--upstream] [--branch release/8.0]   # in use; --upstream: newer official versions
     zabbix_api.py template-fetch <template name…> [--branch …]     # official YAML → zabbix/templates/
+    zabbix_api.py template-export <template name…> [--out F]       # templates on the server → zabbix/templates/
     zabbix_api.py template-import <file.yaml> --compare            # what an import would change (rw token)
     zabbix_api.py template-import <file.yaml> [--admin]            # export first (rollback), then import (rw token;
-                                                                   # --admin only for a template group not there yet)
+                                                                   # --admin only for a template group not there yet;
+                                                                   # --allow-removals when it drops triggers, items …)
 
 Official templates come only from the zabbix/zabbix repository on GitHub, branch release/<server major.minor>:
 --upstream and template-fetch are downloads, so the guard asks first. A downloaded file is data: it is read with
@@ -179,6 +181,7 @@ def cmd_template_fetch(a, cfg) -> int:
 
 IMPORT_RULES_DELETE = ("items", "triggers", "discoveryRules", "graphs", "httptests", "valueMaps",
                        "templateDashboards")
+REMOVAL_KINDS = ("items", "triggers", "discoveryRules", "graphs", "httptests", "templateDashboards")
 
 
 def import_rules(delete_missing: bool, create_groups: bool = False) -> dict:
@@ -250,6 +253,60 @@ def summarize(diff, path="") -> list[str]:
     return out
 
 
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "template"
+
+
+def cmd_template_export(a, cfg) -> int:
+    """Templates on the server as one file to edit and import again (GitHub issue #310): configuration.export of
+    just them, so their top-level triggers and graphs (the ones over several items) and value maps come along."""
+    root = Path(cfg["_root"])
+    c = zbxlib.connect(cfg, "ro")
+    found, problems = [], []
+    for name in a.names:
+        rows = c.call("template.get", {"output": ["templateid", "host", "name", "vendor_name", "vendor_version"],
+                                       "filter": {"host": [name]}}) or []
+        rows = rows or c.call("template.get", {"output": ["templateid", "host", "name", "vendor_name",
+                                                          "vendor_version"], "filter": {"name": [name]}}) or []
+        if len(rows) != 1:
+            problems.append(f"{name}: {'no template' if not rows else f'{len(rows)} templates'} with that name")
+            continue
+        found.append(rows[0])
+    if problems:
+        raise hmlib.ConfigError("; ".join(problems) + " (zabbix_api.py templates lists the names)")
+    if a.out:
+        out = Path(a.out)
+        out = out if out.is_absolute() else Path.cwd() / out
+    elif len(found) == 1:
+        out = root / TEMPLATES_DIR / f"{slug(found[0]['host'])}.yaml"
+    else:
+        raise hmlib.ConfigError("several templates go into one file: name it with --out")
+    if out.exists() and not a.force:
+        raise hmlib.ConfigError(f"{out} exists (your edits?): --force replaces it, or choose another --out")
+    text = c.call("configuration.export", {"format": "yaml",
+                                           "options": {"templates": [t["templateid"] for t in found]}})
+    out.parent.mkdir(parents=True, exist_ok=True)
+    hmlib.atomic_write(out, text if text.endswith("\n") else text + "\n")
+    full, base = out.resolve(), root.resolve()
+    shown = full.relative_to(base) if full.is_relative_to(base) else full
+    for t in found:
+        vendor = f" (official: {t['vendor_name']} {t.get('vendor_version') or ''}".rstrip() + ")" \
+            if t.get("vendor_name") else ""
+        print(f"  {hmlib.clean(t['host'], 80)}{vendor}")
+        if vendor:
+            print("    an official template: an upgrade replaces your edits; for newer versions use "
+                  "`templates --upstream` and template-fetch, for your own changes a copy (wrapper) of it")
+    print(f"Wrote {shown}: edit it, then `zabbix_api.py template-import {shown} --compare` shows what an import "
+          "changes.")
+    return 0
+
+
+def removals(lines: list[str]) -> list[str]:
+    """The compare lines that remove items, triggers, graphs … (GitHub issue #310: a file cut out by hand often lacks
+    the top-level triggers and graphs, and the import would delete them)."""
+    return [x for x in lines if " removed" in x and x.split(":")[0].rsplit("/", 1)[-1] in REMOVAL_KINDS]
+
+
 def cmd_template_import(a, cfg) -> int:
     root = Path(cfg["_root"])
     f = Path(a.file)
@@ -275,9 +332,19 @@ def cmd_template_import(a, cfg) -> int:
     rules = import_rules(not a.keep_missing, bool(new_groups))
     lines = summarize(c.call("configuration.importcompare", {"format": "yaml", "rules": rules, "source": text}))
     print(f"{a.file}: {len(names)} template(s): {', '.join(names)}")
+    gone = removals(lines) if not a.keep_missing else []
+    if gone:
+        print("  WARNING: the import removes what the file doesn't have:")
+        print("\n".join("    " + x for x in gone))
+        print("  An incomplete file? `zabbix_api.py template-export <name>` writes a complete one (top-level triggers "
+              "and graphs included).")
     print("\n".join("  " + x for x in lines) if lines else "  no changes")
     if a.compare or not lines:
         return 0
+    if gone and not getattr(a, "allow_removals", False):
+        raise hmlib.ConfigError("not imported: it would remove the items, triggers, graphs … above. If that is meant "
+                                "(e.g. a newer official version dropped them), import with --allow-removals; "
+                                "--keep-missing keeps them instead.")
     existing = [t["templateid"] for t in c.call("template.get", {"output": ["templateid"],
                                                                   "filter": {"host": names}}) or []]
     if existing:
@@ -305,6 +372,13 @@ def add_parsers(sub):
                    help="use the admin token: needed only when the file brings a template group the server lacks")
     p.add_argument("--keep-missing", action="store_true",
                    help="keep items, triggers… the new version no longer has (default: remove them, as Zabbix advises)")
+    p.add_argument("--allow-removals", action="store_true",
+                   help="import although it removes items, triggers, graphs … the file lacks (GitHub issue #310)")
+    p = sub.add_parser("template-export")
+    p.add_argument("names", nargs="+")
+    p.add_argument("--out", help="default: zabbix/templates/<template>.yaml (one template)")
+    p.add_argument("--force", action="store_true", help="replace an existing file")
 
 
-HANDLERS = {"templates": cmd_templates, "template-fetch": cmd_template_fetch, "template-import": cmd_template_import}
+HANDLERS = {"templates": cmd_templates, "template-fetch": cmd_template_fetch, "template-import": cmd_template_import,
+            "template-export": cmd_template_export}

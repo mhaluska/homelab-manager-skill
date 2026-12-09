@@ -10,6 +10,7 @@ Read-only (token zabbix-ro):
                   [--objects KINDS | --all] [--admin]   # objects.<kind> as config.yaml entries → export/objects/
     zabbix_api.py report [--no-write]            # monitoring quality and disk-full forecasts → discovery/zabbix-report.md
     zabbix_api.py templates [--upstream]         # templates in use, vendor versions (--upstream: newer official ones)
+    zabbix_api.py template-export <name…> [--out F] [--force]   # own templates as one importable file (#310)
     zabbix_api.py propose [--host H…]            # draft zabbix/config.yaml entries for unmonitored inventory hosts
     zabbix_api.py init-config [--dry-run]        # write zabbix/config.yaml from what the server has now
                   [--with KINDS|all] [--admin]   # also objects.<kind> (dashboards, maps, items …; #247)
@@ -26,7 +27,8 @@ dashboards, maps and reports; the plan names the token per object kind):
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix
     zabbix_api.py template-import <file.yaml> [--compare] [--admin]  # rollback copy, then import (--compare: diff only;
-                                                            # --admin: only for a template group the server lacks)
+                                                            # --admin: only for a template group the server lacks;
+                                                            # --allow-removals: the file drops triggers, items …)
     zabbix_api.py template-fetch <name…> [--branch release/8.0]  # official template YAML → zabbix/templates/
 
 Run through with_secrets.py: `with_secrets.py zabbix-ro -- python3 …/zabbix_api.py discover`. Everything outside
