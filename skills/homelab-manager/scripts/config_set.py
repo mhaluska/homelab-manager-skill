@@ -188,6 +188,31 @@ def _get(doc, path):
 
 # --------------------------------------------------------------------------- editing
 
+def _comment_col(lines: list[str], i: int, col: int) -> int:
+    """The column for the inline comment of line i, which sits at col now: col itself while it is not far past its
+    neighbours (same indent, same block); else the column their inline comments share, or 0 (two spaces after the
+    value) without any: a comment pushed out by a very long value comes back (GitHub issue #315)."""
+    ind, cols, widths = _indent(lines[i]), [], []
+    for step in (-1, 1):
+        j, seen = i + step, 0
+        while 0 <= j < len(lines) and seen < 6:
+            x = lines[j].rstrip("\n")
+            if _significant(x):
+                if _indent(x) < ind:
+                    break
+                m = _KEY.match(x)
+                if _indent(x) == ind and m:
+                    seen += 1
+                    val, cmt = _split_comment(x[m.end():])
+                    widths.append(len(x[:m.end()] + val.rstrip()))
+                    if cmt.strip():
+                        cols.append(m.end() + len(val) + len(cmt) - len(cmt.lstrip()))
+            j += step
+    if not widths or col <= max(widths + cols) + 8:
+        return col
+    return max(set(cols), key=cols.count) if cols else 0
+
+
 def _replace_value(lines, i, value, comment=None, keep_quotes=True):
     line = lines[i].rstrip("\n")
     m = _KEY.match(line)
@@ -199,15 +224,16 @@ def _replace_value(lines, i, value, comment=None, keep_quotes=True):
             x.lstrip().startswith("- ") for x in old_block if _significant(x)):
         # an empty value or a block mapping becomes a block (GitHub issue #176); a flow value stays flow
         text = old_comment.lstrip() if comment is None else (f"# {comment}" if comment else "")
-        gap = len(old_val) + len(old_comment) - len(old_comment.lstrip())     # keep the comment's column
-        tail = (" " * max(2, gap) + text) if text and old_comment else (("  " + text) if text else "")
+        col = _comment_col(lines, i, len(head) + len(old_val) + len(old_comment) - len(old_comment.lstrip()))
+        tail = (" " * max(2, col - len(head)) + text) if text and old_comment else (("  " + text) if text else "")
         lines[i:end] = [head + tail + "\n"] + render_block(value, _indent(line) + 2)
         return
-    if isinstance(value, list) and old_block and old_block[-1].lstrip().startswith("- ") and value:
-        # block list stays a block list
-        ind = " " * _indent(next(x for x in old_block if x.lstrip().startswith("- ")))
+    items = [x for x in old_block if _significant(x) and x.lstrip().startswith("- ")]
+    if isinstance(value, list) and items and value:
+        # block list stays a block list; a list of mappings keeps them in block style (GitHub issue #314)
+        ind = _indent(items[0])
         new = [head + old_val.rstrip() + (old_comment if comment is None else f"  # {comment}" if comment else "") + "\n"]
-        new += [f"{ind}- {render(v)}\n" for v in value]
+        new += render_block(value, ind) if blocky(value) else [f"{' ' * ind}- {render(v)}\n" for v in value]
         lines[i:end] = new
         return
     quoted = keep_quotes and old_val.strip()[:1] in "\"'" and isinstance(value, str)
@@ -216,7 +242,7 @@ def _replace_value(lines, i, value, comment=None, keep_quotes=True):
     text = old_comment.lstrip() if comment is None else (f"# {comment}" if comment else "")
     if text and old_comment:
         # keep the comment's column when the value still fits before it
-        col = len(head) + len(old_val) + (len(old_comment) - len(old_comment.lstrip()))
+        col = _comment_col(lines, i, len(head) + len(old_val) + (len(old_comment) - len(old_comment.lstrip())))
         tail = " " * max(1, col - len(head) - len(new_val)) + text
     else:
         tail = ("  " + text) if text else ""

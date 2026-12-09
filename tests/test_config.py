@@ -164,6 +164,38 @@ class ConfigSetTests(unittest.TestCase):
         self.assertIn("  ro:\n    service: homelab/z\n    kind: env\n", text)
         self.assertFalse(any(len(l) > 60 for l in self.changed()))
 
+    def test_append_of_mappings_onto_an_empty_list_is_block_style(self):   # GitHub issue #314
+        zones_line = next(l for l in self.orig.splitlines() if l.startswith("  zones: []"))
+        col = zones_line.index("#")
+        r = run("config_set.py", "dns.zones+={name: a.example, provider: cloudflare}",
+                "dns.zones+={name: b.example, provider: active24}", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run("config_set.py", "dns.zones+={name: c.example, provider: active24}", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.f.read_text()
+        head = next(l for l in text.splitlines() if l.startswith("  zones:"))
+        self.assertEqual(head.index("#"), col)
+        self.assertIn(head + "\n    - name: a.example\n      provider: cloudflare\n    - name: b.example\n"
+                      "      provider: active24\n    - name: c.example\n      provider: active24\n", text)
+        r = run("config_set.py", "network.authorized_ranges+=10.9.0.0/24", cwd=self.d)   # scalars stay flow
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(self.f.read_text(), r"\n  authorized_ranges: \[[^\n]*10\.9\.0\.0/24\]")
+
+    def test_comment_returns_to_its_column_after_a_long_value(self):   # GitHub issue #315
+        zones_line = next(l for l in self.orig.splitlines() if l.startswith("  zones: []"))
+        many = ", ".join(f"{{name: z{n}.example, provider: cloudflare, zone_id: {'0' * 32}}}" for n in range(7))
+        text = self.orig.replace(zones_line, zones_line.replace("[]                  #", f"[{many}] #"))
+        self.f.write_text(text)
+        r = run("config_set.py", "dns.zones=[]", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.f.read_text(), self.orig)
+        old = next(l for l in self.orig.splitlines() if l.startswith("  domain:"))
+        for value in ("a-much-longer-domain-than-before-it-was.example", "x.example"):   # short again: same column
+            r = run("config_set.py", f"site.domain={value}", cwd=self.d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        dom = next(l for l in self.f.read_text().splitlines() if l.startswith("  domain:"))
+        self.assertEqual(dom.index(" #"), old.index(" #"))
+
     def test_dry_run_and_bad_input_write_nothing(self):
         r = run("config_set.py", "--dry-run", "site.domain=x", cwd=self.d)
         self.assertIn('+  domain: "x"', r.stdout)
