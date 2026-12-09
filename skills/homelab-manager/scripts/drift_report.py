@@ -13,7 +13,7 @@ Sources (all read-only):
   declared  ansible/inventory/managed via `ansible-inventory --list`
 
 Reports: Proxmox guests not managed by OpenTofu, managed resources missing in Proxmox,
-attribute drift (cores, memory, node, status), Ansible hosts that don't exist, which scanned
+attribute drift (a VM's cores and sockets apart, memory, node, status), Ansible hosts that don't exist, which scanned
 addresses are Proxmox guests (by config/agent IP, MAC, DNS name), and network devices nobody manages.
 An inventory host's other addresses (router/switch secondary IPs, multi-homed NAS or firewall) go in the host
 var `hm_extra_ips: [10.0.20.1, …]`: they count as that host's, listed as secondary, not as unmanaged devices.
@@ -64,7 +64,7 @@ def tofu_guests(state: dict) -> dict[int, dict]:
         mem = (v.get("memory") or [{}])[0] if isinstance(v.get("memory"), list) else (v.get("memory") or {})
         init = (v.get("initialization") or [{}])[0] if isinstance(v.get("initialization"), list) else {}
         out[vmid] = {"address": r.get("address"), "type": kind, "name": v.get("name") or init.get("hostname"),
-                     "node": v.get("node_name"), "cores": cpu.get("cores"),
+                     "node": v.get("node_name"), "cores": cpu.get("cores"), "sockets": cpu.get("sockets"),
                      "mem_mib": mem.get("dedicated"), "started": v.get("started"), "template": v.get("template")}
     return out
 
@@ -171,6 +171,38 @@ def template_lines(templates: list[dict], recorded: set[str] | None, prefix: str
     return L, len(unrecorded)
 
 
+def _count(v, unset: int | None = 1) -> int | None:
+    """A cores/sockets value as a number: unset (None, "") is `unset` (Proxmox's default 1), junk is None."""
+    if v is None or str(v).strip() == "":
+        return unset
+    return int(v) if str(v).strip().isdigit() else None
+
+
+def cpu_drift(m: dict, g: dict) -> list[str]:
+    """CPU differences between a guest's state (m) and its snapshot (g). A VM's `cores` are per socket and the
+    snapshot's `cpus` is Proxmox maxcpu, sockets × cores (GitHub #322): with the guest's config in the snapshot,
+    cores and sockets are compared one by one (unset = 1), else the state's sockets × cores with cpus. An LXC's
+    cores are its CPUs."""
+    cores = _count(m.get("cores"), None)
+    if not cores:
+        return []
+    if m.get("type") == "vm":
+        sockets = _count(m.get("sockets")) or 1
+        conf = g.get("config")
+        if isinstance(conf, dict) and conf:
+            out = []
+            for key, want in (("cores", cores), ("sockets", sockets)):
+                have = _count(conf.get(key))
+                if have is not None and have != want:
+                    out.append(f"{key} {want} → live {have}")
+            return out
+        total = _count(g.get("cpus"), None)
+        want = sockets * cores
+        return [f"vCPUs {want} ({sockets} × {cores}) → live {total}"] if total and total != want else []
+    total = _count(g.get("cpus"), None)
+    return [f"cores {cores} → live {total}"] if total and total != cores else []
+
+
 def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | None = None) -> tuple[list[str], int]:
     """One site's live guests against its OpenTofu state: (report lines, findings)."""
     live = {g["vmid"]: g for g in px.get("guests", [])}
@@ -200,8 +232,7 @@ def compare_state(px: dict, state: dict, prefix: str = "", recorded: set[str] | 
         ref = f"{prefix}{vid} `{m['address']}`"
         if m["node"] and g["node"] != m["node"]:
             diffs.append(f"- {ref}: node {m['node']} → live {g['node']} (migrated?)")
-        if m["cores"] and g["cpus"] and int(g["cpus"]) != int(m["cores"]):
-            diffs.append(f"- {ref}: cores {m['cores']} → live {g['cpus']}")
+        diffs += [f"- {ref}: {d}" for d in cpu_drift(m, g)]
         if m["mem_mib"] and g["mem_gib"] and abs(g["mem_gib"] * 1024 - int(m["mem_mib"])) > 64:
             diffs.append(f"- {ref}: memory {m['mem_mib']} MiB → live {round(g['mem_gib']*1024)} MiB")
         if m["started"] is True and g["status"] != "running":
