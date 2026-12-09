@@ -1189,7 +1189,7 @@ def in_plugin(p: Path) -> bool:
 
 def secret_env_names(cwd: str) -> set[str]:
     """Environment variables with_secrets.py fills from the keychain, by homelab.yaml `secrets:` (kind env and
-    user_password; the proxmox_token and s3_credentials names are in SECRET_VARS_RE)."""
+    user_password; the proxmox_token, s3_credentials and http_credentials names are in SECRET_VARS_RE)."""
     try:
         root = hmlib.find_repo_root(cwd)
         secrets = (load_config(root).get("secrets") or {}) if root else {}
@@ -1771,6 +1771,9 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                               "--draft": F, "--no-write": F, "--site": V}, pos=True),   # scope: guard
     "tofu_import_plan.py": Cmd(opts={"--site": V, "--guest": V}, writes={"--write": F}),
     "tofu_init.py": Cmd(opts={"--env": V, "--site": V, "--print": F}, need=("--print",)),
+    # GitHub issue #326: `tofu state pull` of a remote state into local copies on this Mac (mode 700/600, never
+    # printed), the oldest beyond opentofu.state_copies removed; read-only toward the backend, so no prompt
+    "tofu_state_copy.py": Cmd(opts={"--env": V, "--site": V, "--list": F}),
     "tofu_to_inventory.py": WRITE,   # writes the generated inventory file
     "upgrade_notes.py": Cmd(opts={"--all": F, "--json": F}, writes={"--decline": M, "--done": M}),
     "zabbix_api.py": Cmd(sub={

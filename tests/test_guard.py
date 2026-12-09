@@ -1437,6 +1437,24 @@ class ReadonlyTests(unittest.TestCase):
             f"{ws} '$x' -- python3 {self.S}/issues.py list", f"{ws} x -- python3 /tmp/mine.py",
             f"{ws} x -- curl https://example.com"])
 
+    def test_state_copy(self):  # GitHub issue #326: a local backup of the remote state, no prompt
+        ws = f"python3 {self.S}/with_secrets.py"
+        self.check(allowed=[
+            self.py("tofu_state_copy.py"), self.py("tofu_state_copy.py", "--site home"),
+            self.py("tofu_state_copy.py", "--env homelab --list"),
+            f"{ws} gitlab-state -- python3 {self.S}/tofu_state_copy.py",
+            f"{ws} s3-state -- python3 {self.S}/tofu_state_copy.py --site home"],
+            refused=[
+            self.py("tofu_state_copy.py", "--env"), self.py("tofu_state_copy.py", "--keep 3"),
+            self.py("tofu_state_copy.py", "--list=x"), self.py("tofu_state_copy.py", "home"),
+            f"{ws} gitlab-state -- tofu state pull", "tofu state pull > /tmp/x.tfstate",
+            f"{ws} gitlab-state -- sh -c 'echo $TF_HTTP_PASSWORD'"])
+        # without auto_allow_readonly the guard has no objection either; a bare `tofu state pull` still asks
+        with Repo() as r:
+            self.assertIsNone(decision(f"{ws} gitlab-state -- python3 {self.S}/tofu_state_copy.py", r))
+            self.assertEqual(decision("tofu state pull", r), "ask")
+            self.assertEqual(decision(f"{ws} gitlab-state -- python3 -c 'import os; print(os.environ)'", r), "ask")
+
     def test_synology_api_reads(self):  # GitHub issue #254: every command only reads
         ws = f"python3 {self.S}/with_secrets.py synology --"
         py = self.py
