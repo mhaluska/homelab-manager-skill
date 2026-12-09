@@ -1222,13 +1222,15 @@ def cmd_plan(a, cfg) -> int:
         print("No changes: the server matches zabbix/config.yaml.")
         return 0
     out = root / (a.out or PLAN)
-    out.parent.mkdir(exist_ok=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
     data = {"version": PLAN_VERSION, "created_at": zbxlib_now(), "server": c.version(), "admin": bool(a.admin),
             "rotate_psk": rotate, "ops": plan.ops, "fingerprint": fingerprint(plan.ops)}
     hmlib.atomic_write(out, json.dumps(data, indent=2) + "\n")
-    print(f"Saved {out.relative_to(root)}. With the user's yes: with_secrets.py "
+    full, base = out.resolve(), root.resolve()
+    shown = full.relative_to(base) if full.is_relative_to(base) else full      # --out outside the repo (GitHub #307)
+    print(f"Saved {shown}. With the user's yes: with_secrets.py "
           f"{zbxlib.secret_name(cfg, 'rw')}{' ' + zbxlib.secret_name(cfg, 'admin') if a.admin else ''}"
-          f"{''.join(' ' + s for s in plan_secrets(plan.ops))} -- python3 …/zabbix_api.py apply {out.relative_to(root)}")
+          f"{''.join(' ' + s for s in plan_secrets(plan.ops))} -- python3 …/zabbix_api.py apply {shown}")
     return 0
 
 

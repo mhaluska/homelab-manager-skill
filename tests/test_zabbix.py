@@ -698,6 +698,25 @@ class ApplyTests(unittest.TestCase):
                                                                "tls_psk": PSK})])
         self.assertNotIn(PSK, out.getvalue())
 
+    def test_plan_out_outside_the_repo_names_the_absolute_path(self):  # GitHub issue #307
+        import argparse
+        import tempfile
+        from unittest import mock
+        cfg = {**PSK_CFG, "_root": str(self.d)}
+        self.write_conf({"hosts": {"web1": {"encryption": {"accept": ["unencrypted", "psk"]}}}})
+        data = base_data()
+        data["host"][0].update(tls_connect="1", tls_accept="3")
+        with tempfile.TemporaryDirectory() as other:
+            target = Path(other) / "sub" / "plan.json"
+            with mock.patch.object(zbxlib, "connect", lambda cfg, role="ro", env=None: FakeZabbix(data, role=role)), \
+                    mock.patch.object(zabbix_api, "inventory", lambda root, cfg: INV), \
+                    mock.patch.dict("os.environ", {"ZABBIX_PSK": PSK}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                args = argparse.Namespace(out=str(target), admin=False, rotate_psk=True)
+                self.assertEqual(zbx_sync.cmd_plan(args, cfg), 0)
+            self.assertTrue(target.exists())
+            self.assertIn(f"apply {target.resolve()}", out.getvalue())
+
     def test_missing_secret_fails_before_writes(self):
         res = zbx_sync.Resolver(FakeZabbix(role="rw"), zbx_sync.read_state(FakeZabbix()), self.cfg, env={})
         with self.assertRaises(zbx_sync.PlanError):
