@@ -103,10 +103,17 @@ Only through resource mappings: a raw PCI ID needs `root@pam`, which the skill's
    off as the provider writes it, `rom_file` under `/usr/share/kvm/` on the node, `xvga` for the primary GPU), and
    `machine = "q35"` for `pcie = true`. Adding devices to an existing VM is an in-place change that needs a power
    cycle (approval item); `machine` on an existing VM changes its hardware: ask first.
-An existing VM that passes a raw ID (`hostpci0: 0000:01:00,...`) stays unmanaged until it uses a mapping: step 1
-for its device, then the user switches it with the VM stopped (VM → Hardware → the PCI device → Edit → Mapped
-Device; options such as PCI-Express and the ROM file stay), starts it, and a new snapshot lets
-`tofu_import_plan.py` import it.
+An existing VM that passes a raw ID (`hostpci0: 0000:01:00,...`) stays unmanaged until it uses a mapping.
+`pve_pci_mapping.py plan <vm> [--id ID] [--site N]` (read-only token, changes nothing) reads the VM's config and
+its node's PCI devices and prints the exact steps with the IDs Proxmox reports (vendor:device, subsystem, IOMMU
+group): `pvesh create /cluster/mapping/pci …` (a value without a function, `0000:01:00`, maps the whole device,
+every function, as Proxmox's "all functions" does), the `Mapping.Use` grant of step 2, `qm shutdown`, `qm set
+<vmid> --hostpciN mapping=<id>,…` keeping the options (PCI-Express, ROM-BAR, ROM file, primary GPU), `qm start`
+and a check in the guest. Show them; the user runs them as root on a node (the skill has no root path and runs
+none). It reuses a mapping that already holds the device on the node, says when a hostpciN needs nothing, and in a
+cluster lists the same device on other online nodes as an optional extra `--map` (only if the VM should run
+there). Several devices in one hostpciN (`;`) or a mediated device it can't plan. Then a new snapshot
+(`proxmox_inventory.py --details`) lets `tofu_import_plan.py` import the VM.
 A VM with a passed-through device can't live-migrate and runs only on nodes where the mapping has a device, so it
 stays pinned to its `node`; a move ("Migrate") is offline and only to another node of the mapping. Don't put it
 under HA unless every HA node has the device mapped.
