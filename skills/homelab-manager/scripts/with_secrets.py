@@ -18,6 +18,8 @@ Secret kinds (secrets.<name>.kind):
                  Packer site file of another site refuses to run with it
   s3_credentials value "ACCESS_KEY_ID:SECRET_ACCESS_KEY" → AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
                  (OpenTofu S3 state backend — MinIO, Garage, AWS)
+  http_credentials value "user:token" → TF_HTTP_USERNAME, TF_HTTP_PASSWORD
+                 (OpenTofu http state backend — GitLab-managed state; the token needs the api scope)
   user_password  value "user:password" → <ENV>_USER, <ENV>_PASSWORD, ENV = secrets.<name>.env (e.g. BMC)
   env            plain value → the variable named in secrets.<name>.env (default)
 
@@ -63,6 +65,11 @@ def env_for(cfg: dict, name: str) -> tuple[dict, str]:
             raise hmlib.ConfigError(f"Keychain item for {name!r} must look like ACCESS_KEY_ID:SECRET_ACCESS_KEY.")
         key_id, secret = value.split(":", 1)
         env.update(AWS_ACCESS_KEY_ID=key_id, AWS_SECRET_ACCESS_KEY=secret)
+    elif kind == "http_credentials":
+        user, _, token = value.partition(":")
+        if not user or not token:
+            raise hmlib.ConfigError(f"Keychain item for {name!r} must look like user:token.")
+        env.update(TF_HTTP_USERNAME=user, TF_HTTP_PASSWORD=token)
     elif kind == "user_password":
         prefix = entry.get("env")
         if not prefix:
@@ -92,7 +99,7 @@ def main(argv: list[str]) -> int:
             e, v = env_for(cfg, n)
             env.update(e)
             secrets.append(v)
-            for sep in ("=", ":"):  # token secret / S3 secret key on their own
+            for sep in ("=", ":"):  # token secret / S3 secret key / http token on their own
                 if sep in v:
                     secrets.append(v.split(sep, 1)[1])
     except hmlib.ConfigError as e:
