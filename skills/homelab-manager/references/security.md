@@ -190,7 +190,7 @@ prompts to the steps that need a decision:
     audits, reports, plans (`zabbix_api.py plan --admin` too), `--dry-run` runs, `proxmox_inventory.py get`,
     `zabbix_api.py get|groups|history|…`, `opnsense_api.py info|audit|get|rules|backup` (without `--dest`),
     `routeros_api.py info|get|plan|drift|export|backup` (not `backup --system`), `config_plan.py` (check mode
-    only), `cm_migrate.py rudder …`, dry runs without `--apply` (`routeros_api.py apply`, `opnsense_api.py package
+    only), `cm_migrate.py rudder …` (`exclude`/`decommission` without `--apply`/`--undo`), dry runs without `--apply` (`routeros_api.py apply`, `opnsense_api.py package
     remove`), `nmap_scan.py`/`ssh_probe.py` inside the scan scope. `READONLY_SCRIPTS` in hooks/guard.py lists every script,
     subcommand and option as read-only or writing; arguments are matched exactly (no abbreviations), an output
     file (`--out`) only inside the repository or the scratchpad, and only from the running plugin version. Writes,

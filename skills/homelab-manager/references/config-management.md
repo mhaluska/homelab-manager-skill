@@ -150,11 +150,39 @@ From Rudder (API with a read-only account: Administration → API accounts, read
    class, so the host is not ready. Cross-check on the host: `rudder agent run` lists one line per check; every
    line `compliant` and none `repaired` or `error` means Rudder is at 100 % there. After the exclusion (handover
    step 2) only Rudder's own system checks remain in that list, which shows no rule targets the host any more.
-4. `cm_migrate.py rudder handover --host <h> [--class <c>]` prints the batch's steps, each with approval: stop the
-   directive in Rudder (audit, then disable, or take the hosts out of the rule's groups), set the classes to
-   `skill` in ownership.yml, put the full files back to the package's version (kept as `<file>.rudder`; the
-   override comes with the apply), plan (no changes but the agreed ones), apply, and when Rudder manages nothing
-   more on a host, remove `rudder-agent` and its leftovers and delete the node in Rudder. A few hosts per batch.
+4. `cm_migrate.py rudder handover --host <h> [--class <c>]` prints the batch's steps, each with approval: take the
+   hosts out of Rudder's rules (`rudder exclude`, below), set the classes to `skill` in ownership.yml, put the full
+   files back to the package's version (kept as `<file>.rudder`; the override comes with the apply), plan (no
+   changes but the agreed ones), apply, and when Rudder manages nothing more on a host, `rudder decommission`. A
+   few hosts per batch. The exclusion takes a host out of every rule, so hand over all its Rudder classes in one
+   batch; for a part of them, set only those directives to audit and then disable them in the web interface.
+
+Writing to Rudder needs a second API account (Administration → API accounts) whose token may change groups, rules
+and nodes; where the Rudder release offers fine-grained API access, give it only those (read everything; write
+groups, rules and nodes). Secret `rudder-rw: {service: homelab/rudder-rw, kind: env, env: RUDDER_RW_TOKEN}`,
+`check_env.py --store rudder-rw`. Both commands are dry runs unless `--apply` (or `--undo`); a dry run reads
+Rudder fresh with `rudder-ro` and prints every change; the write runs under `with_secrets.py rudder-rw --`, with
+the user's yes (the guard asks):
+- `cm_migrate.py rudder exclude --host H [--host H ...] [--apply | --undo]` (handover step 2): the hosts' nodes
+  go into one static group, `config_management.rudder.exclusion_group` (default `hm-skill-managed`): created if
+  missing, otherwise only extended, its other members kept. Rudder evaluates a static group's query only on a
+  reload, so the group is reloaded and its members must be exactly the expected ones, or the run stops before any
+  rule changes. Then every enabled, non-system rule that still targets a batch node gets the group in its
+  exclude targets (a plain target list becomes include/exclude); a target shape the script doesn't know is listed
+  to do by hand, never guessed. System rules stay, so the agent keeps reporting until the decommission. A fresh
+  read checks that no batch node is left in such a rule; then `rudder agent run` on a host lists only Rudder's
+  system checks. Refused: hosts without a node, the policy server or a relay, a dynamic or duplicate exclusion
+  group, and Rudder with change requests on (the writes would wait as pending requests). Rollback: `--undo` takes
+  the hosts out of the group again (same reload and check); the exclusions in the rules stay, harmless.
+- `cm_migrate.py rudder decommission --host H [--host H ...] [--apply]` (handover step 6): refuses a host with a
+  class that ownership.yml doesn't give to `skill` (also any class `rudder map` found for it), a node still in an
+  enabled rule, or the policy server. Then per host `playbooks/rudder-decommission.yml` (in `--check` for the dry
+  run): it stops unless the node UUID on the host (`/opt/rudder/etc/uuid.hive`) is the API's, removes
+  `rudder-agent` (Debian: purged), Rudder's repository file and signing key (apt keyring or RPM key),
+  `/opt/rudder`, `/var/rudder`, `/var/backups/rudder`, `/var/log/rudder` and the cron file, then
+  `systemctl daemon-reload` and `reset-failed`. The agent goes first, so it can't send another inventory and come
+  back as a pending node; then the node is deleted (`DELETE /nodes/<id>`) and the node list must no longer show
+  it. No rollback after the apply: reinstall the agent and accept the node again in Rudder.
 
 Other tools (Puppet, Salt, Chef, CFEngine): no reader; the same steps by hand. List what the tool manages per host
 (`puppet resource`, the catalog, `salt-call state.show_top` / `pillar.items`, `knife node show -r`, CFEngine
