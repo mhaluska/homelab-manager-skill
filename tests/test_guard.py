@@ -1448,6 +1448,23 @@ class ReadonlyTests(unittest.TestCase):
             py("synology_api.py", "recompute nas1"), py("synology_api.py", "set nas1"),
             f"{ws} python3 {self.S}/synology_api.py audit; env"])
 
+    def test_dns_api_reads(self):  # GitHub issue #313: every command only reads at the provider
+        ws = f"python3 {self.S}/with_secrets.py cloudflare-ro active24 --"
+        py = self.py
+        self.check(allowed=[
+            py("dns_api.py", "zones --provider cloudflare"), py("dns_api.py", "zones --provider active24 --secret a24"),
+            py("dns_api.py", "info"), py("dns_api.py", "info example.com example.net --no-write"),
+            py("dns_api.py", "get example.com --name www --type CNAME"), py("dns_api.py", "plan --json"),
+            py("dns_api.py", "plan example.com"), py("dns_api.py", "drift --no-write"), py("dns_api.py", "drift"),
+            py("dns_api.py", "export example.com"), py("dns_api.py", "export example.com --managed listed --no-write"),
+            f"{ws} python3 {self.S}/dns_api.py plan", f"{ws} python3 {self.S}/dns_api.py drift example.com"],
+            refused=[
+            py("dns_api.py"), py("dns_api.py", "get"), py("dns_api.py", "export"),   # parser errors
+            py("dns_api.py", "export a.com b.com"), py("dns_api.py", "get a.com b.com"),
+            py("dns_api.py", "apply example.com"), py("dns_api.py", "plan --apply"),
+            py("dns_api.py", "info --site home"), py("dns_api.py", "zones --provider cloudflare x"),
+            f"{ws} python3 {self.S}/dns_api.py plan; env"])
+
     def test_truenas_api_reads(self):  # GitHub issue #276: every command but snapshot --apply only reads
         ws = f"python3 {self.S}/with_secrets.py truenas --"
         py = self.py
