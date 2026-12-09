@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Your public DNS zones at Cloudflare and Active24 can now live in the repo as data, so you can see what is in them
-and what changed. This first step only reads; changing records through the skill comes later.
+Your public DNS zones at Cloudflare and Active24 can now live in the repo as data: see what is in them, what
+changed at the provider, and change them through a plan you approve.
 
 ### New
 - **Public DNS zones as data.** `dns_api.py export <zone>` writes a zone's records into `dns/<zone>.yaml`; `plan`
@@ -11,13 +11,17 @@ and what changed. This first step only reads; changing records through the skill
   `drift` feeds `drift_report.py`, so a record changed in the provider's web UI shows up. Cloudflare needs a
   read-only API token, Active24 its REST API v2 key; `zones --provider …` lists the zones a key sees.
   ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
+- **Change DNS records through a plan.** `dns_api.py apply <zone> --plan-id <id> --apply` writes exactly the plan
+  you said yes to, refuses when the zone changed since, and needs `--allow-destructive` for removals. It keeps a
+  snapshot of the zone in `dns/export/<zone>.yaml` to go back to and reads the zone back afterwards. Cloudflare
+  needs a second token with DNS Edit. ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
 - **Spot domains served by another provider.** `dns_api.py info` and `zones` check each zone's delegation and say
   when the records at a provider are not what the internet sees, because the domain points to another one.
   ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
 
 ### Upgrading
 - Add the `dns` part with `init_repo.py --add-components dns` if you want it, then follow `references/dns.md`
-  to create the read-only keys and list your zones.
+  to create the keys and list your zones.
 
 ## 0.82.0 — 2026-12-09
 
