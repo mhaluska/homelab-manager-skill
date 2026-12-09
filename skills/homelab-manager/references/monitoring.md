@@ -30,7 +30,8 @@ name), `regex:` with a named group `host`, `interface_ip: true` (the agent IP an
 A rule may have `sites:` or `groups:` (Ansible groups) to apply to some hosts only. A short name alone never
 matches. A Zabbix host claimed by two inventory hosts, or a rule giving two Zabbix hosts, is **ambiguous**:
 reported, never written; fix it with `zabbix_host_name`. Not monitored on purpose: host var
-`zabbix_monitor: false`, or its group in `zabbix.ignore_groups`. New hosts get their name from the first `pattern`.
+`zabbix_monitor: false`, or its group in `zabbix.ignore_groups`; `zabbix-agent2.yml` skips such a host too and lists
+it at the end (an agent already there is only reported). New hosts get their name from the first `pattern`.
 
 ## Reading (token zabbix-ro)
 
@@ -105,6 +106,15 @@ objects: {action: […], mediatype: […], drule: [{name: LAN, params: {iprange:
   proxy, status, description, encryption, `unlink: keep` (unlink without clearing the template's items; the
   default clears them and the plan marks it destructive). Groups outside the scope are refused; a managed host's
   out-of-scope groups are kept.
+- `interfaces:` is the host's complete list: `{type: agent|snmp|ipmi|jmx, ip | dns, port, snmp: {…}}`; one the
+  server has and the list lacks is removed (destructive: it fails while items use it). The plan writes a host's
+  interface changes as one `host.update` with the whole list, existing ones by id so their items stay bound
+  (Zabbix 8.0 has no `hostinterface.*` writes; GitHub issue #309). `snmp:` keys: `version` (1, 2, 3), `community`
+  (v1/v2c; a `{secret: …}` or a macro), `bulk` (true/false), `max_repetitions`, `contextname`, `securityname`,
+  `securitylevel` (noAuthNoPriv, authNoPriv, authPriv or 0–2), `authprotocol` (MD5, SHA1, SHA224 … SHA512),
+  `privprotocol` (DES, AES128, AES192, AES256, AES192C, AES256C), `authpassphrase`/`privpassphrase` (only as
+  `{secret: …}`). A new interface gets the defaults (v2 with `{$SNMP_COMMUNITY}`, bulk on; v3 authPriv SHA1/AES128);
+  on an existing one only the keys given are compared and sent, the rest keep the server's values (#308).
 - A host only in `hosts:` (not in the Ansible inventory, e.g. a Mac or an appliance) is managed too, but it is in
   no Ansible group, so no `profiles:` entry applies: give its entry its own `groups:`/`templates:` (or let
   `defaults:` decide them). `ack`, `maintenance --hosts` and `gate` take it like an inventory host.
@@ -202,7 +212,10 @@ guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.j
   its `plan`), approved once; each keeps its own guard. `propose --host <name>` drafts the entry.
 - **Gone from the inventory**: `drift_report.py` lists it ("zabbix/config.yaml hosts not in the inventory").
   Set `status: decommissioned`: disabled, tag `decommissioned: <date>`. After `zabbix.decommission_days` (30) the
-  report offers deletion; `status: absent` deletes it, with the user's yes.
+  report offers deletion; `status: absent` deletes it, with the user's yes. A maintenance window the skill opened
+  that holds only this host is closed by the same plan, right before the delete (Zabbix refuses to delete the
+  last member of a maintenance); another maintenance with only this host holds the delete back, with a note
+  naming it: add a member to it or delete it in Zabbix, then plan again (GitHub issue #312).
 - **Rename or move**: drift shows the mismatch; change the entry (or `zabbix_host_name`) and plan.
 - **After a verified fix**: `ack <host> --message "…" [--commit <sha>] [--close]` acknowledges its open problems
   (rw token, the guard asks). `--close` closes only those whose trigger allows manual close. `<host>` is an
@@ -247,9 +260,16 @@ hosts due for deletion; stale hosts in own groups. Report findings in chat; fixe
   `zabbix/zabbix`, branch `release/<server major.minor>`, cached in `discovery/zabbix-upstream/`).
   `template-fetch <name…>` copies one into `zabbix/templates/`. Both are downloads: the guard asks; say what and
   from where first.
+- Your own templates: `template-export <name…> [--out F]` (read-only) writes them as one file to edit, by default
+  `zabbix/templates/<name>.yaml`, with what a Zabbix export keeps outside `templates:` (triggers and graphs over
+  several items, value maps). Never cut a template out of `zabbix/export/` by hand: the import deletes what the
+  file lacks (GitHub issue #310). An existing file is kept unless `--force`.
 - `template-import <file> --compare` shows what an import would change (rw token, nothing changes); then, after
   the user's yes, `template-import <file>` saves the current version to `zabbix/export/rollback-*.yaml` and
-  imports (items the new version dropped are removed, as Zabbix advises; `--keep-missing` keeps them). Templates
+  imports (items the new version dropped are removed, as Zabbix advises; `--keep-missing` keeps them). When the
+  import would remove items, triggers, graphs, discovery rules or dashboards, `--compare` puts them first as a
+  warning and the import stops unless `--allow-removals` (after the user has seen them: a newer official version
+  that dropped them, not an incomplete file). Templates
   or groups outside `template_groups` are refused. An Admin-type rw token imports into existing template groups;
   a group the server lacks needs a Super admin: add it to `template_groups` in `zabbix/config.yaml` and
   plan `--admin`/apply it first (it also gets its parent's rights), or import with `--admin` under `with_secrets.py zabbix-admin`. To roll back, import the
@@ -358,6 +378,10 @@ references/security.md "Zabbix") and `security_audit.py` reports it. Keeping Zab
 - Patch with `-e zabbix=true` (above): the maintenance window keeps the restart from paging anyone.
 - Afterwards check that the queue drains (`zabbix[queue,10m]` near 0, `audit` again) and the proxies are seen.
 - Agents newer than the server aren't supported: update the server and proxies before the agents.
+- SNMPv3 protocols: the audit flags DES privacy (high: EL9 and later net-snmp has no DES, so a server or proxy on
+  EL9+ can't poll the device) and MD5 auth (medium). Move the device and the interface (`snmp.privprotocol`,
+  `snmp.authprotocol`) to AES/SHA; a device that offers only DES can run authNoPriv meanwhile. `dist-upgrade-el.yml`
+  stops on a Zabbix server or proxy that still polls DES devices (GitHub issue #306).
 - A major upgrade (e.g. 7.0 → 8.0) is a plan, never run by the skill: read the official upgrade notes for every
   version in between, check the database, PHP and OS requirements, write the steps and the rollback (backup
   restore), and let the user run it.

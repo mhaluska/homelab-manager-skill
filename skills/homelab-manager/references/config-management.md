@@ -161,6 +161,8 @@ From Rudder (API with a read-only account: Administration → API accounts, read
    changes but the agreed ones), apply, and when Rudder manages nothing more on a host, `rudder decommission`. A
    few hosts per batch. The exclusion takes a host out of every rule, so hand over all its Rudder classes in one
    batch; for a part of them, set only those directives to audit and then disable them in the web interface.
+   A batch whose hosts hand over different classes (EL with `locale`, Debian without) gets the ownership, plan and
+   apply steps once per group of hosts with the same classes: `--tags` refuses a class a host doesn't own (#311).
 
 Writing to Rudder needs a second API account (Administration → API accounts) whose token may change groups, rules
 and nodes; where the Rudder release offers fine-grained API access, give it only those (read everything; write

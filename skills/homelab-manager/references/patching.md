@@ -321,7 +321,11 @@ leapp/ELevate. Every option is listed in the playbook's header.
    them there, or the repository is disabled), and SHA-1 signed packages the transaction leaves as they are (EL9's
    rpm skips their headers, so rpm and dnf no longer see them), until the user accepts each one
    (`el_allow_remove`). An accepted SHA-1 signed package is removed before the upgrade, together with what needs
-   it when the upgrade removes that anyway. Show the user the report.
+   it when the upgrade removes that anyway. On a Zabbix server or proxy it lists the SNMPv3 devices that host polls
+   with DES privacy (`zabbix_snmpv3_des`, from `discovery/zabbix.json`: run `zabbix_api.py discover` first) and
+   stops: EL9's net-snmp has no DES, so they would go unavailable the minute the upgrade is done. Move them to AES
+   (device and `zabbix/config.yaml`), or authNoPriv while a device offers only DES, or accept after the user's yes
+   with `-e el_snmp_des_ack=true` (GitHub issue #306). Show the user the report.
 2. A container (the guard asks): the same command without `--check`. `stop_services` stops data services for a
    consistent snapshot; it snapshots, backs up repositories, GPG keys, SSH, PAM/NSS, SSSD, Kerberos and sudo to
    `/root/hm-dist-upgrade-el8-<date>.tar.gz` (+ `.packages`), prepares (module reset, the kept or chosen streams
