@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.84.0 — 2026-12-09
 
 Zabbix SNMP interfaces are now fully configurable and are written the way Zabbix 8.0 expects, your own templates can
 be exported for editing, and an EL9 upgrade of a Zabbix server warns before it would cut off SNMPv3 devices on DES.
