@@ -250,6 +250,59 @@ def selected(value) -> list[str]:
     return csv_list(value)
 
 
+# HAProxy ACL expressions that match the request's host (Host header or TLS SNI): how their value matches
+HOST_MATCH = {"hdr": "exact", "ssl_sni": "exact", "hdr_end": "suffix", "ssl_sni_end": "suffix", "hdr_beg": "prefix",
+              "ssl_sni_beg": "prefix", "hdr_sub": "sub", "ssl_sni_sub": "sub", "hdr_reg": "regex", "ssl_sni_reg": "regex"}
+
+
+def hap_hosts(acls: list[dict], actions: list[dict], fronts: list[dict]) -> list[dict]:
+    """The host names HAProxy routes to a backend (GitHub issue #313): [{match, value, acl, backends, active}] from
+    the host/SNI ACLs that a use_backend action links. active: an enabled action on an enabled frontend uses it.
+    Only the field named after the ACL's expression counts: OPNsense keeps old values in the others."""
+    on = {}
+    for f in fronts:
+        for u in csv_list(f.get("linkedActions")):
+            on[u] = on.get(u, False) or str(f.get("enabled")) == "1"
+    routes: dict[str, list] = {}
+    for a in actions:
+        if a.get("type") != "use_backend":
+            continue
+        active = str(a.get("enabled")) == "1" and on.get(str(a.get("uuid") or ""), False)
+        be = clean(a.get("%use_backend") or a.get("use_backend"), 80) or "?"
+        for u in csv_list(a.get("linkedAcls")):
+            routes.setdefault(u, []).append((be, active))
+    out: dict[tuple, dict] = {}
+    for r in acls:
+        expr = str(r.get("expression") or "")
+        kind, rs = HOST_MATCH.get(expr), routes.get(str(r.get("uuid") or ""))
+        if not kind or not rs or str(r.get("negate")) == "1":
+            continue
+        values = [str(r.get(expr) or "")] if kind == "regex" else re.split(r"[\s,]+", str(r.get(expr) or ""))
+        for v in values:
+            v = clean(v.strip(), 200) or ""
+            if not v:
+                continue
+            h = {"match": kind, "value": v if kind == "regex" else v.lower().rstrip("."),
+                 "acl": clean(r.get("name"), 80) or "", "backends": sorted({b for b, _ in rs}),
+                 "active": any(x for _, x in rs)}
+            old = out.setdefault((h["match"], h["value"], h["acl"]), h)
+            if old is not h:   # the same rule twice (two ACLs of one name)
+                old["backends"] = sorted(set(old["backends"]) | set(h["backends"]))
+                old["active"] = old["active"] or h["active"]
+    return list(out.values())
+
+
+def acme_names(r: dict) -> list[str]:
+    """The names of an ACME certificate: its common name, then its alt names (comma or space separated)."""
+    names = [str(r.get("name") or "")] + re.split(r"[\s,]+", str(r.get("altNames") or ""))
+    out = []
+    for n in names:
+        n = (clean(n.strip(), 200) or "").lower().rstrip(".")
+        if n and n not in out:
+            out.append(n)
+    return out[:100]
+
+
 def slug(text) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:60] or "x"
 
@@ -621,7 +674,7 @@ def collect_audit(c: Client, rec: dict, read, unread: dict, denied: list | None 
                          in ("1", "True", "true")} for r in rows(certs)]
     if has_plugin(rec, "os-haproxy") is not False:
         hap = {}
-        for kind in ("frontends", "backends", "servers"):
+        for kind in ("frontends", "backends", "servers", "acls", "actions"):
             got = read(f"haproxy {kind}", lambda kind=kind: c.post(f"haproxy/settings/search_{kind}", SEARCH))
             if got is not None:
                 hap[kind] = rows(got)
@@ -645,6 +698,8 @@ def collect_audit(c: Client, rec: dict, read, unread: dict, denied: list | None 
                                  "servers": linked, "fcgi": bool(csv_list(r.get("linkedFcgi"))),
                                  "dead": [clean(x, 60) for x in linked if x not in known]})
             rec["haproxy"] = {"frontends": fronts, "backends": backends, "servers": servers}
+            if "acls" in hap and "actions" in hap:   # GitHub issue #313: dns_api.py check
+                rec["haproxy"]["hosts"] = hap_hosts(hap["acls"], hap["actions"], hap.get("frontends") or [])
             stat = read("haproxy live state", lambda: c.get("haproxy/statistics/counters"))
             if stat is not None:
                 rec["haproxy"]["live"] = live_servers(counters(stat))
@@ -660,7 +715,8 @@ def collect_audit(c: Client, rec: dict, read, unread: dict, denied: list | None 
                                   "auto_renewal": str(r.get("autoRenewal", "1")) == "1",
                                   "renew_days": int(r.get("renewInterval") or 60) if str(r.get("renewInterval") or "60").isdigit() else 60,
                                   "last_update": iso(r.get("lastUpdate")), "status": clean(r.get("statusCode"), 10) or "",
-                                  "refid": clean(r.get("certRefId"), 40) or ""} for r in rows(ac)]}
+                                  "refid": clean(r.get("certRefId"), 40) or "", "names": acme_names(r)}
+                                 for r in rows(ac)]}
     if has_plugin(rec, "os-zabbix") is not False:
         try:
             z = c.get("zabbixagent/settings/get")

@@ -209,6 +209,42 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(o.match_servers(live, "web"), [])
 
 
+class HostRuleTests(unittest.TestCase):   # GitHub issue #313: dns_api.py check
+    def test_hap_hosts(self):
+        acls = [{"uuid": "a1", "name": "Web", "expression": "hdr", "negate": "0", "hdr": "WWW.example.com."},
+                {"uuid": "a2", "name": "Web SNI", "expression": "ssl_sni", "negate": "0", "ssl_sni": "www.example.com",
+                 "hdr": "stale.example.com"},                      # an old value in another field never counts
+                {"uuid": "a3", "name": "Apps", "expression": "hdr_end", "negate": "0", "hdr_end": "apps.example.com"},
+                {"uuid": "a4", "name": "Re", "expression": "hdr_reg", "negate": "0", "hdr_reg": "^(a|b)\\.example\\.com$"},
+                {"uuid": "a5", "name": "Not", "expression": "hdr", "negate": "1", "hdr": "neg.example.com"},
+                {"uuid": "a6", "name": "Src", "expression": "src", "negate": "0", "src": "192.0.2.0/24"},
+                {"uuid": "a7", "name": "Off", "expression": "hdr", "negate": "0", "hdr": "off.example.com"},
+                {"uuid": "a8", "name": "Unlinked", "expression": "hdr", "negate": "0", "hdr": "x.example.com"},
+                {"uuid": "a9", "name": "Web", "expression": "hdr", "negate": "0", "hdr": "www.example.com"}]
+        actions = [{"uuid": "u1", "type": "use_backend", "enabled": "1", "linkedAcls": "a1,a6", "%use_backend": "bk_web"},
+                   {"uuid": "u2", "type": "use_backend", "enabled": "1", "linkedAcls": "a2,a3,a4,a5",
+                    "%use_backend": "bk_tls"},
+                   {"uuid": "u3", "type": "use_backend", "enabled": "0", "linkedAcls": "a7", "%use_backend": "bk_off"},
+                   {"uuid": "u4", "type": "http-request", "enabled": "1", "linkedAcls": "a8"},
+                   {"uuid": "u5", "type": "use_backend", "enabled": "1", "linkedAcls": "a9", "%use_backend": "bk_web2"},
+                   {"uuid": "u6", "type": "use_backend", "enabled": "1", "linkedAcls": "a8", "%use_backend": "bk_x"}]
+        fronts = [{"name": "ft", "enabled": "1", "linkedActions": "u1,u2,u3,u4,u5"},
+                  {"name": "ft_off", "enabled": "0", "linkedActions": "u6"}]
+        got = {(h["match"], h["value"], h["acl"]): (h["backends"], h["active"]) for h in o.hap_hosts(acls, actions, fronts)}
+        self.assertEqual(got, {
+            ("exact", "www.example.com", "Web"): (["bk_web", "bk_web2"], True),     # two ACLs of one name merged
+            ("exact", "www.example.com", "Web SNI"): (["bk_tls"], True),
+            ("suffix", "apps.example.com", "Apps"): (["bk_tls"], True),
+            ("regex", "^(a|b)\\.example\\.com$", "Re"): (["bk_tls"], True),
+            ("exact", "off.example.com", "Off"): (["bk_off"], False),              # disabled action
+            ("exact", "x.example.com", "Unlinked"): (["bk_x"], False)})             # only on a disabled frontend
+
+    def test_acme_names(self):
+        self.assertEqual(o.acme_names({"name": "Example.com", "altNames": "www.example.com, example.com\nmail.example.com."}),
+                         ["example.com", "www.example.com", "mail.example.com"])
+        self.assertEqual(o.acme_names({"name": "a.example.com", "altNames": ""}), ["a.example.com"])
+
+
 class ClientTests(unittest.TestCase):
     def test_read_only_key_never_writes(self):
         c, fake = client({("POST", "trust/cert/search"): {"rows": []}})
