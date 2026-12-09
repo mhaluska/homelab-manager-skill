@@ -20,5 +20,9 @@ records:
   - {name: old, type: A, absent: true}
 ```
 
-`dns_api.py plan` compares this file with the provider; `drift` records the differences for `drift_report.py`.
+`dns_api.py plan` compares this file with the provider; `drift` records the differences for `drift_report.py`;
+`apply <zone> --plan-id <id> --apply` makes the zone match (with your yes to that plan).
+
+- `export/<zone>.yaml`: the zone as it was before the last apply, in the same format. To undo an apply, copy it
+  over `<zone>.yaml`, then plan and apply again.
 No secrets here: the API credentials live in the keychain (`secrets:` in homelab.yaml).

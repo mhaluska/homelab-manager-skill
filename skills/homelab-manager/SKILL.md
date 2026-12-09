@@ -217,7 +217,7 @@ Read the reference that matches the task (only that one):
 | Windows hosts and appliances (NAS incl. Synology DSM and TrueNAS, firewalls, switches, BMCs, MikroTik RouterOS, OPNsense) | `references/windows-appliances.md` |
 | Security audit, keychain, tokens, hardening checks | `references/security.md` |
 | Zabbix: hosts, templates, every API object as code (dashboards, maps, users…), history/events, maintenance, Agent 2 | `references/monitoring.md` |
-| Public DNS zones at Cloudflare / Active24: records as data, plan, drift, delegation | `references/dns.md` |
+| Public DNS zones at Cloudflare / Active24: records as data, plan, apply, drift, delegation | `references/dns.md` |
 
 Scripts (all in `$HM/scripts/`):
 
@@ -243,7 +243,7 @@ Scripts (all in `$HM/scripts/`):
 | `opnsense_api.py info\|audit\|rules\|backup [FW…]` / `get FW PATH` (ro key) | OPNsense over its REST API: version, role, findings, rule names, config.xml backup; writes (`zabbix-agent set`, `haproxy-state`, `firmware`, `package install\|remove`) only with `--apply` | `discovery/opnsense.json` |
 | `synology_api.py` / `truenas_api.py info\|audit\|recompute [NAS…]` / `get NAS …`; `truenas_api.py snapshot NAS --app A [--apply]` | Synology DSM / TrueNAS over their APIs, read-only (allowlisted reads): model, version, pools, disks, containers/apps, backups, findings; TrueNAS snapshots before an app update (`--apply`: approval) | `discovery/synology*.json`, `discovery/truenas*.json` |
 | `routeros_api.py info\|get\|plan\|export\|backup\|drift` / `apply\|confirm\|rollback --apply` | RouterOS 7 config as data over REST (`routeros/<host>.yaml`): plan, apply with on-device rollback, export, drift | `routeros/`, `discovery/routeros-api.json` |
-| `dns_api.py zones\|info\|get\|export\|plan\|drift [ZONE…]` | public DNS zones as data (`dns/<zone>.yaml`), read-only at the provider: delegation, plan per record set, drift | `dns/`, `discovery/dns.json` |
+| `dns_api.py zones\|info\|get\|export\|plan\|drift [ZONE…]` / `apply ZONE --plan-id ID --apply` | public DNS zones as data (`dns/<zone>.yaml`): delegation, plan per record set, drift; apply exactly the plan (approval) | `dns/`, `discovery/dns.json` |
 | `security_audit.py [--site N] [--report]` | findings from `security-audit.yml`'s data, Proxmox (ro token), port forwards, scan, updates and this Mac; report draft (references/security.md) | `discovery/security.json`, `docs/` |
 | `upgrade_notes.py [--all] [--json]` / `--decline ID…` / `--done ID…` | opt-in changes newer releases suggest for this repo (shown by `--sync-managed`); record the user's no / a manual step done | — |
 | `config_set.py 'path=value' 'list+=item' [--delete path] [--dry-run]` | edit homelab.yaml keeping comments and layout; `sites[name].…`, `network.vlans[id].…` pick a list entry | `homelab.yaml` |

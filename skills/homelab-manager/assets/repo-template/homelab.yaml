@@ -160,7 +160,7 @@ dns:                         # public DNS zones as data (dns_api.py, references/
 #   - name: example.com      # the zone (domain)
 #     provider: cloudflare   # cloudflare | active24
 #     ro: cloudflare-ro      # secret of the read credential, below (default cloudflare-ro; active24: active24)
-#     rw: cloudflare-rw      # secret of the write credential (not used yet; active24 has one key for both)
+#     rw: cloudflare-rw      # secret of the write credential, for apply (active24: one key for both)
 #     zone_id: ""            # optional: the Cloudflare zone id or Active24 service id; empty = looked up by name
 #     ignore: [_acme-challenge, "_acme-challenge.*"]   # never planned (fnmatch on the relative name, "home TXT")
 
@@ -243,7 +243,8 @@ secrets:
   # routeros-ro: {service: homelab/routeros-ro, kind: user_password, env: ROUTEROS_RO}  # REST API user:password, read
   # routeros-rw: {service: homelab/routeros-rw, kind: user_password, env: ROUTEROS_RW}  # REST API user:password, write
   # cloudflare-ro: {service: homelab/cloudflare-ro, kind: env, env: CLOUDFLARE_RO_TOKEN}  # API token: Zone → DNS Read, Zone → Zone Read
-  # active24:   {service: homelab/active24,     kind: user_password, env: ACTIVE24}  # API_KEY:API_SECRET (full access; dns_api.py only reads)
+  # cloudflare-rw: {service: homelab/cloudflare-rw, kind: env, env: CLOUDFLARE_RW_TOKEN}  # API token: Zone → DNS Edit (dns_api.py apply)
+  # active24:   {service: homelab/active24,     kind: user_password, env: ACTIVE24}  # API_KEY:API_SECRET (full access: reads, and apply --apply)
   # rudder-ro:  {service: homelab/rudder-ro,    kind: env, env: RUDDER_RO_TOKEN}  # Rudder API token, read-only account
   # rudder-rw:  {service: homelab/rudder-rw,    kind: env, env: RUDDER_RW_TOKEN}  # Rudder API token: groups, rules, nodes (exclude, decommission)
 

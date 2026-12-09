@@ -3,8 +3,8 @@
 `dns_api.py` keeps public DNS zones at external providers as data in `dns/<zone>.yaml` (stdlib only, GitHub issue
 #313): what is in the zone, what changed at the provider since, and what a change to the data would do. Providers:
 `cloudflare` (REST API v4) and `active24` (the REST API v2 at `rest.active24.cz`, the Websupport template; the
-classic `api.active24.com` is not used). The script only reads at the provider; changes still go through the
-provider's web UI (or an API client of the user's own) until a release adds writes.
+classic `api.active24.com` is not used). Every command but `apply --apply` only reads at the provider; `apply`
+writes exactly the plan the user said yes to.
 
 ## Setup
 
@@ -14,9 +14,12 @@ read credential, stored with `check_env.py --store <name>` in the user's own ter
   Zone Resources limited to the zones to manage (Zone Read looks the zone id up by name; with `zone_id` set per
   zone, DNS Read alone is enough). Secret `cloudflare-ro`, kind `env` (the token), e.g.
   `cloudflare-ro: {service: homelab/cloudflare-ro, kind: env, env: CLOUDFLARE_RO_TOKEN}`.
+- Cloudflare writes (`apply`): a second token with Zone → DNS → Edit on the same zones, secret `cloudflare-rw`
+  (`{service: homelab/cloudflare-rw, kind: env, env: CLOUDFLARE_RW_TOKEN}`). Only `apply --apply` uses it.
 - Active24: Customer panel → API → a key for the REST API (key and secret). It can't be limited to reads or to one
-  zone: anyone with it can change every domain of the account, so say so when asking for it; this script sends
-  nothing but GET with it. Secret `active24`, kind `user_password`, value `API_KEY:API_SECRET`.
+  zone: anyone with it can change every domain of the account, so say so when asking for it. As the read secret
+  the client sends nothing but GET with it (refused before sending); it writes only in `apply --apply`. Secret
+  `active24` for both, kind `user_password`, value `API_KEY:API_SECRET`.
 
 Then, read-only: `with_secrets.py cloudflare-ro -- python3 $HM/scripts/dns_api.py zones --provider cloudflare`
 (and `--provider active24`) lists the zones each credential sees with their delegation; add the ones to manage
@@ -53,6 +56,28 @@ Under `with_secrets.py <the zones' read secrets> -- python3 $HM/scripts/dns_api.
   the provider's.
 - `get ZONE [--name N] [--type T]`: the live records, normalised, with ids, as JSON.
 
+## Apply
+
+With the user's yes to the plan shown (and an explicit yes to each destructive change), under the zone's write
+secret: `with_secrets.py cloudflare-rw -- python3 $HM/scripts/dns_api.py apply <zone> --plan-id <id>
+[--allow-destructive] --apply`. Without `--apply` it is a dry run with the read secret: the plan and the
+per-record operations it would send. With `--apply` it reads the zone again and refuses when the plan id differs
+(the zone or the data changed since the user saw it; record ids are part of the id), or when destructive changes
+lack `--allow-destructive`. Then:
+1. Snapshot: the live zone in the data format → `dns/export/<zone>.yaml` (commit it with the data change).
+2. The writes. A changed record set keeps its records where it can: a dropped value paired with a new one is an
+   update (a CNAME's new target is one update, never a delete and a create), the rest deletes and creates; TTL,
+   proxied and comment are kept unless the data sets them. Cloudflare: one atomic batch request (deletes, updates,
+   creates; more than 200 operations go in several, each atomic). Active24: one request per record, updates,
+   then creates, then deletes, stopping at the first failure; the output says how many were done, and `plan`
+   shows what is left.
+3. Verify: the zone read back must match the data (else exit 1 and the remaining differences); the result goes
+   to `discovery/dns.json`. Say that resolvers may serve the old answers until the old TTL runs out.
+
+Undo: copy `dns/export/<zone>.yaml` over `dns/<zone>.yaml` (keep its `zone`, `managed` and `records`), `plan`,
+then `apply` with the user's yes, like any change. Removing a guest's public name: delete its entries from the
+data (or `absent: true`), plan, apply.
+
 ## Data format
 
 One entry per name and type with all its values; names relative to the zone, `@` the apex. Values in zone-file
@@ -78,4 +103,8 @@ and delete them, so a plan must never remove them mid-renewal).
   v1 calls need it) and `X-Date` (ISO 8601 basic, UTC). A wrong Mac clock gives 401. Zones: `GET
   /v1/user/self/zone` (service ids); records: `GET /v2/service/<id>/dns/record`, 20 a page unless `rowsPerPage`
   (the script asks for 500 and follows `totalPages`), names fully qualified, fields `content`, `ttl`, `priority`,
-  `port`, `weight`. Not verified yet: the update call and the fields of CAA, TLSA and other rarer types.
+  `port`, `weight`. Writes: `POST …/dns/record` (create), `PUT …/dns/record/<id>` (update), `DELETE
+  …/dns/record/<id>`, each with `type`, `name` (fully qualified), `content`, `ttl` and for MX/SRV `priority`,
+  `weight`, `port`; a record set without a TTL in the data gets 600. The writer sends only A, AAAA, CNAME, MX, TXT,
+  SRV and NS; records whose fields the script doesn't know (CAA, TLSA …) are not managed at all: `info` names
+  them, change them in the web UI.
