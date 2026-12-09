@@ -3,7 +3,8 @@
 ## Unreleased
 
 Your public DNS zones at Cloudflare and Active24 can now live in the repo as data: see what is in them, what
-changed at the provider, and change them through a plan you approve.
+changed at the provider, change them through a plan you approve, and check them against HAProxy and your
+certificates.
 
 ### New
 - **Public DNS zones as data.** `dns_api.py export <zone>` writes a zone's records into `dns/<zone>.yaml`; `plan`
@@ -15,6 +16,10 @@ changed at the provider, and change them through a plan you approve.
   you said yes to, refuses when the zone changed since, and needs `--allow-destructive` for removals. It keeps a
   snapshot of the zone in `dns/export/<zone>.yaml` to go back to and reads the zone back afterwards. Cloudflare
   needs a second token with DNS Edit. ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
+- **Cross-check public DNS against HAProxy and certificates.** `dns_api.py check` finds HAProxy rules and ACME
+  certificate names without a DNS record, CNAMEs pointing at names that don't exist (subdomain takeover risk) and
+  internal addresses in a public zone; `security_audit.py` lists them. It uses what `opnsense_api.py audit` now
+  records. ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
 - **Spot domains served by another provider.** `dns_api.py info` and `zones` check each zone's delegation and say
   when the records at a provider are not what the internet sees, because the domain points to another one.
   ([#313](https://github.com/mhaluska/homelab-manager-skill/issues/313))
