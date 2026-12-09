@@ -273,15 +273,20 @@ of `ansible.patch_serial`).
   the classic agent runs and Agent 2 doesn't, its file (never `zabbix_agent2.conf`, whose package defaults would
   win); a config of a removed package (dpkg `rc`) is reported, never read.
 - **Hostname**: `zabbix_host_name`, else the first matching `zabbix.host_match` pattern (as `zabbix_api.py`).
-  **HostMetadata**: a host without one gets the pattern `zabbix.agent.host_metadata` (`{os}` Linux,
-  `{distro}`, `{major}`, `{family}`, `{virt}` LXC/KVM/Proxmox/Physical, `{site}`, `{groups}`, `{host}`), else none.
+  **HostMetadata**: a host without one gets the pattern `zabbix.agent.host_metadata` (new repos:
+  `:{os}:{os_tag}:{virt}:` → `:Linux:RHEL-9:KVM:`, `:Linux:Debian-13:LXC:`), else none. Placeholders: `{os}` Linux,
+  `{os_tag}` (GitHub issue #302: `RHEL-<major>` for RHEL, Rocky, AlmaLinux, CentOS and OracleLinux, else
+  `<distribution>-<major>`, e.g. `Debian-13`, `Ubuntu-24`, `Fedora-41`), `{distro}`, `{major}`, `{family}`,
+  `{virt}` LXC/KVM/Proxmox/Physical, `{site}`, `{groups}`, `{host}`.
   The drop-in records the pattern its value came from (`# HostMetadata pattern: …`, GitHub issue #303): when the
-  pattern is unchanged and only the facts moved (a release upgrade: `Debian12` → `Debian13`), the next run renders
+  pattern is unchanged and only the facts moved (a release upgrade: `Debian-12` → `Debian-13`), the next run renders
   it again without force. Any other existing value (no marker: set by hand, by another tool or an older role; or a
   changed pattern, e.g. a new site tag) is kept, and the result says `HostMetadata X differs from the pattern
   (would be Y)`; the run ends with a count of such hosts. Hosts the facts can't tell apart (a Raspberry Pi reads
-  as Physical, a provider): `zabbix_agent_host_metadata` in their group_vars, e.g. `":{os}:{distro}{major}:RPi:"`;
+  as Physical, a provider): `zabbix_agent_host_metadata` in their group_vars, e.g. `":{os}:{os_tag}:RPi:"`;
   use the placeholders there, not a Jinja expression of facts, or the pattern itself changes with the release.
+  A new pattern (e.g. `{distro}{major}` → `{os_tag}`) reaches agents that have a value only with force: a
+  re-registration, through the preview below.
   The run warns when the value matches no autoregistration condition `discover` recorded.
 - **Changing HostMetadata re-runs autoregistration** (GitHub issue #304): Zabbix runs every action the new value
   matches again, and those add host groups and templates. Before a value changes (force, or the refresh above) the

@@ -15,6 +15,8 @@ zbx_classic_conf: /etc/zabbix/zabbix_agentd.conf
 # the drop-in's comment line naming the pattern its HostMetadata was rendered from (GitHub issue #303): a later run
 # renders it again with the facts of then (a release upgrade) without force
 zbx_metadata_marker_prefix: "# HostMetadata pattern: "
+# distributions whose {os_tag} reads RHEL-<major> (GitHub issue #302)
+zbx_rhel_distributions: [RedHat, Rocky, AlmaLinux, CentOS, OracleLinux]
 # settings the drop-in may set; the same keys are commented out in the package's main file (a key set twice
 # stops the agent)
 zbx_single_keys: [Server, ServerActive, Hostname, HostMetadata, TLSConnect, TLSAccept, TLSPSKIdentity, TLSPSKFile,

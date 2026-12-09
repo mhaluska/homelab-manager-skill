@@ -77,6 +77,11 @@
             'container': 'Container', 'VMware': 'VMware', 'VirtualBox': 'VirtualBox'}.get(
             f.virtualization_type | default(''), f.virtualization_type | default('VM')) }}
       {%- else -%}Physical{%- endif -%}
+    # {os_tag} (GitHub issue #302): RHEL-<major> for RHEL and its rebuilds, <distribution>-<major> for the rest
+    # (Debian-13, Ubuntu-24, Fedora-41: an explicit list, as os_family RedHat covers Fedora and Amazon Linux too)
+    zbx_os_tag: >-
+      {{ ('RHEL' if ansible_facts.distribution | default('') in zbx_rhel_distributions
+          else ansible_facts.distribution | default('')) ~ '-' ~ ansible_facts.distribution_major_version | default('') }}
 
 - name: The settings for this host
   ansible.builtin.set_fact:
@@ -108,6 +113,7 @@
       {{ (out + [''])[0] }}
     zbx_metadata_new: >-
       {{ zabbix_agent_host_metadata
+         | replace('{os_tag}', zbx_os_tag)
          | replace('{os}', ansible_facts.system | default('Linux'))
          | replace('{distro}', ansible_facts.distribution | default(''))
          | replace('{major}', ansible_facts.distribution_major_version | default(''))

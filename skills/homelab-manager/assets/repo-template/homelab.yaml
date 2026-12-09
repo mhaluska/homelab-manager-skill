@@ -172,8 +172,9 @@ zabbix:                      # monitoring component (references/monitoring.md); 
     server: ""               # Server=: who may poll the agents (passive checks), e.g. zabbix.home.arpa
     server_active: ""        # ServerActive=: where they send active checks (host[:port], a proxy); empty = server
     mode: both               # both | passive (no active checks) | active (no passive checks: the agent doesn't listen)
-    host_metadata: ""        # for hosts without HostMetadata, matching your autoregistration actions (zabbix_api.py
-                             # discover lists their conditions), e.g. ":{os}:{distro}{major}:{virt}:"; empty = none
+    host_metadata: ":{os}:{os_tag}:{virt}:"   # HostMetadata for hosts without one, matching your autoregistration
+                             # actions (zabbix_api.py discover lists their conditions): :Linux:RHEL-9:KVM:,
+                             # :Linux:Debian-13:LXC:; other sites append their tag in group_vars; empty = none
     version: ""              # empty = the server's major version (zabbix_api.py check shows it)
     psk_secret: ""           # optional, a secret below (kind env) with the PSK; identity: psk_identity
     psk_identity: ""

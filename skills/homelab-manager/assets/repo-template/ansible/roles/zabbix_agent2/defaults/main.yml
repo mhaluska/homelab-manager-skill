@@ -30,9 +30,11 @@ zabbix_agent_mode: "{{ (zabbix_agent_settings.agent | default({}, true)).mode | 
 zabbix_agent_hostname: "{{ zabbix_host_name | default('', true) }}"
 
 # HostMetadata= (what autoregistration actions match): a host keeps the metadata its running agent has; one without
-# gets this pattern (zabbix.agent.host_metadata), e.g. ":{os}:{distro}{major}:{virt}:" → :Linux:Debian13:LXC:.
-# {os} Linux, {distro} Debian/Ubuntu/Rocky…, {major}, {family} Debian/RedHat, {virt} LXC/KVM/Proxmox/Physical/…,
+# gets this pattern (zabbix.agent.host_metadata), e.g. ":{os}:{os_tag}:{virt}:" → :Linux:Debian-13:LXC:.
+# {os} Linux, {os_tag} RHEL-9 (RHEL, Rocky, AlmaLinux, CentOS, OracleLinux) or <distribution>-<major> (Debian-13,
+# Ubuntu-24), {distro} Debian/Ubuntu/Rocky…, {major}, {family} Debian/RedHat, {virt} LXC/KVM/Proxmox/Physical/…,
 # {site}, {groups} (inventory groups, space-separated), {host} (inventory name). Empty: no HostMetadata line.
+# A value the role rendered (its drop-in names the pattern) follows new facts, e.g. after a release upgrade.
 # -e zabbix_agent_host_metadata_force=true replaces existing metadata too: autoregistration then runs again for
 # those hosts (their actions add groups and templates again). Check first: --check shows, per host, the actions the
 # new value matches and the groups and templates they would add (from discovery/zabbix.json: zabbix_api.py discover).

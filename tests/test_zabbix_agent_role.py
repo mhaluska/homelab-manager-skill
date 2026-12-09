@@ -284,6 +284,20 @@ class AgentSettingsTests(unittest.TestCase):
         self.assertEqual(out["ours"]["metadata"], ":Linux:Debian12:LXC:")
         self.assertIn("run `zabbix_api.py discover` first; the value is kept", r.stdout)
 
+    def test_os_tag_placeholder(self):   # GitHub issue #302
+        self.agent.update(server="z.lab", host_metadata=":{os}:{os_tag}:{virt}:")
+        hosts = {d.lower(): {"facts": facts(distro=d, major=m)} for d, m in (
+            ("Rocky", "9"), ("AlmaLinux", "8"), ("RedHat", "10"), ("CentOS", "9"), ("OracleLinux", "9"),
+            ("Fedora", "41"), ("Debian", "13"), ("Ubuntu", "24"))}
+        r, out = self.run_role(hosts)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual({n: o["metadata"].split(":")[2] for n, o in out.items()}, {
+            "rocky": "RHEL-9", "almalinux": "RHEL-8", "redhat": "RHEL-10", "centos": "RHEL-9", "oraclelinux": "RHEL-9",
+            "fedora": "Fedora-41", "debian": "Debian-13", "ubuntu": "Ubuntu-24"})   # Fedora is not RHEL
+        self.agent["host_metadata"] = ":{os}:{distro}{major}:{family}:{virt}:"            # old patterns as before
+        _, out = self.run_role({"rocky": hosts["rocky"]})
+        self.assertEqual(out["rocky"]["metadata"], ":Linux:Rocky9:RedHat:LXC:")
+
     def test_carried_userparameters_one_per_line(self):   # GitHub issue #234
         self.agent["server"] = "z.lab"
         classic = {CLASSIC: "Server=z.lab\n"}
