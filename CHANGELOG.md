@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+Zabbix SNMP interfaces are now fully configurable and are written the way Zabbix 8.0 expects, your own templates can
+be exported for editing, and an EL9 upgrade of a Zabbix server warns before it would cut off SNMPv3 devices on DES.
+
+### New
+- **Export your own Zabbix template to edit.** `zabbix_api.py template-export <name>` writes one template, with the
+  triggers and graphs that span several items, to `zabbix/templates/<name>.yaml`, ready to change and import
+  again. Cutting a template out of a full export by hand easily loses those parts. ([#310](https://github.com/mhaluska/homelab-manager-skill/issues/310))
+- **Warning before an import deletes things.** `template-import --compare` lists the items, triggers, graphs and
+  discovery rules an import would remove, first and as a warning, and the import itself stops until you add
+  `--allow-removals`. ([#310](https://github.com/mhaluska/homelab-manager-skill/issues/310))
+- **SNMPv3 DES and MD5 flagged.** The Zabbix audit now reports SNMPv3 devices using DES privacy (high) or MD5 auth
+  (medium), and `dist-upgrade-el.yml` stops on a Zabbix server or proxy that still polls DES devices, since EL9
+  can't talk DES at all. `-e el_snmp_des_ack=true` goes on after a review. Discovery keeps the protocols, never
+  the community or passphrases. ([#306](https://github.com/mhaluska/homelab-manager-skill/issues/306))
+
+### Improved
+- **All SNMP settings in `zabbix/config.yaml`.** An interface's `snmp:` takes the version, community, bulk,
+  max repetitions and the SNMPv3 settings (passphrases only as secrets). Keys you leave out keep the server's
+  values, so an interface with bulk off no longer shows a change on every plan. ([#308](https://github.com/mhaluska/homelab-manager-skill/issues/308))
+- **Hosts excluded from monitoring get no agent.** `zabbix-agent2.yml` skips hosts with `zabbix_monitor: false`
+  or in a group listed in `zabbix.ignore_groups`, and lists them at the end. ([#305](https://github.com/mhaluska/homelab-manager-skill/issues/305))
+- **Rudder handover of a mixed batch.** When hosts in one batch hand over different classes (EL with `locale`,
+  Debian without), `cm_migrate.py rudder handover` prints the ownership, plan and apply steps once per group of
+  hosts, so `config_plan.py --tags` no longer refuses. ([#311](https://github.com/mhaluska/homelab-manager-skill/issues/311))
+
+### Fixed
+- **Interface changes work on Zabbix 8.0.** Adding, changing or removing a host's interfaces now goes through one
+  `host.update` with the whole list; Zabbix 8.0 no longer has the calls the apply used. ([#309](https://github.com/mhaluska/homelab-manager-skill/issues/309))
+- **Deleting the last host of a maintenance window.** A host that is the only member of a maintenance the skill
+  opened gets that maintenance closed in the same plan before the delete; any other such maintenance is named in
+  the plan instead of failing at apply. ([#312](https://github.com/mhaluska/homelab-manager-skill/issues/312))
+- **Saving a Zabbix plan outside the repo.** `zabbix_api.py plan --out` with a path outside the repo saves the
+  plan instead of crashing. ([#307](https://github.com/mhaluska/homelab-manager-skill/issues/307))
+- **`config_set.py` keeps YAML tidy.** Appending mappings to an empty list writes block style, not one long line
+  ([#314](https://github.com/mhaluska/homelab-manager-skill/issues/314)), and a comment goes back to its column when a long value gets shorter. ([#315](https://github.com/mhaluska/homelab-manager-skill/issues/315))
+
+### Upgrading
+- Run `zabbix_api.py discover` once so `discovery/zabbix.json` records the SNMP protocols, then `audit`; the
+  upgrade advisor suggests it.
+
 ## 0.83.0 — 2026-12-09
 
 Your public DNS zones at Cloudflare and Active24 can now live in the repo as data: see what is in them, what
