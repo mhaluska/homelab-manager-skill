@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.85.0 — 2026-12-09
 
 OpenTofu state can now live in your GitLab, with a local copy after every change, and importing existing guests
 got safer: containers with passed-through devices or custom uid/gid mappings, and sites with their own defaults.
