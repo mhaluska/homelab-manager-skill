@@ -76,8 +76,8 @@ def load_config(root: str | os.PathLike | None = None) -> dict:
 
 # Scripts that only read the repository (or act outside it): an older plugin version only warns (GitHub issue #111).
 # issues.py stays usable so a problem with the old version can still be reported.
-WARN_ONLY_SCRIPTS = {"check_env.py", "pve_node_plan.py", "pve_guest.py", "with_secrets.py", "tofu_init.py",
-                     "issues.py", "upgrade_notes.py"}
+WARN_ONLY_SCRIPTS = {"check_env.py", "pve_node_plan.py", "pve_guest.py", "pve_pci_mapping.py", "with_secrets.py",
+                     "tofu_init.py", "issues.py", "upgrade_notes.py"}
 
 
 def plugin_version() -> str:
