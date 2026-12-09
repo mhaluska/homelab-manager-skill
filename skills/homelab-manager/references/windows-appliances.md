@@ -512,7 +512,8 @@ with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw
   plugin, automatic renewal or its cron job off), `-expiring-<cert>` (under `--warn-days`, default 21).
   Certificates: `opnsense-cert-expired-haproxy-<cert>` (still in an enabled frontend), `-in-use-`, `-unused-`.
   HAProxy: `opnsense-haproxy-backend-dead-<b>` (it links servers that no longer exist and answers 503 for them),
-  `-backend-empty-<b>`, `-down-<b>` (medium when every server is DOWN). The Zabbix agent plugin:
+  `-backend-empty-<b>`, `-down-<b>` (medium when every server is DOWN). The audit also records HAProxy's host
+  rules and the ACME certificates' names for `dns_api.py check` (references/dns.md). The Zabbix agent plugin:
   `opnsense-zabbix-agent-unencrypted`, `-remote-commands`, `-stopped`. Backups: `opnsense-backup-missing`,
   `-outdated` (config.xml changed after the newest local copy). Accept one like any other finding
   (references/security.md): `security_audit.accept` for the site, or `security_audit_accept` on an inventory host

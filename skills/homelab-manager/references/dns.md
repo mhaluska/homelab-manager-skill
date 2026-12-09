@@ -55,6 +55,30 @@ Under `with_secrets.py <the zones' read secrets> -- python3 $HM/scripts/dns_api.
   at the provider, or data not applied yet) and zones delegated elsewhere. Ask which side wins: `export` keeps
   the provider's.
 - `get ZONE [--name N] [--type T]`: the live records, normalised, with ids, as JSON.
+- `check [ZONE …] [--no-resolve]`: cross-checks → findings in `discovery/dns.json`, which `security_audit.py`
+  lists in a "Public DNS" section (counted apart). See Check below.
+
+## Check
+
+`dns_api.py check` reads the zones (read secrets) and `discovery/opnsense.json`, which `opnsense_api.py audit`
+writes: each firewall's HAProxy host rules (host and SNI ACLs that an enabled `use_backend` action on an enabled
+frontend uses: exact, suffix, prefix, substring or regex) and the names of its enabled ACME certificates. Run the
+OPNsense audit first; without it only the DNS-only checks run. Findings (keys end in the name):
+- `dns-haproxy-host-without-record-<name>` (low): HAProxy routes a name of a managed zone that has no A, AAAA or
+  CNAME (nor a wildcard covering it): a rule left behind after a removal, or a record missing.
+- `dns-acme-name-without-record-<name>` (low): an ACME certificate names it, the zone doesn't answer for it;
+  HTTP-01 renewal fails for that name. Wildcard names are skipped.
+- `dns-dangling-cname-<name>` (low): a CNAME to a name of a zone read in the same run that has no records there.
+- `dns-cname-nxdomain-<name>` (medium): a CNAME to a name outside these zones that the public DNS answers with
+  NXDOMAIN (`dig`, at most 300 lookups; `--no-resolve` skips them). Whoever registers the target serves the name
+  (subdomain takeover): remove the record or fix it.
+- `dns-private-address-<name>` (low): an A/AAAA in RFC 1918, CGNAT, loopback, link-local or ULA space.
+
+Notes, not findings: names through a Cloudflare Tunnel (`*.cfargotunnel.com` targets), and names on the address
+of a name HAProxy serves but without a HAProxy rule of their own (port forwards such as VPN, mail or TURN, or
+leftovers after a removal; useful when decommissioning). A zone delegated to another provider is not checked.
+Accept a finding the user keeps in `dns.accept` in homelab.yaml (keys or patterns, `dns-private-address-*`);
+`check` names accept entries no finding has any more.
 
 ## Apply
 
