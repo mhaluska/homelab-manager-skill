@@ -810,7 +810,7 @@ def _fallback_status(cfg, env: str, remote: dict | None) -> dict | None:
                 "left over from a migration or a fallback — move it aside"}
     return {"check": check, "ok": None, "detail": f"local state file {path} (serial {local['serial']}) is newer than "
             f"the remote state ({'none' if rs is None else f'serial {rs}'}): after a fallback, bring it back with "
-            "tofu_init.py -- -migrate-state (with a yes)"}
+            "tofu_init.py -- -migrate-state -force-copy (with a yes; references/opentofu.md \"Local fallback\")"}
 
 
 def check_tofu_state(cfg, get=None, pull=None, now=None):

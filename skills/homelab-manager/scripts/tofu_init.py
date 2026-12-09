@@ -14,7 +14,8 @@ Backends:
          same way: with_secrets.py <opentofu.state_secret> -- python3 tofu_init.py
 
 Keeps tofu/environments/<env>/backend.tf's backend type in line with the config (rewrites it
-when the backend changes; then pass `-- -migrate-state` to move existing state, with approval).
+when the backend changes; then pass `-- -migrate-state -force-copy` to move existing state, with approval:
+without -force-copy, OpenTofu stops because -input=false lets it ask nothing).
 Backend settings (paths, bucket, endpoint, addresses) are passed as -backend-config, so backend.tf stays generic.
 Several sites: each site's environment (--site NAME = tofu/environments/NAME) has its own state; a fixed
 opentofu.local.path or opentofu.s3.key must then contain {env}, or the sites would share one state.
@@ -158,7 +159,7 @@ def ensure_backend_tf(env_dir: Path, kind: str) -> bool:
         return False
     hint = "" if kind == "local" else "   (under with_secrets.py <state secret>)"
     hmlib.atomic_write(env_dir / "backend.tf", BACKEND_TF.format(kind=kind, hint=hint))
-    print(f"backend.tf: {current or 'none'} → {kind}" + ("  (if the old backend already holds state: re-run with -- -migrate-state, needs approval)"
+    print(f"backend.tf: {current or 'none'} → {kind}" + ("  (if the old backend already holds state: re-run with -- -migrate-state -force-copy, needs approval)"
                                                         if current else ""), file=sys.stderr)
     return True
 
