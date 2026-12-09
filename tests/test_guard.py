@@ -1457,11 +1457,15 @@ class ReadonlyTests(unittest.TestCase):
             py("dns_api.py", "get example.com --name www --type CNAME"), py("dns_api.py", "plan --json"),
             py("dns_api.py", "plan example.com"), py("dns_api.py", "drift --no-write"), py("dns_api.py", "drift"),
             py("dns_api.py", "export example.com"), py("dns_api.py", "export example.com --managed listed --no-write"),
+            py("dns_api.py", "apply example.com"), py("dns_api.py", "apply example.com --plan-id abc --allow-destructive"),
+            f"python3 {self.S}/with_secrets.py cloudflare-rw -- python3 {self.S}/dns_api.py apply example.com",
             f"{ws} python3 {self.S}/dns_api.py plan", f"{ws} python3 {self.S}/dns_api.py drift example.com"],
             refused=[
             py("dns_api.py"), py("dns_api.py", "get"), py("dns_api.py", "export"),   # parser errors
             py("dns_api.py", "export a.com b.com"), py("dns_api.py", "get a.com b.com"),
-            py("dns_api.py", "apply example.com"), py("dns_api.py", "plan --apply"),
+            py("dns_api.py", "apply example.com --plan-id abc --apply"), py("dns_api.py", "apply example.com --ap"),
+            py("dns_api.py", "apply a.com b.com"), py("dns_api.py", "plan --apply"),
+            f"python3 {self.S}/with_secrets.py cloudflare-rw -- python3 {self.S}/dns_api.py apply example.com --apply",
             py("dns_api.py", "info --site home"), py("dns_api.py", "zones --provider cloudflare x"),
             f"{ws} python3 {self.S}/dns_api.py plan; env"])
 

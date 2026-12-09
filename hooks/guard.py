@@ -1670,12 +1670,14 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
     "config_set.py": Cmd(opts={"--dry-run": F, "--delete": V}, writes={"--file": V}, pos=True, **_DRY),
     "drift_report.py": Cmd(opts={"--env": V, "--tofu-json": V, "--no-tofu": F, "--out": O, "--stale": F}),
     # GitHub issue #313: public DNS zones, GET only with each zone's read secret (the client refuses anything else);
-    # export writes dns/<zone>.yaml in the repo, info and drift discovery/dns.json
+    # export writes dns/<zone>.yaml in the repo, info and drift discovery/dns.json; apply writes only with --apply
     "dns_api.py": Cmd(sub={
         "zones": Cmd(opts={"--provider": V, "--secret": V}), "info": Cmd(opts={"--no-write": F}, pos=True),
         "get": Cmd(opts={"--name": V, "--type": V}, pos=_n(1)), "plan": Cmd(opts={"--json": F}, pos=True),
         "drift": Cmd(opts={"--no-write": F}, pos=True),
-        "export": Cmd(opts={"--managed": V, "--no-write": F}, pos=_n(1))}),
+        "export": Cmd(opts={"--managed": V, "--no-write": F}, pos=_n(1)),
+        # without --apply a dry run: the plan and its operations, nothing written at the provider
+        "apply": Cmd(opts={"--plan-id": V, "--allow-destructive": F}, writes=_APPLY, pos=_n(1))}),
     "forget_host.py": Cmd(opts={"--dry-run": F, "--site": V}, pos=lambda p: len(p) > 0, **_DRY),
     "guest_map.py": Cmd(opts={"--site": V, "--out": O, "--no-ansible": F}),
     "init_repo.py": Cmd(opts={"--list-components": F, "--sync-managed": F, "--dry-run": F},
