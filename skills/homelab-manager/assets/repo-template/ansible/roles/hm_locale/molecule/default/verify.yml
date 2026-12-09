@@ -16,6 +16,10 @@
       changed_when: false
       failed_when: hm_locale_verify_lang.stdout_lines | length == 0
 
+    - name: Installed packages on EL 9 (glibc-all-langpacks has de_DE already, so no glibc-langpack-de)
+      ansible.builtin.package_facts:
+      when: ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version == '9'
+
     - name: Expected state
       vars:
         hm_locale_verify_utf8: "{{ '$' if ansible_facts.os_family == 'Alpine' else '\\.utf-?8' }}"  # musl: UTF-8 only, no suffix
@@ -24,3 +28,4 @@
           - hm_locale_verify_list.stdout_lines | select('match', '(?i)en_US' ~ hm_locale_verify_utf8) | list | length > 0
           - hm_locale_verify_list.stdout_lines | select('match', '(?i)de_DE' ~ hm_locale_verify_utf8) | list | length > 0
           - hm_locale_verify_lang.stdout_lines | select('match', '^(export )?LANG=en_US.UTF-8$') | list | length > 0
+          - ansible_facts.packages is not defined or 'glibc-langpack-de' not in ansible_facts.packages

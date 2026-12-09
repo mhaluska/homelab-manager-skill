@@ -62,6 +62,15 @@ class LayoutTests(unittest.TestCase):
                 with self.subTest(var=name):
                     self.assertIn(f"`{name}`", text)
 
+    def test_locale_skips_langpacks_with_all_langpacks(self):
+        """glibc-all-langpacks provides no glibc-langpack-<language> name: with it, no langpack install (#299)."""
+        text = (ROLES / "hm_locale/tasks/main.yml").read_text()
+        check = text.split("- name: Is glibc-all-langpacks installed?", 1)[1].split("- name: ", 1)[0]
+        for part in ("rpm -q glibc-all-langpacks", "check_mode: false", "changed_when: false", "failed_when: false"):
+            self.assertIn(part, check)
+        self.assertIn("hm_locale_os_method == 'langpack' and hm_locale_all_langpacks.rc | default(1) != 0", text)
+        self.assertIn("glibc-all-langpacks", (ROLES / "hm_locale/README.md").read_text())
+
     def test_no_real_addresses_in_samples(self):
         """Samples use documentation addresses (192.0.2.0/24) and example.com, never site data."""
         import re

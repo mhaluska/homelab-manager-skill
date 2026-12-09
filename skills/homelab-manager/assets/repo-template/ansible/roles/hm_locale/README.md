@@ -19,7 +19,7 @@ Per OS family (`vars/<family>.yml`):
 | Family | Locales | `LANG` in |
 |---|---|---|
 | Debian/Ubuntu | `locales` package, `locale-gen` | `/etc/default/locale` |
-| RedHat (EL) | `glibc-langpack-<language>` packages | `/etc/locale.conf` |
+| RedHat (EL) | `glibc-langpack-<language>` packages; nothing when `glibc-all-langpacks` is installed | `/etc/locale.conf` |
 | Suse | `glibc-locale` (every locale) | `/etc/locale.conf` |
 | Alpine | `musl-locales` (musl has no generated locales) | `/etc/profile.d/00-homelab-manager-locale.sh` |
 | Arch | `locale-gen` (`/etc/locale.gen`) | `/etc/locale.conf` |

@@ -6,3 +6,9 @@
       ansible.builtin.apt:
         update_cache: true
       when: ansible_facts.os_family == 'Debian'
+
+    - name: Every locale in one package on EL 9 (the role then installs no glibc-langpack-<language>)
+      ansible.builtin.dnf:
+        name: glibc-all-langpacks
+        state: present
+      when: ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version == '9'

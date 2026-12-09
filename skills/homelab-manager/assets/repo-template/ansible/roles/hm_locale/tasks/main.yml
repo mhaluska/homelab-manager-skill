@@ -22,13 +22,25 @@
 - name: Locales
   when: hm_locale_all | length > 0
   block:
+    # it ships every locale but provides no glibc-langpack-<language> name, so dnf would still install those (#299);
+    # rpm rather than `locale -a`, which spells the names differently (en_US.utf8)
+    - name: Is glibc-all-langpacks installed?  # noqa: command-instead-of-module (a read-only query, no package_facts)
+      ansible.builtin.command: rpm -q glibc-all-langpacks
+      register: hm_locale_all_langpacks
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: hm_locale_os_method == 'langpack'
+
     - name: Locale packages
       ansible.builtin.package:
         name: >-
           {{ hm_locale_os_packages if hm_locale_os_method != 'langpack'
              else hm_locale_all | map('regex_replace', '^([a-z]+).*$', 'glibc-langpack-\1') | unique | list }}
         state: present
-      when: hm_locale_os_packages | length > 0 or hm_locale_os_method == 'langpack'
+      when: >-
+        hm_locale_os_packages | length > 0
+        or (hm_locale_os_method == 'langpack' and hm_locale_all_langpacks.rc | default(1) != 0)
       register: hm_locale_packages
 
     - name: Locales generated
