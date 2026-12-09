@@ -102,6 +102,26 @@ Undo: copy `dns/export/<zone>.yaml` over `dns/<zone>.yaml` (keep its `zone`, `ma
 then `apply` with the user's yes, like any change. Removing a guest's public name: delete its entries from the
 data (or `absent: true`), plan, apply.
 
+## Decommission
+
+When a guest or service goes away, `forget_host.py <name> [<ip>] --dry-run` (references/discovery.md) also
+lists what still names it in public DNS and on the firewalls; `dns_api.py forget NAME|IP …` lists the same
+(local: the data files and `discovery/opnsense.json`, no provider call). A record set goes when:
+- its first label is the host's name (`web1`, `web1.lab`), or it is a CNAME to such a name;
+- it is an A/AAAA holding one of the given addresses (only that value when the set holds others);
+- HAProxy sends its name only to the host: the host's HAProxy servers (by address, or a server name of the host's
+  name then `-`, `_` or `.`: `vm-docker1-80`, `htz-alerta1_http`), the backends with no other server, the exact
+  host rules that send only to those backends. A name another rule still routes (any firewall) is kept, and said;
+- it is a CNAME to a name that goes (chains followed).
+MX, SRV, NS, CAA and TXT values naming a removed name are listed, never changed. A name that more than three
+CNAMEs point at gets a warning: that is a shared front (HAProxy's public name, a tunnel), not a guest; name the
+guest behind it instead. On the firewalls it lists the HAProxy servers, backends and rules and the ACME
+certificate names to remove by hand (the skill doesn't change HAProxy or ACME; refresh `opnsense_api.py audit`
+first when they changed). With the user's yes: `forget … --write` removes the entries from `dns/<zone>.yaml`
+(`absent: true` in a `managed: listed` zone, so the record goes at the provider too), then `plan` and `apply`
+each zone with its own yes (removals need `--allow-destructive`). Run `opnsense_api.py audit` and
+`dns_api.py check` afterwards: what is left shows up there.
+
 ## Data format
 
 One entry per name and type with all its values; names relative to the zone, `@` the apex. Values in zone-file

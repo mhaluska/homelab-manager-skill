@@ -131,7 +131,8 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   `ignore_unmanaged` entry is needed for the Mac, and its device type needs no correcting.
 - A guest you destroyed: once the inventory is regenerated, `forget_host.py <name> [<ip>] --dry-run` lists what
   goes from network.json, security.json and updates.json and which files still name it (host_vars, tfvars,
-  zabbix/config.yaml, docs); without `--dry-run` it drops the records (with the user's yes; it refuses a host still
+  zabbix/config.yaml, docs), plus its public DNS records and the firewalls' HAProxy rules and ACME names
+  (references/dns.md "Decommission"); without `--dry-run` it drops the records (with the user's yes; it refuses a host still
   in the inventory). `security_audit.py` already leaves out hosts gone from the inventory and says so.
 - "My management subnet": resolve the name from `homelab.yaml` comments/ranges or ask which
   CIDR; never infer it from the Mac's own IP and scan.
