@@ -133,6 +133,7 @@ class FakeActive24:
             if self.fail_at is not None and len(self.writes) == self.fail_at:
                 return 400, b'{"title": "synthetic failure"}'
             self.writes.append((method, u.path, body))
+            body = {**body, "name": f"{body['name']}.example.net"}   # the API appends the zone (live behaviour)
             if method == "POST" and u.path == "/v2/service/42/dns/record":
                 self.next += 1
                 self.records.append({"id": self.next, "priority": None, "port": None, "weight": None, **body})
@@ -305,7 +306,8 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(any(c["name"] == "_acme-challenge" for c in changes))
         self.assertNotIn("ttl", got[("set", "@", "MX")]["diff"])
         text = "\n".join(d.render(CF_ZONE, changes))
-        self.assertIn("5 change(s), 2 destructive · plan " + d.plan_id(changes), text)
+        self.assertIn("5 change(s), 2 destructive · plan " + d.plan_id(changes, "example.com"), text)
+        self.assertNotEqual(d.plan_id(changes, "example.com"), d.plan_id(changes, "example.net"))
         self.assertIn("  - old A 192.0.2.99   [DESTRUCTIVE: removes the record set]", text)
         self.assertIn("  + new AAAA 2001:db8::5 (ttl 300)", text)
         self.assertIn("  ~ www CNAME proxied: True -> False", text)
@@ -624,7 +626,7 @@ class OperationTests(unittest.TestCase):
         self.assertNotIn("proxied", body)
         self.assertEqual(d.a24_body("example.net", {"name": "_sip._tcp", "type": "SRV", "value": "1 2 5060 s.example.org",
                                                      "ttl": None}),
-                         {"type": "SRV", "name": "_sip._tcp.example.net", "ttl": 600, "content": "s.example.org",
+                         {"type": "SRV", "name": "_sip._tcp", "ttl": 600, "content": "s.example.org",
                           "priority": 1, "weight": 2, "port": 5060})
 
 
@@ -702,19 +704,24 @@ class ApplyTests(ProviderCase):
     def test_active24_apply(self):
         self.a24.records = [r for r in self.a24.records if r["type"] != "CAA"]
         self.run_cmd("export", "example.net")
-        self.edit("example.net", "values: [10 mx1.example.org]", "values: [10 mx1.example.org, 20 mx2.example.org]",
-                  "  - {name: www, type: CNAME, values: [example.net]}\n")
-        self.edit("example.net", "values: [198.51.100.5]", "values: [198.51.100.6]")
+        self.edit("example.net", "values: [1 2 5060 sip.example.org]", "values: [1 2 5061 sip.example.org]",
+                  "  - {name: www, type: CNAME, values: [example.net]}\n"
+                  "  - {name: mail, type: MX, values: [10 mx1.example.org, 20 mx2.example.org]}\n")
         pid = self.pid("example.net")
         rc, out = self.run_cmd("apply", "example.net", "--plan-id", pid, "--allow-destructive", "--apply")
         self.assertEqual(rc, 0, out)
         self.assertEqual([(m, p.rsplit("/", 1)[-1]) for m, p, _ in self.a24.writes],
-                         [("PUT", "11"), ("POST", "record"), ("POST", "record")])   # updates first
-        self.assertEqual(self.a24.writes[0][2], {"type": "A", "name": "example.net", "ttl": 600,
-                                                 "content": "198.51.100.6"})
-        self.assertIn({"type": "MX", "name": "example.net", "ttl": 600, "content": "mx2.example.org", "priority": 20},
-                      [w[2] for w in self.a24.writes])
+                         [("PUT", "13"), ("POST", "record"), ("POST", "record"), ("POST", "record")])   # updates first
+        self.assertEqual(self.a24.writes[0][2], {"type": "SRV", "name": "_sip._tcp", "ttl": 600,
+                                                 "content": "sip.example.org", "priority": 1, "weight": 2,
+                                                 "port": 5061})   # relative: the API appends the zone
         self.assertIn("in sync", self.run_cmd("plan", "example.net")[1])
+        self.edit("example.net", "values: [198.51.100.5]", "values: [198.51.100.6]")   # the apex: not verified yet
+        pid = self.pid("example.net")
+        rc, out = self.run_cmd("apply", "example.net", "--plan-id", pid, "--allow-destructive", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("Active24 writes at the zone apex (@) are not verified yet", out)
+        self.assertEqual(len(self.a24.writes), 4)
 
     def test_active24_stops_at_first_failure_and_unknown_types(self):
         self.run_cmd("export", "example.net")

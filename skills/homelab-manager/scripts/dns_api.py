@@ -395,10 +395,11 @@ def reasons(c: dict) -> list[str]:
     return out
 
 
-def plan_id(changes: list[dict]) -> str:
-    """A short hash of the plan: apply --plan-id (a later release) refuses when the zone changed since."""
-    view = [[c["op"], c["name"], c["type"], c.get("values"), c.get("ttl"), c.get("proxied"), c.get("comment"),
-             c.get("ids")] for c in changes]
+def plan_id(changes: list[dict], zone: str = "") -> str:
+    """A short hash of one zone's plan: apply --plan-id refuses when the zone or the data changed since, and an id
+    shown for one zone never matches another's."""
+    view = [zone] + [[c["op"], c["name"], c["type"], c.get("values"), c.get("ttl"), c.get("proxied"), c.get("comment"),
+                      c.get("ids")] for c in changes]
     return hashlib.sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -415,7 +416,7 @@ def fmt_set(c: dict) -> str:
 def render(zone: dict, changes: list[dict]) -> list[str]:
     bad = [c for c in changes if c.get("destructive")]
     lines = [f"{zone['name']} ({zone['provider']}): " + (f"{len(changes)} change(s), {len(bad)} destructive · plan "
-                                                         f"{plan_id(changes)}" if changes else "in sync with the data")]
+                                                         f"{plan_id(changes, zone['name'])}" if changes else "in sync with the data")]
     for c in changes:
         mark = f"   [DESTRUCTIVE: {'; '.join(c['destructive'])}]" if c.get("destructive") else ""
         ref = f"{c['name']} {c['type']}"
@@ -782,8 +783,10 @@ def cf_write(c: "Cloudflare", zid: str, zone: str, ops: list[dict], say=print) -
 
 
 def a24_body(zone: str, o: dict) -> dict:
+    """An Active24 record from an operation. The API wants the name relative to the zone (a full name gets the zone
+    appended again: verified on a live account); the apex is refused by a24_write until its form is verified."""
     t, v = o["type"], o["value"]
-    body: dict = {"type": t, "name": absolute(o["name"], zone),
+    body: dict = {"type": t, "name": o["name"],
                   "ttl": A24_DEFAULT_TTL if o.get("ttl") in (None, "auto") else int(o["ttl"])}
     if t == "MX":
         p, h = v.split(" ", 1)
@@ -802,6 +805,8 @@ def a24_write(c: "Active24", zid: str, zone: str, ops: list[dict], say=print, pa
     bad = sorted({o["type"] for o in ops} - A24_WRITE_TYPES)
     if bad:
         raise ApiError(f"Active24 writes of {', '.join(bad)} are not verified yet: change those in the web UI")
+    if any(o["name"] == "@" for o in ops):
+        raise ApiError("Active24 writes at the zone apex are not verified yet: change those in the web UI")
     order = {"update": 0, "create": 1, "delete": 2}
     done = 0
     for o in sorted(ops, key=lambda o: order[o["op"]]):
@@ -1118,7 +1123,7 @@ def cmd_plan(cfg, a) -> int:
                       "the live records into it")
             continue
         changes, recs = got
-        out[zone["name"]] = {"plan_id": plan_id(changes), "changes": changes}
+        out[zone["name"]] = {"plan_id": plan_id(changes, zone["name"]), "changes": changes}
         if not a.json:
             print("\n".join(render(zone, changes)))
             unv = sorted({f"{r['name']} {r['type']}" for r in recs if r.get("unverified") and not r.get("skip")})
@@ -1225,7 +1230,7 @@ def cmd_apply(cfg, a) -> int:
         raise hmlib.ConfigError(f"{zone['name']}: {e}") from None
     print(f"  {len(ops)} operation(s) at {zone['provider']}:")
     print("\n".join(render_ops(ops)))
-    pid = plan_id(changes)
+    pid = plan_id(changes, zone["name"])
     bad = [c_ for c_ in changes if c_.get("destructive")]
     if not a.apply:
         print(f"\nDry run. With the user's yes to this plan: with_secrets.py {zone['rw']} -- … dns_api.py apply "
@@ -1245,9 +1250,11 @@ def cmd_apply(cfg, a) -> int:
         unv = sorted({f"{r['name']} {r['type']}" for r in live if r.get("unverified")
                       and (r["name"], r["type"]) in {(o["name"], o["type"]) for o in ops}})
         bad = sorted({o["type"] for o in ops} - A24_WRITE_TYPES)
-        if unv or bad:
+        apex = any(o["name"] == "@" for o in ops)
+        if unv or bad or apex:
             print("refused: " + "; ".join(([f"{', '.join(unv)} have fields this script does not know yet"] if unv else [])
-                                          + ([f"Active24 writes of {', '.join(bad)} are not verified yet"] if bad else []))
+                                          + ([f"Active24 writes of {', '.join(bad)} are not verified yet"] if bad else [])
+                                          + (["Active24 writes at the zone apex (@) are not verified yet"] if apex else []))
                   + ": change those in the web UI")
             return 1
     f = snapshot(cfg, s, zone, live)
