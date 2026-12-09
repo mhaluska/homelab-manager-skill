@@ -1,6 +1,7 @@
 """The zabbix_agent2 role's settings logic (tasks/settings.yml), run on localhost with made-up agent configs, package
 states and facts: which configuration counts, Server/ServerActive by mode, HostMetadata (GitHub issues #178, #179),
-carried UserParameters and what would stop Agent 2 (#231, #233, #234)."""
+carried UserParameters and what would stop Agent 2 (#231, #233, #234), the autoregistration preview of a changed
+HostMetadata (#304)."""
 import base64
 import json
 import os
@@ -30,6 +31,7 @@ PLAY = '''- hosts: all
   tasks:
     - fake_facts:
         facts: "{{ facts }}"
+      check_mode: false
     - ansible.builtin.include_role:
         name: zabbix_agent2
         tasks_from: settings
@@ -40,6 +42,7 @@ PLAY = '''- hosts: all
               'unmatched': zbx_metadata_unmatched | bool, 'userparams': zbx_userparams,
               'not_copied': zbx_not_copied, 'content': zbx_userparams_content} | to_json }}
       delegate_to: localhost
+      check_mode: false
 '''
 
 
@@ -66,13 +69,20 @@ class AgentSettingsTests(unittest.TestCase):
         (pb / "t.yml").write_text(PLAY)
         (self.d / "out").mkdir()
         self.agent = {"version": "8.0"}
+        self.homelab = {}
 
-    def run_role(self, hosts: dict[str, dict], autoreg=None, extra=(), host_vars=None):
+    def run_role(self, hosts: dict[str, dict], autoreg=None, extra=(), host_vars=None, zhosts=None, config=None):
         (self.d / "homelab.yaml").write_text(json.dumps(
-            {"zabbix": {"url": "https://z.test", "host_match": [{"pattern": "{host}.lab"}], "agent": self.agent}}))
+            {**self.homelab, "zabbix": {"url": "https://z.test", "host_match": [{"pattern": "{host}.lab"}], "agent": self.agent}}))
+        for f in (self.d / "out").iterdir():
+            f.unlink()
         if autoreg is not None:
             (self.d / "discovery").mkdir(exist_ok=True)
-            (self.d / "discovery/zabbix.json").write_text(json.dumps({"autoregistration": autoreg}))
+            (self.d / "discovery/zabbix.json").write_text(json.dumps({"autoregistration": autoreg,
+                                                                      "hosts": zhosts or {}}))
+        if config is not None:
+            (self.d / "zabbix").mkdir(exist_ok=True)
+            (self.d / "zabbix/config.yaml").write_text(json.dumps(config))
         inv = {"all": {"hosts": {}, "children": {"proxmox_nodes": {"hosts": {}}, "site_home": {"hosts": {}}}}}
         for name, h in hosts.items():
             hv = {"ansible_python_interpreter": "auto_silent",
@@ -84,7 +94,7 @@ class AgentSettingsTests(unittest.TestCase):
             hv.update(host_vars or {})
             inv["all"]["hosts"][name] = hv
             for g in h.get("groups", []):
-                inv["all"]["children"][g]["hosts"][name] = {}
+                inv["all"]["children"].setdefault(g, {"hosts": {}})["hosts"][name] = {}
         (self.d / "inv.json").write_text(json.dumps(inv))
         env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_LOCALHOST_WARNING="0",
                    ANSIBLE_INVENTORY_UNPARSED_WARNING="0", ANSIBLE_NOCOLOR="1")
@@ -140,11 +150,13 @@ class AgentSettingsTests(unittest.TestCase):
         hosts = {"bare": {}, "has": {"files": {MAIN: "HostMetadata=:Linux:Old:\n"}, "pkgs": ["zabbix-agent2 ii"]},
                  "node": {"groups": ["proxmox_nodes"], "facts": facts(virt=("host", "kvm"))},
                  "vm": {"facts": facts(distro="Rocky", major="9", virt=("guest", "kvm"))}}
-        autoreg = [{"name": "LXC", "enabled": True, "eval": "and", "metadata": [
+        none = {"groups": [], "templates": []}
+        autoreg = [{"name": "LXC", "enabled": True, "eval": "and", "adds": none, "metadata": [
                         {"op": "contains", "value": ":Linux:"}, {"op": "contains", "value": ":LXC:"}]},
-                   {"name": "KVM", "enabled": True, "eval": "and", "metadata": [
+                   {"name": "KVM", "enabled": True, "eval": "and", "adds": none, "metadata": [
                         {"op": "contains", "value": ":KVM:"}, {"op": "not contains", "value": ":HETZNER:"}]},
-                   {"name": "PVE", "enabled": True, "eval": "or", "metadata": [{"op": "contains", "value": ":Proxmox:"}]}]
+                   {"name": "PVE", "enabled": True, "eval": "or", "adds": none,
+                    "metadata": [{"op": "contains", "value": ":Proxmox:"}]}]
         r, out = self.run_role(hosts, autoreg=autoreg)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(out["bare"]["metadata"], ":Linux:Debian13:LXC:")
@@ -157,7 +169,7 @@ class AgentSettingsTests(unittest.TestCase):
         self.assertEqual(out["has"]["metadata"], ":Linux:Debian13:LXC:")
         self.agent["host_metadata"] = "site={site} os={distro}{major}"
         _, out = self.run_role({"bare": {"groups": ["site_home"]}},
-                               autoreg=autoreg + [{"name": "Win", "enabled": True, "eval": "and/or",
+                               autoreg=autoreg + [{"name": "Win", "enabled": True, "eval": "and/or", "adds": none,
                                                    "metadata": [{"op": "matches", "value": "^Windows"}]}])
         self.assertEqual(out["bare"]["metadata"], "site=home os=Debian13")
         self.assertTrue(out["bare"]["unmatched"])                                       # no action would take it
@@ -165,6 +177,61 @@ class AgentSettingsTests(unittest.TestCase):
         _, out = self.run_role({"bare": {}}, autoreg=autoreg)
         self.assertEqual(out["bare"]["metadata"], "")                                   # no pattern: no metadata
         self.assertFalse(out["bare"]["unmatched"])
+
+    def test_forced_metadata_preview(self):   # GitHub issue #304: another site's action would take the host
+        self.agent.update(server="z.lab", host_metadata=":{os}:{distro}{major}:{virt}:")
+        hosts = {"h1": {"files": {MAIN: "HostMetadata=:Linux:Debian12:LXC:FAR:\n"}, "pkgs": ["zabbix-agent2 ii"]}}
+        autoreg = [{"name": "Home LXC", "enabled": True, "eval": "and",
+                    "metadata": [{"op": "contains", "value": ":LXC:"}, {"op": "not contains", "value": ":FAR:"}],
+                    "adds": {"groups": ["Home/LXC"], "templates": ["Home LXC"]}},
+                   {"name": "Far LXC", "enabled": True, "eval": "and",
+                    "metadata": [{"op": "contains", "value": ":LXC:"}, {"op": "contains", "value": ":FAR:"}],
+                    "adds": {"groups": ["Far/LXC"], "templates": ["Home LXC"]}},
+                   {"name": "Old", "enabled": False, "eval": "and", "metadata": [],
+                    "adds": {"groups": ["Retired"], "templates": []}}]
+        zhosts = {"h1": {"groups": ["Far/LXC"], "templates": ["Home LXC"]}}
+        force = ["-e", "zabbix_agent_host_metadata_force=true"]
+        r, out = self.run_role(hosts, autoreg=autoreg, zhosts=zhosts, extra=force)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("HostMetadata :Linux:Debian13:LXC: would make autoregistration add group Home/LXC "
+                      "(actions Home LXC)", r.stdout)
+        self.assertNotIn("Retired", r.stdout)                                 # a disabled action
+        self.assertEqual(out, {})                                             # stopped before anything
+        r, out = self.run_role(hosts, autoreg=autoreg, zhosts=zhosts, extra=force + ["--check"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)                # check mode: the preview only
+        self.assertIn("HostMetadata :Linux:Debian12:LXC:FAR: → :Linux:Debian13:LXC:: autoregistration runs again, "
+                      "matching Home LXC; it would add group Home/LXC", r.stdout)
+        self.assertIn("the run stops for this host", r.stdout)
+        self.assertEqual(out["h1"]["metadata"], ":Linux:Debian12:LXC:FAR:")  # nothing would change
+        r, out = self.run_role(hosts, autoreg=autoreg, zhosts=zhosts,
+                               extra=force + ["-e", "zabbix_agent_autoreg_additions=accept"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out["h1"]["metadata"], ":Linux:Debian13:LXC:")
+        self.assertNotIn("without a tag of its own", r.stdout)
+        self.homelab["sites"] = [{"name": "main"}, {"name": "home"}]           # h1 is in site_home, not the default
+        r, _ = self.run_role({"h1": {**hosts["h1"], "groups": ["site_home"]}}, autoreg=autoreg, zhosts=zhosts,
+                             extra=force + ["--check"])
+        self.assertIn("site home uses the default HostMetadata pattern, without a tag of its own", r.stdout)
+        # the host already has the group in Zabbix, or zabbix/config.yaml wants it (a profile by Ansible group)
+        for zh, conf in (({"h1": {"groups": ["Home/LXC"], "templates": ["Home LXC"]}}, None),
+                         (zhosts, {"profiles": {"linux": {"groups": ["Home/LXC"]}}})):
+            hosts["h1"]["groups"] = ["linux"]
+            r, out = self.run_role(hosts, autoreg=autoreg, zhosts=zh, config=conf, extra=force)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(out["h1"]["metadata"], ":Linux:Debian13:LXC:")
+            self.assertIn("nothing this host doesn't have or zabbix/config.yaml doesn't want", r.stdout)
+        # a discovery file from before #304 (no operations recorded): force is refused, also in check mode
+        old = [{k: v for k, v in a.items() if k != "adds"} for a in autoreg]
+        for mode in ([], ["--check"]):
+            r, out = self.run_role(hosts, autoreg=old, zhosts=zhosts, extra=force + mode)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Run `zabbix_api.py discover` first", r.stdout)
+        # an unchanged value, or a host without one, needs no preview
+        r, out = self.run_role({"h1": {"files": {MAIN: "HostMetadata=:Linux:Debian13:LXC:\n"},
+                                       "pkgs": ["zabbix-agent2 ii"]}, "bare": {}}, autoreg=old, extra=force)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out["bare"]["metadata"], ":Linux:Debian13:LXC:")
+        self.assertNotIn("autoregistration runs again", r.stdout)
 
     def test_carried_userparameters_one_per_line(self):   # GitHub issue #234
         self.agent["server"] = "z.lab"

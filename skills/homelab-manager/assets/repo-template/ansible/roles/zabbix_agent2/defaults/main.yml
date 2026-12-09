@@ -34,9 +34,13 @@ zabbix_agent_hostname: "{{ zabbix_host_name | default('', true) }}"
 # {os} Linux, {distro} Debian/Ubuntu/Rocky…, {major}, {family} Debian/RedHat, {virt} LXC/KVM/Proxmox/Physical/…,
 # {site}, {groups} (inventory groups, space-separated), {host} (inventory name). Empty: no HostMetadata line.
 # -e zabbix_agent_host_metadata_force=true replaces existing metadata too: autoregistration then runs again for
-# those hosts (their actions add groups and templates again).
+# those hosts (their actions add groups and templates again). Check first: --check shows, per host, the actions the
+# new value matches and the groups and templates they would add (from discovery/zabbix.json: zabbix_api.py discover).
+# An addition the host has in neither Zabbix nor zabbix/config.yaml stops that host, unless
+# -e zabbix_agent_autoreg_additions=accept.
 zabbix_agent_host_metadata: "{{ (zabbix_agent_settings.agent | default({}, true)).host_metadata | default('', true) }}"
 zabbix_agent_host_metadata_force: false
+zabbix_agent_autoreg_additions: ""
 
 # PSK encryption: zabbix.agent.psk_secret names a secret (kind env) whose value is the PSK (hex, 32+ chars);
 # run the playbook under `with_secrets.py <that secret> --`. Without it, TLS settings of a migrated classic agent

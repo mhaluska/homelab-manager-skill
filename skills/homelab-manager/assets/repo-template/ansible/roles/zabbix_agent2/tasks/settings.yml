@@ -112,19 +112,141 @@
       {{ ((zabbix_agent_homelab.secrets | default({}, true))[zabbix_agent_psk_secret] | default({})).env | default('')
          if zabbix_agent_psk_secret else '' }}
 
-# The server's autoregistration actions (zabbix_api.py discover records their host-metadata conditions): a value
-# that matches none of them gives a new or re-registered host no groups or templates. An action's metadata
-# conditions count together for "and" (and a custom formula: an approximation), any one for "or" and "and/or"
-# (Zabbix ORs conditions of one type there); conditions of other types aren't known here.
+# What the server would do with a new HostMetadata (GitHub issue #304), from discovery/zabbix.json (zabbix_api.py
+# discover) and zabbix/config.yaml: a changed value makes Zabbix run every autoregistration action it matches again,
+# and those only add host groups and templates. An action's metadata conditions count together for "and" (and a
+# custom formula: an approximation), any one for "or" and "and/or" (Zabbix ORs conditions of one type there);
+# conditions of other types aren't known here, so an action without metadata conditions counts as matching.
+- name: What autoregistration and zabbix/config.yaml say
+  ansible.builtin.set_fact:
+    zbx_known: >-
+      {%- set d = (lookup('ansible.builtin.file', playbook_dir ~ '/../../discovery/zabbix.json', errors='ignore')
+                   or '{}') | from_json -%}
+      {%- set c = (lookup('ansible.builtin.file', playbook_dir ~ '/../../zabbix/config.yaml', errors='ignore')
+                   or '{}') | from_yaml or {} -%}
+      {%- set ar = d.autoregistration if d.autoregistration is defined and d.autoregistration is not none else none -%}
+      {%- set zh = (d.hosts | default({}, true))[inventory_hostname] | default({}, true) -%}
+      {%- set entries = [c.defaults | default({}, true)] -%}
+      {%- for g, p in (c.profiles | default({}, true)).items() if g in group_names -%}
+        {%- set _ = entries.append(p or {}) -%}
+      {%- endfor -%}
+      {%- set _ = entries.append((c.hosts | default({}, true))[inventory_hostname] | default({}, true) or {}) -%}
+      {%- set wants = {'groups': [], 'templates': []} -%}
+      {%- for e in entries -%}
+        {%- for k in ['groups', 'templates'] -%}
+          {%- set _ = wants[k].extend(e[k] | default([], true) | map('string')) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ {'actions': (ar or []) | selectattr('enabled') | list,
+          'operations': ar is not none and (ar | rejectattr('adds', 'defined') | list | length == 0),
+          'has': {'groups': zh.groups | default([], true), 'templates': zh.templates | default([], true)},
+          'wants': wants} }}
+
 - name: HostMetadata
   ansible.builtin.set_fact:
-    zbx_metadata: >-
-      {{ zbx_metadata_new if zbx_metadata_new and (not zbx_metadata_have or zabbix_agent_host_metadata_force | bool)
-         else zbx_metadata_have }}
-    zbx_autoreg: >-
-      {{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../../discovery/zabbix.json', errors='ignore') or '{}')
-          | from_json).autoregistration | default([], true) | selectattr('enabled') | selectattr('metadata') | list }}
+    zbx_autoreg: "{{ zbx_known.actions | selectattr('metadata') | list }}"
+    # the actions the new value matches
+    zbx_autoreg_matched: >-
+      {%- set out = [] -%}
+      {%- for a in zbx_known.actions -%}
+        {%- set r = namespace(all=true, any=false) -%}
+        {%- for c in a.metadata | default([], true) -%}
+          {%- set ok = (c.op == 'contains' and c.value in zbx_metadata_new)
+                       or (c.op == 'not contains' and c.value not in zbx_metadata_new)
+                       or (c.op == 'matches' and zbx_metadata_new is search(c.value))
+                       or (c.op == 'not matches' and zbx_metadata_new is not search(c.value)) -%}
+          {%- set r.all = r.all and ok -%}
+          {%- set r.any = r.any or ok -%}
+        {%- endfor -%}
+        {%- if not a.metadata | default([], true)
+              or (r.all if a.eval | default('and/or') in ['and', 'custom'] else r.any) -%}
+          {%- set _ = out.append(a) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+    # an existing value replaced: autoregistration runs again
+    zbx_metadata_change: >-
+      {{ (zbx_metadata_new | length > 0 and zbx_metadata_have | length > 0 and zbx_metadata_new != zbx_metadata_have
+          and zabbix_agent_host_metadata_force | bool) }}
 
+# What those actions would add that the host has in neither Zabbix nor zabbix/config.yaml; unknown (known: false) when
+# discovery/zabbix.json has no record of their operations.
+- name: What autoregistration would add
+  ansible.builtin.set_fact:
+    zbx_autoreg_adds: >-
+      {%- set out = {'groups': [], 'templates': []} -%}
+      {%- for a in zbx_autoreg_matched -%}
+        {%- for k in ['groups', 'templates'] -%}
+          {%- for x in (a.adds | default({}, true))[k] | default([], true)
+                if x not in zbx_known.has[k] and x not in zbx_known.wants[k] and x not in out[k] -%}
+            {%- set _ = out[k].append(x) -%}
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ dict(out, known=zbx_known.operations | bool) }}
+    zbx_autoreg_accept: "{{ zabbix_agent_autoreg_additions | string == 'accept' }}"
+
+- name: What autoregistration would add, in words
+  ansible.builtin.set_fact:
+    zbx_autoreg_new: >-
+      {{ (zbx_autoreg_adds.groups | map('regex_replace', '^', 'group ') | list
+          + zbx_autoreg_adds.templates | map('regex_replace', '^', 'template ') | list)
+         if zbx_autoreg_adds.known | bool else [] }}
+    zbx_autoreg_blocked: >-
+      {{ zbx_metadata_change | bool and not zbx_autoreg_accept | bool
+         and (not zbx_autoreg_adds.known | bool or (zbx_autoreg_adds.groups + zbx_autoreg_adds.templates) | length > 0) }}
+
+- name: Autoregistration preview
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: HostMetadata {{ zbx_metadata_have }} → {{ zbx_metadata_new }}: autoregistration runs
+      again, matching {{ (zbx_autoreg_matched | map(attribute='name') | join(', ')) or 'no action' }}
+      {%- if not zbx_autoreg_adds.known | bool %}; what the actions add is not known (discovery/zabbix.json without their
+      operations: run `zabbix_api.py discover` first)
+      {%- elif zbx_autoreg_new %}; it would add {{ zbx_autoreg_new | join(', ') }} (in neither Zabbix nor
+      zabbix/config.yaml for this host)
+      {{- '' if zbx_autoreg_accept | bool else ': the run stops for this host (-e zabbix_agent_autoreg_additions=accept '
+          'when they are wanted)' }}
+      {%- else %}; nothing this host doesn't have or zabbix/config.yaml doesn't want{% endif %}
+      {%- set st = (group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | list + [''])[0] -%}
+      {%- set main = ((zabbix_agent_homelab.sites | default([], true) | list + [{}])[0] or {}).name | default('') -%}
+      {%- set base = (zabbix_agent_settings.agent | default({}, true)).host_metadata | default('', true) -%}
+      {%- if st and main and st != main and '{site}' not in zabbix_agent_host_metadata
+            and zabbix_agent_host_metadata == base -%}
+      ; site {{ st }} uses the default HostMetadata pattern, without a tag of its own: other sites' actions may
+      match its hosts (zabbix_api.py discover says which){% endif %}.
+  when: zbx_metadata_change | bool
+
+- name: Forcing HostMetadata needs the actions' operations
+  ansible.builtin.assert:
+    that: zbx_autoreg_adds.known | bool
+    quiet: true
+    fail_msg: >-
+      {{ inventory_hostname }}: zabbix_agent_host_metadata_force needs to know what the autoregistration actions add:
+      discovery/zabbix.json has no record of their operations (missing, older, or the token may not read actions).
+      Run `zabbix_api.py discover` first. Nothing was changed.
+  when: zbx_metadata_change | bool
+
+- name: Autoregistration adds nothing unexpected
+  ansible.builtin.assert:
+    that: not zbx_autoreg_blocked | bool
+    quiet: true
+    fail_msg: >-
+      {{ inventory_hostname }}: HostMetadata {{ zbx_metadata_new }} would make autoregistration add
+      {{ zbx_autoreg_new | join(', ') }} (actions {{ zbx_autoreg_matched | map(attribute='name') | join(', ') }}),
+      in neither Zabbix nor zabbix/config.yaml for this host. Fix the actions (with several sites: each site's tag,
+      excluded in the other sites' actions), or -e zabbix_agent_autoreg_additions=accept when they are wanted.
+      Nothing was changed.
+  when: zbx_metadata_change | bool and not ansible_check_mode
+
+- name: HostMetadata to write
+  ansible.builtin.set_fact:
+    zbx_metadata: >-
+      {{ zbx_metadata_new if zbx_metadata_new and (not zbx_metadata_have
+                                                   or (zbx_metadata_change | bool and not zbx_autoreg_blocked | bool))
+         else zbx_metadata_have }}
+
+# a value that matches none of the actions gives a new or re-registered host no groups or templates
 - name: Does an autoregistration action match it
   ansible.builtin.set_fact:
     zbx_metadata_unmatched: >-
