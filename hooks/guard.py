@@ -2428,7 +2428,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
-    "eaff90db656cb671e085a3c085a9538e1571a53dbffd2be8a5c833712845c7f4": "roles/zabbix_agent2/tasks/linux.yml",
+    "5ecdfef9cf347759e8624c905878abe485f9959299235f5a52cf50eee60090ce": "roles/zabbix_agent2/tasks/linux.yml",
 }
 # Shell scripts of check_mode: false tasks reviewed as reads, by the SHA-256 of the task's command text exactly as
 # written (Jinja included: its variables come from the repository's data, and -e can't set them, extra_vars_ok):
