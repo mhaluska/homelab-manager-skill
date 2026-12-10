@@ -287,7 +287,9 @@ It also checks the firewall's structure, the accounts, Wi-Fi and time (IPv4 only
   `forward-accept-tunnel-<interface>` (medium): everything from a tunnel (WireGuard, IPIP, OpenVPN …) forwarded to
   any destination. Intended ones (a partner's admin access) are accepted by key.
 - `full-user-<name>` (users in group `full` other than the inventory user; `admin` has `default-admin`) and
-  `never-logged-in-<name>` (low).
+  `never-logged-in-<name>` (low). The skill's own REST API users (group `hm-api-read` / `hm-api-write`, or the
+  host's `routeros_api_ro_group` / `routeros_api_rw_group`) stay unused until `routeros_api.py` reads or applies, so
+  theirs is only `info`: listed, not counted, not in the site report.
 - Wi-Fi, read only on a device with a wlan/wifi interface (legacy `wireless`, `wifi` or `wifiwave2`, whichever exists;
   pre-shared keys are never read): `wifi-shared-security-<profile>` (SSIDs on different bridges with one key) and
   `wifi-wpa1-<profile>` (WPA1 or TKIP allowed), medium; `wifi-management-protection-off-<profile>`, low.
