@@ -498,12 +498,17 @@ Search: check-updates.yml (read-only). Install: `playbooks/patch-windows.yml` (`
 always one host at a time, stopping at the first failure, so domain controllers and clustered roles never restart
 together. Only the target's hosts in the `windows` group are patched; a run without `-e target` does nothing.
 1. Show what would be installed: `ansible-playbook ansible/playbooks/patch-windows.yml -e target=<group|host> --check`
-   (searches only: no download, install or snapshot). Report per host: the update titles, the count.
+   (searches only: no download, install or snapshot). Report per host: the update titles, the count, and any
+   `health_services not running now`.
 2. Plan for the user: the categories (default `SecurityUpdates,CriticalUpdates`; `-e categories=…` takes any
    win_updates category, e.g. `UpdateRollups`), the reboot policy (default none: `reboot_pending` is reported;
    `-e reboot=true` lets win_updates reboot whenever an update needs it and install on until none is left), the
    order (domain controllers one after another, the one holding the FSMO roles last) and `health_services` (e.g.
    `-e health_services=NTDS,DNS` on a domain controller: each must run again within `health_timeout`, default 300 s).
+   They are Windows service or display names, set in `group_vars/windows.yml` (template: `[]`; e.g.
+   `["Zabbix Agent 2"]`), never inherited from `group_vars/all.yml`, whose Linux unit names (`zabbix-agent2`)
+   don't exist on Windows. Before any host is patched, also in `--check`, every target must have them installed,
+   else the run fails at once naming the missing ones; set the right names and run again.
    Offer the pre-patch snapshot as for Linux (`-e snapshot=true -e hm_scripts=$HM/scripts`): every target must map
    to a Proxmox guest that can be snapshotted, else the run refuses before patching; `-e snapshot_missing=skip`
    (the user's yes) patches physical hosts and other hypervisors' guests without one.

@@ -2,3 +2,7 @@
 ansible_connection: ssh
 ansible_shell_type: powershell
 ansible_become_method: runas
+# Windows service names (or display names) patch-windows.yml checks after the updates, e.g. ["Zabbix Agent 2"],
+# or [NTDS, DNS] on a domain controller. Set them here: the Linux unit names of group_vars/all.yml
+# (zabbix-agent2, sshd) don't exist on Windows.
+health_services: []

@@ -3002,6 +3002,70 @@ sys.exit(nmap_scan.main())
 '''
 
 
+class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
+    PBS = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+
+    def plays(self, name):
+        text = (self.PBS / name).read_text()
+        return text, [p for p in json.loads(subprocess.run(["yq", "-o=json", ".", "-"], input=text, capture_output=True,
+                                                           text=True, check=True).stdout) if "import_playbook" not in p]
+
+    def render(self, tasks, play_vars=None, check=False, extra=None):
+        """Run tasks on localhost (local connection): (rc, stdout)."""
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("ansible-playbook not installed")
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "t.yml").write_text(json.dumps([{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                                              "vars": play_vars or {}, "tasks": tasks}]))
+        r = subprocess.run(["ansible-playbook", "t.yml", *(["--check"] if check else []),
+                            *(["-e", json.dumps(extra)] if extra else [])],
+                           cwd=d, capture_output=True, text=True, timeout=300)
+        return r.returncode, r.stdout
+
+    @staticmethod
+    def writer(content, out):
+        return {"ansible.builtin.copy": {"dest": str(out), "content": content}, "check_mode": False}
+
+    def test_windows_group_sets_its_own_health_services(self):  # #329
+        gv = (SCRIPTS.parent / "assets/repo-template/ansible/inventory/managed/group_vars/windows.yml").read_text()
+        self.assertIn("health_services: []", gv)
+        self.assertIn('"Zabbix Agent 2"', gv)
+        note = next(n for n in json.loads((SCRIPTS.parent / "assets/upgrade-notes.json").read_text())["notes"]
+                    if n["id"] == "windows-health-services")
+        self.assertEqual(note["when"]["file_lacks"],
+                         [["ansible/inventory/managed/group_vars/windows.yml", "health_services"]])
+
+    def test_missing_health_service_fails_before_any_host_is_patched(self):  # #329
+        text, plays = self.plays("patch-windows.yml")
+        check, install = plays
+        self.assertNotIn("serial", check)                          # runs over every target before play 2
+        names = [t["name"] for t in check["tasks"]]
+        i = names.index("health_services installed on every target (before any host is patched)")
+        info, assert_ = check["tasks"][i - 1], check["tasks"][i]
+        self.assertIs(info["check_mode"], False)                   # also in --check
+        self.assertIs(info["any_errors_fatal"], True)
+        self.assertIs(assert_["any_errors_fatal"], True)
+        services = {"services": [{"name": "W32Time", "display_name": "Windows Time"},
+                                 {"name": "Zabbix Agent 2", "display_name": "Zabbix Agent 2"}]}
+        task = {k: v for k, v in assert_.items() if k not in ("any_errors_fatal",)}
+        pv = {"hm_health_services": check["vars"]["hm_health_services"]}
+        for hs, ok in ((["zabbix-agent2", "w32time"], False), ("zabbix agent 2, Windows Time", True), ([], True)):
+            rc, out = self.render([{"ansible.builtin.set_fact": {"hm_svc_all": services}}, task], pv,
+                                     extra={"health_services": hs})
+            self.assertEqual(rc == 0, ok, (hs, out[-1500:]))
+            if not ok:
+                self.assertIn("health_services not installed on localhost: zabbix-agent2 (a Linux unit name", out)
+                self.assertNotIn("w32time,", out)
+
+    def test_health_wait_stops_on_a_missing_service_and_in_check_mode(self):  # #329
+        _, (_, install) = self.plays("patch-windows.yml")
+        wait = next(t for t in install["tasks"] if t["name"] == "Required services running")
+        self.assertIn("ansible_check_mode or hm_health.services | default([]) | length == 0", wait["until"])
+        self.assertIn("hm_health.services | default([]) | length == 0", wait["failed_when"])
+        self.assertIn("not ansible_check_mode and", wait["failed_when"])
+
+
 class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their site, exclusions may name one
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

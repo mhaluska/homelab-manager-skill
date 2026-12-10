@@ -23,7 +23,10 @@
 # Remove the snapshots after a good run with pve_snapshot.py delete (the user's yes): they keep growing.
 # health_services: Windows services that must be running after the updates (e.g. NTDS,DNS on a domain
 # controller); each gets health_timeout seconds (default 300) after a reboot. Automatic services that ran before
-# and are stopped afterwards are reported too.
+# and are stopped afterwards are reported too. Set them in group_vars/windows.yml (service or display names, e.g.
+# "Zabbix Agent 2"): the Linux unit names of group_vars/all.yml don't exist on Windows. A health service that
+# isn't installed on a target fails the run before any host is patched (also in --check, GitHub issue #329);
+# --check doesn't wait for a stopped one, it names it in the result.
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
 - name: The target matches a host
   import_playbook: tasks/target-check.yml
@@ -57,6 +60,9 @@
         {%- endfor -%}
       {%- endfor -%}
       {{ out }}
+    hm_health_services: >-
+      {{ (health_services.split(',') if health_services is string else health_services) | default([], true)
+         | map('trim') | select | list }}
   tasks:
     - name: Refuse to run without an explicit target
       ansible.builtin.assert:
@@ -100,6 +106,37 @@
       ansible.builtin.set_fact:
         hm_snapshot_skip: "{{ hm_snap_bad[inventory_hostname] | default('') }}"
       when: snapshot | default(false) | bool
+
+    # A service that doesn't exist never starts: without this the wait after the updates retried it for
+    # health_timeout seconds, even in --check (GitHub issue #329)
+    - name: health_services installed on every target (read-only)
+      ansible.windows.win_service_info:
+      register: hm_svc_all
+      check_mode: false
+      any_errors_fatal: true
+      when: hm_health_services | length > 0
+
+    - name: health_services installed on every target (before any host is patched)
+      ansible.builtin.assert:
+        that: hm_missing_services | length == 0
+        fail_msg: >-
+          health_services not installed on {{ inventory_hostname }}: {{ hm_missing_services | join(', ') }} (a
+          Linux unit name from group_vars/all?). Set the Windows service names in group_vars/windows.yml (e.g.
+          "Zabbix Agent 2") or pass -e health_services=…; nothing was installed.
+      vars:
+        hm_svc_names: >-
+          {{ (hm_svc_all.services | default([]) | map(attribute='name', default='') | list
+              + hm_svc_all.services | default([]) | map(attribute='display_name', default='') | list)
+             | map('lower') | list }}
+        # Windows service names are case-insensitive; win_service_info matches the name or the display name
+        hm_missing_services: >-
+          {%- set out = [] -%}
+          {%- for s in hm_health_services if s | lower not in hm_svc_names -%}
+            {%- set _ = out.append(s) -%}
+          {%- endfor -%}
+          {{ out }}
+      any_errors_fatal: true
+      when: hm_health_services | length > 0
 
 - name: Install Windows updates
   hosts: "{{ (target | default('__no_target__') | replace(',', ':')) ~ ':&windows' }}"
@@ -156,14 +193,21 @@
         reboot_timeout: "{{ win_reboot_timeout | default(1800) }}"
       register: hm_win
 
+    # A service that doesn't exist (no services returned) stops the wait and fails at once; --check changed
+    # nothing, so it looks once and the result names a stopped one (GitHub issue #329)
     - name: Required services running
       ansible.windows.win_service_info:
         name: "{{ item }}"
       loop: "{{ hm_health_services }}"
       register: hm_health
-      until: (hm_health.services | default([]) | first | default({})).state | default('') == 'started'
+      until: >-
+        ansible_check_mode or hm_health.services | default([]) | length == 0
+        or (hm_health.services | first).state | default('') == 'started'
       retries: "{{ ((health_timeout | default(300) | int) / 10) | round(0, 'ceil') | int }}"
       delay: 10
+      failed_when: >-
+        hm_health.services | default([]) | length == 0
+        or (not ansible_check_mode and (hm_health.services | first).state | default('') != 'started')
       check_mode: false
 
     - name: Automatic services running after the updates
@@ -194,6 +238,10 @@
           ~ ', failed ' ~ (hm_win.failed_update_count | default(0))) }}
           ({{ titles | join('; ') or 'nothing' }}){{ (', snapshot ' ~ snapshot_name) if snap is changed else '' }}{{
           (', no snapshot: ' ~ hm_snapshot_skip) if snapshot | bool and hm_snapshot_skip | default('') | length > 0
-          else '' }}, reboot_pending={{ hm_win.reboot_required | default(false) }}
+          else '' }}{{ (', health_services not running now: ' ~ down | join(', ')) if down else ''
+          }}, reboot_pending={{ hm_win.reboot_required | default(false) }}
       vars:
         titles: "{{ hm_win.updates | default({}) | dict2items | map(attribute='value.title') | list }}"
+        down: >-
+          {{ hm_health.results | default([]) | selectattr('services', 'defined') | map(attribute='services')
+             | map('first') | rejectattr('state', 'eq', 'started') | map(attribute='name') | list }}
