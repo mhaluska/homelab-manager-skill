@@ -73,6 +73,8 @@ def load_config(root) -> dict:
         _configs[key] = hmlib.load_config(root)
     return _configs[key]
 ISSUES_SEND = "Sends skill issues from skill_issues.md to the plugin's public GitHub repository (gh issue create / comment)."
+ISSUES_TESTED = ("Posts a test result for a fix as a comment on the plugin's public GitHub repository "
+                 "(issues.py tested --post): only after the user's yes to the text shown.")
 
 # (regex, decision, reason). Applied to the command text and to executed script contents.
 RULES: list[tuple[re.Pattern, str, str]] = [
@@ -181,8 +183,12 @@ RULES: list[tuple[re.Pattern, str, str]] = [
                 r"|pr\s+merge|workflow\s+run)\b"), ASK, "Changes the GitHub repository or its settings."),
     (re.compile(r"\bgh\s+api\b(?![^\n;&|]*(-X|--method)\s*GET)[^\n;&|]*((-X|--method)\s*(POST|PUT|PATCH|DELETE)"
                 r"|\s(-f|-F|--field|--raw-field|--input)\b)"), ASK, "Writes to the GitHub API."),
-    (re.compile(r"issues\.py\b[^\n;&|]*(?<!--status)\s(open|report)\b(?![^\n;&|]*--dry-run)"), ASK, ISSUES_SEND),
-    (re.compile(r"issues\.py\b(?![^\n;&|]*--dry-run)[^\n;&|]*\sreport\b[^\n;&|]*\s--force\b"), ASK,
+    # not `tested`: its --note often says "report" (the next rule covers its send)
+    (re.compile(r"issues\.py\b(?!['\"]?\s+tested\b)[^\n;&|]*(?<!--status)\s(open|report)\b(?![^\n;&|]*--dry-run)"), ASK,
+     ISSUES_SEND),
+    (re.compile(r"issues\.py\b[^\n;&|]*\stested\b[^\n;&|]*\s--post\b"), ASK, ISSUES_TESTED),   # GitHub #337
+    (re.compile(r"issues\.py\b(?!['\"]?\s+tested\b)(?![^\n;&|]*--dry-run)[^\n;&|]*\sreport\b[^\n;&|]*\s--force\b"),
+     ASK,
      "Sends skill issues although issues.py found host names or tokens it could not redact: only after the user "
      "checked them (issues.auto_send does not cover this)."),
     (re.compile(r"(config_set\.py|\byq\b[^\n;&|]*\s-i\b)[^\n;&|]*issues\.auto_send\s*=(?!=)"), ASK,
@@ -1578,9 +1584,11 @@ def auto_send(cwd: str) -> bool:
 
 
 def opted_in(findings: list[tuple[str, str]], cwd: str) -> list[tuple[str, str]]:
-    """Drop the issues.py send question when the repository opted in to issues.auto_send."""
-    if any(r.endswith(ISSUES_SEND) for _, r in findings) and auto_send(cwd):
-        return [(d, r) for d, r in findings if not r.endswith(ISSUES_SEND)]
+    """Drop the issues.py send question (a report, a test result) when the repository opted in to issues.auto_send:
+    the skill still shows the text and asks in chat first."""
+    sends = (ISSUES_SEND, ISSUES_TESTED)
+    if any(r.endswith(sends) for _, r in findings) and auto_send(cwd):
+        return [(d, r) for d, r in findings if not r.endswith(sends)]
     return findings
 
 
@@ -1695,7 +1703,10 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "compact": Cmd(opts={"--older-than": V}, writes=_APPLY),   # without --apply it only lists
         "template": Cmd(opts={"--kind": V}),
         "migrate": Cmd(opts={"--dry-run": F}, **_DRY),
-        "report": Cmd(opts={"--dry-run": F, "--match": V, "--new": V, "--keep": V, "--force": F}, pos=True, **_DRY)}),
+        "report": Cmd(opts={"--dry-run": F, "--match": V, "--new": V, "--keep": V, "--force": F}, pos=True, **_DRY),
+        # without --post it only prints the comment (GitHub #337)
+        "tested": Cmd(opts={"--ok": F, "--failed": F, "--note": V, "--host": V, "--untested": V, "--evidence-file": V,
+                            "--keep": V, "--force": F, "--dry-run": F}, writes={"--post": F}, pos=_n(1))}),
     "lxd_snapshot.py": _choices(_LXD_SNAP, {"list": {}, "check": {}, "create": _DRY, "delete": _DRY, "restore": _DRY,
                                             "rollback": _DRY, "prune": _DRY}, pos=True),
     "nmap_scan.py": Cmd(opts={"--profile": V, "--top-ports": V, "--ports": V, "--interface": V, "-e": V,

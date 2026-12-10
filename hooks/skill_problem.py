@@ -68,6 +68,9 @@ def message(payload: dict) -> str | None:
         if not tb and "Not added —" in text:   # it refused the input (title too long, not English, …): GitHub #279
             return ("homelab-manager: issues.py refused the entry, it did not fail: fix the input as its message says "
                     "(a title of at most 120 characters, the details in the body) and run it again.")
+        if not tb and "Not posted —" in text:   # `tested` refused (wrong entry, text to fix): GitHub #337
+            return ("homelab-manager: issues.py refused the test result, it did not fail: do as its message says "
+                    "(fix the note, or pick an entry in `issues.py list --status testing`).")
         return ("homelab-manager: issues.py itself failed. Tell the user in your report (it can't log "
                 "its own failure), with the error.")
     if tb:
