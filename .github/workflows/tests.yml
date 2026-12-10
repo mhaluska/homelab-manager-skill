@@ -22,8 +22,9 @@ jobs:
         run: |                    # nmap is optional: the tests that need it skip without it
           brew install yq
           pipx install ansible-core   # ansible-inventory: drift, overview, ssh_probe and routeros tests read the inventory
-          # the hm_* role tests run the roles in check mode: the collections their modules come from
-          .github/galaxy_install.sh ansible.posix community.general community.crypto
+          # the hm_* and zabbix_agent2 role tests run the roles in check mode: the collections their modules come
+          # from (ansible.windows: the zabbix_agent2 role's Windows tasks, #336)
+          .github/galaxy_install.sh ansible.posix community.general community.crypto ansible.windows
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests
