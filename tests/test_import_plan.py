@@ -578,6 +578,10 @@ class ImportPlanTests(unittest.TestCase):
         web = out[out.index('"web1" = {'):]
         self.assertNotIn("tags", web[:web.index("\n  }")])        # never set
 
+    def test_windows_os_name_tag(self):   # GitHub issue #331: updates.json `os` is the Windows caption
+        self.assertEqual(tip.os_tag("Microsoft Windows Server 2022 Datacenter"), "windows")
+        self.assertEqual(tip.os_tag("Windows"), "windows")
+
     def test_keeps_the_inventory_ansible_host(self):   # GitHub issue #289
         rtr, same = vm(200, "rtr"), vm(201, "same")
         rtr["ips"] = [{"ip": "198.51.100.7", "iface": "wan", "source": "agent"},

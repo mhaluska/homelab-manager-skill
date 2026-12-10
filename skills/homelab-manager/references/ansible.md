@@ -38,7 +38,8 @@ that release's breaking changes, then `--syntax-check` and a `--check` run of th
    known_hosts; csh root shells work. It shows the Python this ansible-core can use, the
    `ansible_python_interpreter` to set when `python3` is too old, an OS group, and merges into network.json
    (better `device_type_guess`). `auth failed` = key not authorized or wrong user (`no SSH key loaded`: the agent is empty, `ssh-add` first): fix, don't skip.
-   `sh did not run` = no POSIX shell (RouterOS, switches): an appliance, not a Linux host.
+   `sh did not run` = no POSIX shell (RouterOS, switches): an appliance, not a Linux host. `the shell is
+   PowerShell/cmd` = Windows OpenSSH: put it in the `windows` group; `check-updates.yml` reads it.
    Put the reviewed hosts in `hosts.yml`. The probe trusts no host key: `ansible.cfg` checks them, so before
    the first run accept each once (`ssh -o StrictHostKeyChecking=accept-new <host> true`) on a network you trust.
 4. Move each host into an OS group (`debian`, `ubuntu`, `rocky`, or version-specific `el8`, `el9`) under

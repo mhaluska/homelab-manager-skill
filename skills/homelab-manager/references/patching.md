@@ -18,6 +18,12 @@ services whose processes still map deleted binaries or libraries: they run the o
 A host that failed or was unreachable gets `error` (the failing step and reason) and `last_ok_at` instead of
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
+Windows entries carry `os` (the edition, e.g. Windows Server 2022 Datacenter), `os_build`, `last_boot`,
+`reboot_pending` (Windows' own flags) besides `reboot_required` (the update search's), `updates` (title, `kb`,
+`categories` of each pending update in SecurityUpdates, CriticalUpdates, UpdateRollups) and `other_categories`:
+updates the search left out only for their category, e.g. Defender's Definition Updates. They don't count in
+`pending`; name them in the report. The play output lists both per host. A Windows host has no `security-audit.yml`
+run: check-updates.yml is its read-only rescan.
 Synology and TrueNAS are not in check-updates.yml: `synology_api.py info` and `truenas_api.py info` read the offered
 DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIEW.md shows them on the NAS's row and
 `audit` turns them into findings (references/windows-appliances.md).
@@ -498,17 +504,26 @@ Search: check-updates.yml (read-only). Install: `playbooks/patch-windows.yml` (`
 always one host at a time, stopping at the first failure, so domain controllers and clustered roles never restart
 together. Only the target's hosts in the `windows` group are patched; a run without `-e target` does nothing.
 1. Show what would be installed: `ansible-playbook ansible/playbooks/patch-windows.yml -e target=<group|host> --check`
-   (searches only: no download, install or snapshot). Report per host: the update titles, the count.
+   (searches only: no download, install or snapshot). Report per host: the update titles, the count, and any
+   `health_services not running now`.
 2. Plan for the user: the categories (default `SecurityUpdates,CriticalUpdates`; `-e categories=…` takes any
    win_updates category, e.g. `UpdateRollups`), the reboot policy (default none: `reboot_pending` is reported;
    `-e reboot=true` lets win_updates reboot whenever an update needs it and install on until none is left), the
    order (domain controllers one after another, the one holding the FSMO roles last) and `health_services` (e.g.
    `-e health_services=NTDS,DNS` on a domain controller: each must run again within `health_timeout`, default 300 s).
+   They are Windows service or display names, set in `group_vars/windows.yml` (template: `[]`; e.g.
+   `["Zabbix Agent 2"]`), never inherited from `group_vars/all.yml`, whose Linux unit names (`zabbix-agent2`)
+   don't exist on Windows. Before any host is patched, also in `--check`, every target must have them installed,
+   else the run fails at once naming the missing ones; set the right names and run again.
    Offer the pre-patch snapshot as for Linux (`-e snapshot=true -e hm_scripts=$HM/scripts`): every target must map
    to a Proxmox guest that can be snapshotted, else the run refuses before patching; `-e snapshot_missing=skip`
    (the user's yes) patches physical hosts and other hypervisors' guests without one.
 3. Run it with the user's yes (the guard asks). After each host: automatic services that ran before must still
    run, or the run stops there. Remove the `prepatch-YYYYMMDD` snapshots after a good run (`pve_snapshot.py delete`).
+   The result splits the titles: `installed N (…)` by this run, `failed N (…)` with each HRESULT, and `found but
+   not installed by this run`: updates it selected that were installed elsewhere meanwhile (Defender updates its
+   own definitions) or superseded after a reboot. Report them as such, not as installed or failed; the refresh
+   below shows whether any is still pending.
 4. Refresh `check-updates.yml -e target=<same>` and report what is left (failed updates, `reboot_pending`).
 
 ## Appliances

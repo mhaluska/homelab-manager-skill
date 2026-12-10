@@ -9,7 +9,9 @@
 # matching autoremove_protect or providing Ansible's Python (tasks/python-package.yml, GitHub issue #229;
 # patch-linux.yml skips autoremove on such a host: review them first, then -e autoremove_allow=<names>;
 # -devel/-dev/-headers/-doc packages never count, GitHub issue #266).
-# Windows hosts (-e windows_target=…): a search only. QNAP NAS (-e qnap_target=…): firmware and app versions.
+# Windows hosts (-e windows_target=…): a search only; records the OS name and build, last boot, the pending
+# updates (title, KB, categories) and those left out only by their category (other_categories, e.g. Defender's
+# definitions; GitHub issues #330, #331). QNAP NAS (-e qnap_target=…): firmware and app versions.
 # With -e target=X every play keeps to X (GitHub issue #92): the Linux play skips windows/appliances/qnap hosts in X,
 # the Windows and QNAP plays run only on X's windows/qnap hosts unless windows_target/qnap_target are given.
 # A host list may use commas (-e target=a,b): they become `:` (GitHub issue #129), since Ansible splits on commas
@@ -181,6 +183,13 @@
     - name: Mark as checked
       ansible.builtin.set_fact:
         hm_checked: true
+    # OS name and build, last boot and pending reboot (Windows' own flags: CBS, pending renames, Server Manager),
+    # the read-only rescan of a Windows host (GitHub issue #331); only these subsets, not every fact
+    - name: OS facts
+      ansible.windows.setup:
+        gather_subset: ['!all', '!min', distribution, platform, uptime]
+      ignore_unreachable: true
+      ignore_errors: true
     - name: Search
       ansible.windows.win_updates:
         state: searched
@@ -194,12 +203,61 @@
           {{ 'unreachable: ' if win_upd.unreachable | default(false) else 'Search: ' }}{{
              win_upd.msg | default('failed') | trim | truncate(200) }}
       when: win_upd.unreachable | default(false) or win_upd.failed | default(false)
-    - ansible.builtin.set_fact:
+    # updates: what the search found in the categories above; other_categories: what it left out only for its
+    # category (e.g. Defender's Definition Updates), so a pending count of 0 doesn't hide them (GitHub issue #330)
+    - name: Summarise
+      ansible.builtin.set_fact:
         update_summary:
-          os: windows
+          os: "{{ ansible_facts.distribution | default('', true) or 'Windows' }}"
+          os_build: "{{ ansible_facts.distribution_version | default(none) }}"
+          last_boot: "{{ ansible_facts.lastboot | default(none) }}"
+          reboot_pending: "{{ ansible_facts.reboot_pending | default(none) }}"
           pending: "{{ win_upd.found_update_count | default(0) }}"
           security: "{{ win_upd.updates | default({}) | dict2items | selectattr('value.categories', 'contains', 'Security Updates') | list | length }}"
           reboot_required: "{{ win_upd.reboot_required | default(false) }}"
+          updates: "{{ hm_win_found }}"
+          other_categories: "{{ hm_win_other }}"
+      vars:
+        hm_win_found: >-
+          {%- set out = [] -%}
+          {%- for u in (win_upd.updates | default({})).values() -%}
+            {%- set _ = out.append({'title': u.title | default(''), 'kb': u.kb | default([]),
+                                    'categories': u.categories | default([])}) -%}
+          {%- endfor -%}
+          {{ out | sort(attribute='title') }}
+        hm_win_other: >-
+          {%- set out = [] -%}
+          {%- for u in (win_upd.filtered_updates | default({})).values()
+               if (u.filtered_reasons | default([u.filtered_reason | default('')])) == ['category_names'] -%}
+            {%- set _ = out.append({'title': u.title | default(''), 'kb': u.kb | default([]),
+                                    'categories': u.categories | default([])}) -%}
+          {%- endfor -%}
+          {{ out | sort(attribute='title') }}
+      when: update_error is not defined
+    - name: Pending updates
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} ({{ update_summary.os }} {{ update_summary.os_build or '' }}): {{
+          update_summary.pending }} pending{{ (': ' ~ found | join('; ')) if found else '' }}{{
+          ('; in other categories (not counted): ' ~ other | length ~ ': ' ~ other | join('; ')) if other else ''
+          }}; reboot_required={{ update_summary.reboot_required }}, reboot_pending={{ update_summary.reboot_pending
+          }}, last boot {{ update_summary.last_boot or '?' }}
+      vars:
+        # "title (KB…, categories)" per update
+        found: >-
+          {%- set out = [] -%}
+          {%- for u in update_summary.updates -%}
+            {%- set _ = out.append(u.title ~ ' (' ~ ((u.kb | map('regex_replace', '^', 'KB') | list) + u.categories)
+                                   | join(', ') ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
+        other: >-
+          {%- set out = [] -%}
+          {%- for u in update_summary.other_categories -%}
+            {%- set _ = out.append(u.title ~ ' (' ~ ((u.kb | map('regex_replace', '^', 'KB') | list) + u.categories)
+                                   | join(', ') ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
       when: update_error is not defined
 
 # QNAP NAS (group qnap, raw only, GitHub issue #81): the firmware installed and when QTS last checked for a new

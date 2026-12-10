@@ -2429,10 +2429,10 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 # tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
 # its new hash here (the test failure prints it).
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
-    "5b7312fe67ca89523e27fcc086b62cb3261515d864f71a47f59fb1e233612bfa": "playbooks/check-updates.yml",
+    "5b6502f7c4e8fd85037d96e44a8788d9f2f06e14a05ab2d73acaaddfab734c89": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
     "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
-    "97e00978fe958434792b866258852d3cf1bf225f3d703433d9ac660a2a49e9af": "playbooks/patch-windows.yml",
+    "6c4cf5194e152a43c2311d06790ea4121781dde4f8cd07e249c9fb8d4a9e4968": "playbooks/patch-windows.yml",
     "db35f7149681ce1e16b1a7b42d1ba88cca04f353f15a1a2352d99514a6a8cf27": "playbooks/qnap-containers.yml",
     "0ae69e596455a125597ea8d6818fe6ae4472b2dd64514d2e6631c3aaddf0c4e8": "playbooks/routeros-api-setup.yml",
     "f3e18c8458bdfdefae8b4695c3e6a4074bb347b914a6e19243e9caf5e9c808a4": "playbooks/routeros-command.yml",

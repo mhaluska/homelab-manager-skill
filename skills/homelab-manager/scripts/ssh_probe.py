@@ -219,6 +219,12 @@ def parse_probe(out: str) -> dict:
     return r
 
 
+# What PowerShell or cmd.exe say when Windows OpenSSH runs `sh -s` (an English system; the error id is not translated)
+WINDOWS_SHELL = re.compile(r"CommandNotFoundException|is not recognized as (?:the name of a cmdlet|an internal or "
+                           r"external command)|operable program or batch file|^PS [A-Z]:\\|Microsoft Windows \[Version",
+                           re.I | re.M)
+
+
 def probe_host(ip: str, user: str | None, port: int, timeout: int, known_hosts: str, no_key: bool = False) -> dict:
     cmd = ssh_command(ip, user, port, timeout, known_hosts)
     try:
@@ -228,6 +234,10 @@ def probe_host(ip: str, user: str | None, port: int, timeout: int, known_hosts: 
     if "hm_probe=1" not in p.stdout:
         if p.returncode == 255:
             return {"ok": False, "error": ssh_error(p.returncode, p.stderr, no_key)}
+        if WINDOWS_SHELL.search(p.stdout + "\n" + p.stderr):   # GitHub issue #331
+            return {"ok": False, "os_name": "Windows",          # nmap_scan.guess_type: windows
+                    "error": "logged in, but the shell is PowerShell/cmd (Windows OpenSSH: put it in the windows "
+                             "group; check-updates.yml reads it)"}
         return {"ok": False, "error": "logged in, but `sh` did not run the probe (no POSIX shell: network "
                                       "appliance? see references/windows-appliances.md)"}
     return {"ok": True, **parse_probe(p.stdout)}
