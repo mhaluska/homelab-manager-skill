@@ -25,4 +25,19 @@ SKILL.md §6 says when to note one. This is how: `python3 $HM/scripts/issues.py 
   issue is closed as completed with a maintainer comment linking a release up to the installed one, the way to
   credit reports sent as comments the CHANGELOG doesn't link; and ones closed as not planned/split — ask, then
   resolve with the printed note or keep). `issues.report: false`: all local.
+- **Fixes waiting for a test.** `fixed --github --apply` marks an entry `testing` instead of resolving it when its
+  issue is still open with `status:needs-testing`: it records the release, the CHANGELOG line and the scripts or
+  playbooks that line names (`list` shows them, `show ID` the line). It stays `testing` while the issue is open and
+  resolves once it closes; `fixed` without `--github` leaves it alone.
+- **After a run, check `testing` entries yourself** (`issues.py list --status testing`): one matches when the run
+  exercised the script, playbook or flow its CHANGELOG line or title names, on a host it applies to; decide the match
+  yourself, don't ask. Then draft the result: `issues.py tested ID --ok|--failed --note "what ran (playbook, mode)
+  and what it showed" --host "kind of host, e.g. Debian 13 VM" --untested "what the run did not cover"`
+  (`--evidence-file F` for a failure's log). It prints the comment, sanitised as `report` is (exit 6: names or tokens
+  left, `--keep`/`--force` as there; exit 5: not English), and posts nothing. Show it and ask the user **once**
+  whether to post it (the repository is public; a comment can't really be taken back). On their yes re-run with
+  `--post`: `--ok` resolves the entry; `--failed` keeps it open with the evidence, and on an issue already closed goes
+  in as a "Seen again" comment report. Never label or close the issue: the comment is the maintainer's signal.
+  Refused (exit 2): an entry without a GitHub issue or not `testing`. A partial run (`--check` only, one host of
+  several) is still a result: say what it left out in `--untested`.
   `compact [--older-than DAYS] [--apply]` moves resolved entries' details to `docs/skill-issues-archive.md` (stubs stay).
