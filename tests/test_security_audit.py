@@ -724,6 +724,17 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(sa.update_findings(u, ["r1 tcp 443"])[0][1], "medium")
         self.assertEqual(sa.update_findings({"security": 0}), [])
         self.assertEqual(sa.update_findings({"error": "unreachable", "security": 3}), [])
+        # Windows (#335): the named flags (and the search's own) are the reasons; a stale cache alone, or an older
+        # entry's reboot_pending without sources, is no finding
+        win = {"security": 0, "reboot_required": True, "reboot_pending": True, "reboot_pending_sources": ["cbs", "wu"],
+               "reboot_pending_stale": [], "collected_at": "2026-11-20"}
+        (key, sev, text), = sa.update_findings(win)
+        self.assertEqual((key, sev), ("reboot-required", "info"))
+        self.assertIn("a reboot is pending (cbs, wu, win_updates, 2026-11-20): installed updates take effect", text)
+        self.assertEqual(sa.update_findings({**win, "reboot_required": False, "reboot_pending": False,
+                                             "reboot_pending_sources": [],
+                                             "reboot_pending_stale": ["server_manager_cache"]}), [])
+        self.assertEqual(sa.update_findings({"security": 0, "reboot_required": False, "reboot_pending": True}), [])
 
     def test_site_accepts(self):
         import hmlib

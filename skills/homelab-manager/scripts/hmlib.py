@@ -567,6 +567,21 @@ def discovery_file(root: str | os.PathLike, kind: str) -> Path:
     return Path(root, "discovery", kind + ".json")
 
 
+def update_reboot(upd: dict) -> tuple[bool, list[str]]:
+    """(reboot needed, why) of one updates.json host entry. Linux: reboot_required with reboot_reasons. Windows:
+    also reboot_pending when reboot_pending_sources names the flags (check-updates.yml since GitHub issue #335; a
+    stale Server Manager cache value is already left out); an older entry's unattributed reboot_pending doesn't
+    count, as before."""
+    why = [str(r) for r in upd.get("reboot_reasons") or []]
+    sources = upd.get("reboot_pending_sources")
+    win = isinstance(sources, list) and upd.get("reboot_pending") is True
+    if win:
+        why += [str(s) for s in sources]
+    if "reboot_pending_sources" in upd and upd.get("reboot_required"):
+        why.append("win_updates")      # the Windows update search's own flag
+    return bool(upd.get("reboot_required") or win), why
+
+
 def site_key(st: dict) -> str:
     """The key of site st in a per-site discovery file."""
     return st["name"] or DEFAULT_SITE_KEY

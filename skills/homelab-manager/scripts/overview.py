@@ -1839,14 +1839,19 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
             return c + (" (stale)" if old else "")
         important = {h for h, v in managed.items()
                      if "proxmox_nodes" in groups_of(v) or v.get("patch_requires_approval")}
-        pending = {h for h, d in upd.items() if d.get("pending") or d.get("reboot_required") or d.get("error")}
+        pending = {h for h, d in upd.items() if d.get("pending") or hmlib.update_reboot(d)[0] or d.get("error")}
+
+        def reboot(d):
+            if hmlib.update_reboot(d)[0]:
+                return "yes"
+            return "no (likely stale Server Manager cache)" if d.get("reboot_pending_stale") else ""
         out.append(f"Updates: {len(upd) - len(pending)} of {len(upd)} checked hosts up to date"
                    + (f" (newest check {newest})" if newest else "") + ".")
         show = sorted((pending | important) & set(upd))
         if show:
             out += [""] + table(["Host", "OS", "Kernel", "Pending", "Security", "Reboot needed", "Checked", "Status"],
                                 [[h, upd[h].get("os"), upd[h].get("kernel"), upd[h].get("pending"), upd[h].get("security"),
-                                  "yes" if upd[h].get("reboot_required") else "", checked(upd[h]),
+                                  reboot(upd[h]), checked(upd[h]),
                                   upd[h].get("error") or ("up to date" if h not in pending else "updates pending")]
                                  for h in show])
         missing = sorted(h for h in important if h not in upd)
