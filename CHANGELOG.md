@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.87.0 — 2026-12-10
 
 Windows hosts need less hand work: an installed Zabbix agent gets its settings without pinning a version, and a
 pending reboot says which flag set it. Fixes you reported that wait for a test now get the result posted back.
