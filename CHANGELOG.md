@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Fixes for the Zabbix agent upgrade path, the Zabbix report's old-agent count, the router audit's view of the
+skill's own API users, and fixes waiting for a test.
+
+### Fixed
+- **Linux agents below your Zabbix version are named, with the step to upgrade them.** The Agent 2 role's Result
+  line now shows the installed `zabbix-agent2` version. An agent below the configured line gets "run with
+  `-e zabbix_agent_upgrade=true`", and `--check` with the flag says "would upgrade X → Y"; upgrades still happen only
+  when you ask. ([#340](https://github.com/mhaluska/homelab-manager-skill/issues/340))
+- **The Zabbix report counts old agents by host.** `zabbix_api.py report` counted one line per agent version, so 3
+  hosts on 2 versions showed as "2 old agent(s)"; it now says "3 old agent(s) on 2 version(s)", and its hint names
+  the upgrade step for both Linux and Windows. ([#339](https://github.com/mhaluska/homelab-manager-skill/issues/339))
+- **The router audit no longer flags the skill's own API users.** `routeros_audit.py` reported the REST API users
+  from `routeros-api-setup.yml` as "never logged in" (low) on every router until `routeros_api.py` first used them.
+  Users in the API groups (`hm-api-read` / `hm-api-write`, or your `routeros_api_ro_group` / `routeros_api_rw_group`)
+  are now only info, outside the security report; an existing accept entry for them can go.
+  ([#341](https://github.com/mhaluska/homelab-manager-skill/issues/341))
+- **Fixes resolved before the maintainer asked for a test now wait for one.** If `issues.py fixed --apply` resolved
+  an entry before its issue got `status:needs-testing`, `fixed --github --apply` moves it back to `testing` with the
+  release and what to exercise, so `issues.py tested` can post the result.
+  ([#338](https://github.com/mhaluska/homelab-manager-skill/issues/338))
+
 ## 0.87.0 — 2026-12-10
 
 Windows hosts need less hand work: an installed Zabbix agent gets its settings without pinning a version, and a
