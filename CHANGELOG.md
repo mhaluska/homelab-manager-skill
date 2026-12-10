@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Windows hosts need less hand work: an installed Zabbix agent gets its settings without pinning a version, and a
+pending reboot says which flag set it. Fixes you reported that wait for a test now get the result posted back.
+
+### New
+- **Fixes waiting for a test are tried and reported back.** After a plugin update, `issues.py fixed --github --apply`
+  keeps a fixed issue the maintainer wants tested (`status:needs-testing`) as `testing` instead of resolving it, with
+  the playbook or script to exercise. When a later run exercises it, Claude drafts the result with `issues.py tested`
+  (cleaned of site details like a report) and posts it on the issue only after your yes.
+  ([#337](https://github.com/mhaluska/homelab-manager-skill/issues/337))
+- **Find the Windows agent version and checksum to pin.** `zabbix_api.py agent-msi` reads the Zabbix download page
+  and prints the newest Agent 2 MSI of your agent line with its SHA-256, ready to paste into `group_vars/windows.yml`
+  after you confirm it on that page. It needs no token and changes nothing.
+  ([#334](https://github.com/mhaluska/homelab-manager-skill/issues/334))
+
+### Improved
+- **Windows agents get their settings without an MSI pin.** `zabbix-agent2.yml -e target=windows` now configures an
+  already installed Zabbix Agent 2 (drop-in, PSK, config test, restart) when `zabbix_agent_windows_version` and
+  `zabbix_agent_windows_sha256` aren't set, and leaves its MSI alone. The pin is needed only to install or upgrade;
+  an agent older than the server is named in the result with the step to upgrade it.
+  ([#334](https://github.com/mhaluska/homelab-manager-skill/issues/334))
+- **Windows hosts say which flag wants a reboot.** `check-updates.yml` and `patch-windows.yml` read Windows' reboot
+  flags themselves (component servicing, Windows Update, pending file renames, Server Manager's cache), name them in
+  the output and keep them in `discovery/updates.json` as `reboot_pending_sources`. OVERVIEW.md and the security
+  audit count such a pending reboot. ([#335](https://github.com/mhaluska/homelab-manager-skill/issues/335))
+
+### Fixed
+- **No more pending reboot that a clean reboot doesn't clear.** When Server Manager's cached "restart required"
+  value is the only flag and it is older than the last boot, the run reports a likely stale cache instead of a
+  pending reboot. ([#335](https://github.com/mhaluska/homelab-manager-skill/issues/335))
+
 ## 0.86.0 — 2026-12-10
 
 Windows hosts catch up with Linux: Zabbix agents get the PSK and follow the version you pin, and update checks and
