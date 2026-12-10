@@ -1089,6 +1089,28 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(q["decommissioned_due"]), 1)
         self.assertEqual(c.writes, [])
 
+    def test_old_agents_counted_by_host(self):
+        # #339: old_agents has one line per version; the heading and summary count hosts, not lines
+        data = base_data()
+        data["item"] = [{"hostid": "10001", "lastvalue": "7.0.1"}, {"hostid": "10002", "lastvalue": "7.0.1"},
+                        {"hostid": "10003", "lastvalue": "7.4.0"}, {"hostid": "10005", "lastvalue": "8.0.0"}]
+        c = FakeZabbix(data)
+        managed = {f"h{i}": host(f"1000{i}", f"h{i}.home.arpa", ["Home/KVM"], []) for i in (1, 2, 3, 5)}
+        s = {"z": {}, "managed": managed, "stale": [], "ambiguous": [], "templates": {}}
+        r = zbx_reports.report_settings({})
+        q = zbx_reports.quality(c, s, r, 0)
+        self.assertEqual(q["old_agents"], ["7.0.1: 2 host(s) (h1, h2)", "7.4.0: 1 host(s) (h3)"])
+        self.assertEqual(q["old_agent_hosts"], 3)
+        text = zbx_reports.render_report("8.0.0", q, [], r, 4)
+        self.assertIn("## Agents older than the server (3 host(s) on 2 version(s))", text)
+        self.assertIn("## Disabled managed hosts (0)", text)                  # one-line-per-host sections unchanged
+        cfg = {"_root": "/nonexistent"}
+        with unittest.mock.patch.object(zbx_reports.zbxlib, "connect", return_value=c), \
+                unittest.mock.patch.object(zbx_reports, "scope_ids", return_value=s), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(zbx_reports.cmd_report(unittest.mock.Mock(no_write=True), cfg), 0)
+        self.assertIn("3 old agent(s) on 2 version(s),", out.getvalue().splitlines()[0])
+
     def test_propose_from_specific_peers(self):
         inv = {"web1": {"groups": ["web", "site_home"]}, "web2": {"groups": ["web", "site_home"]},
                "web3": {"groups": ["web", "site_home"]}, "bmc1": {"groups": ["bmc", "site_home"]},
