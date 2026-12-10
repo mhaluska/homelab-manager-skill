@@ -18,6 +18,12 @@ services whose processes still map deleted binaries or libraries: they run the o
 A host that failed or was unreachable gets `error` (the failing step and reason) and `last_ok_at` instead of
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
+Windows entries carry `os` (the edition, e.g. Windows Server 2022 Datacenter), `os_build`, `last_boot`,
+`reboot_pending` (Windows' own flags) besides `reboot_required` (the update search's), `updates` (title, `kb`,
+`categories` of each pending update in SecurityUpdates, CriticalUpdates, UpdateRollups) and `other_categories`:
+updates the search left out only for their category, e.g. Defender's Definition Updates. They don't count in
+`pending`; name them in the report. The play output lists both per host. A Windows host has no `security-audit.yml`
+run: check-updates.yml is its read-only rescan.
 Synology and TrueNAS are not in check-updates.yml: `synology_api.py info` and `truenas_api.py info` read the offered
 DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIEW.md shows them on the NAS's row and
 `audit` turns them into findings (references/windows-appliances.md).

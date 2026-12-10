@@ -823,7 +823,7 @@ def lxc_entry(g: dict, ctx: dict) -> Entry:
 
 # --- discovery: suggested tags (GitHub issue #287) --------------------------------------------------------------
 
-OS_TAGS = {"red hat": "rhel"}   # OS names whose first word is no good tag
+OS_TAGS = {"red hat": "rhel", "microsoft windows": "windows"}   # OS names whose first word is no good tag
 
 
 def os_tag(name) -> str | None:

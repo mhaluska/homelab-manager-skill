@@ -3065,6 +3065,57 @@ class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
         self.assertIn("hm_health.services | default([]) | length == 0", wait["failed_when"])
         self.assertIn("not ansible_check_mode and", wait["failed_when"])
 
+    def test_check_updates_records_windows_titles_other_categories_and_os(self):  # #330, #331
+        text, plays = self.plays("check-updates.yml")
+        win = next(p for p in plays if p["name"].startswith("Pending updates on Windows"))
+        names = [t.get("name") for t in win["tasks"]]
+        self.assertLess(names.index("OS facts"), names.index("Search"))
+        facts = win["tasks"][names.index("OS facts")]
+        self.assertEqual(facts["ansible.windows.setup"]["gather_subset"],
+                         ["!all", "!min", "distribution", "platform", "uptime"])
+        summary, show = win["tasks"][names.index("Summarise")], win["tasks"][names.index("Pending updates")]
+        win_upd = {"found_update_count": 2, "reboot_required": False, "updates": {
+                       "x": {"title": "2026-12 Cumulative Update (KB5070001)", "kb": ["5070001"],
+                             "categories": ["Security Updates", "Windows Server 2022"], "installed": False},
+                       "y": {"title": "2026-12 .NET Rollup", "kb": ["5070003"], "categories": ["Update Rollups"]}},
+                   "filtered_updates": {
+                       "z": {"title": "Security Intelligence Update (KB2267602)", "kb": ["2267602"],
+                             "categories": ["Definition Updates"], "filtered_reasons": ["category_names"]},
+                       "h": {"title": "Hidden driver", "kb": [], "categories": ["Drivers"],
+                             "filtered_reasons": ["category_names", "hidden"]}}}
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        # the play reads ansible_facts (setup); here they come from a play var
+        summary = json.loads(json.dumps(summary).replace("ansible_facts.", "hm_f."))
+        facts = {"hm_f": {"distribution": "Microsoft Windows Server 2022 Datacenter",
+                                   "distribution_version": "10.0.20348.0", "lastboot": "2026-12-09 21:03:11Z",
+                                   "reboot_pending": True}}
+        tasks = [{"ansible.builtin.set_fact": {"win_upd": win_upd}}, summary,
+                 {"vars": show["vars"], **self.writer(show["ansible.builtin.debug"]["msg"], d / "msg")},
+                 self.writer("{{ update_summary | to_json }}", d / "out")]
+        rc, log = self.render(tasks, facts)
+        self.assertEqual(rc, 0, log[-1500:])
+        s = json.loads((d / "out").read_text())
+        self.assertEqual((s["os"], s["os_build"], s["last_boot"], s["reboot_pending"]),
+                         ("Microsoft Windows Server 2022 Datacenter", "10.0.20348.0", "2026-12-09 21:03:11Z", True))
+        self.assertEqual((int(s["pending"]), int(s["security"])), (2, 1))              # as before
+        self.assertEqual(s["updates"], [
+            {"title": "2026-12 .NET Rollup", "kb": ["5070003"], "categories": ["Update Rollups"]},
+            {"title": "2026-12 Cumulative Update (KB5070001)", "kb": ["5070001"],
+             "categories": ["Security Updates", "Windows Server 2022"]}])
+        self.assertEqual(s["other_categories"], [{"title": "Security Intelligence Update (KB2267602)",
+                                                  "kb": ["2267602"], "categories": ["Definition Updates"]}])
+        msg = (d / "msg").read_text()
+        self.assertIn("localhost (Microsoft Windows Server 2022 Datacenter 10.0.20348.0): 2 pending: 2026-12 .NET "
+                      "Rollup (KB5070003, Update Rollups); 2026-12 Cumulative Update (KB5070001) (KB5070001, "
+                      "Security Updates, Windows Server 2022); in other categories (not counted): 1: Security "
+                      "Intelligence Update (KB2267602) (KB2267602, Definition Updates); reboot_required=False, "
+                      "reboot_pending=True, last boot 2026-12-09 21:03:11Z", msg)
+        # without facts (a non-admin login, an older collection): still a summary, os falls back to Windows
+        rc, log = self.render(tasks, {"hm_f": {}})
+        self.assertEqual(rc, 0, log[-1500:])
+        self.assertEqual(json.loads((d / "out").read_text())["os"], "Windows")
+
 
 class PerSiteScanTests(unittest.TestCase):  # GitHub #72, #66: scans know their site, exclusions may name one
     def setUp(self):
