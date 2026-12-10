@@ -332,13 +332,23 @@ of `ansible.patch_serial`).
   `agent.ping`, disable classic; if the check fails, the classic agent is started again.
 - **Not carried over**: `AllowKey`, `DenyKey` and remote-command lines, only reported; add them in
   `zabbix_agent_extra` if wanted.
-- **Windows** (`-e target=windows`): the official MSI; set `zabbix_agent_windows_version` (x.y.z) and
-  `zabbix_agent_windows_sha256` (from zabbix.com/download_agents) in `group_vars/windows.yml`.
+- **Windows** (`-e target=windows`, one host at a time): the official MSI; set `zabbix_agent_windows_version`
+  (x.y.z) and `zabbix_agent_windows_sha256` (from zabbix.com/download_agents, confirmed by the user) in
+  `group_vars/windows.yml`. Settings go into the same drop-in, `zabbix_agent2.d\homelab-manager.conf` (Server,
+  ServerActive, Hostname, ListenPort; TLS with the PSK), with those keys commented out of `zabbix_agent2.conf` and
+  an `Include` for `zabbix_agent2.d\*.conf`; every run sets them again. The PSK file
+  (`zabbix_agent2.psk` next to the conf) is readable by SYSTEM and Administrators only and never an MSI property.
+  `zabbix_agent2.exe -T` checks the config before the restart; afterwards the service and `agent.ping`.
+- **Windows upgrade**: `zabbix_api.py report` "Agents older than the server" lists them. Raise the pinned
+  version and checksum, then `--check -l <host>` ("would upgrade X → Y"), then that host in a maintenance window
+  (`maintenance start`), one at a time. The installer writes a new `zabbix_agent2.conf`; the same run comments the
+  keys out again and checks the agent. An installed agent newer than the pin is left as it is.
 - **Afterwards**: add `zabbix-agent2` to `health_services`; `discover` shows the agents.
 
 ## Encrypt agents with PSK
 
-Closes the audit's `zabbix-agent-unencrypted`. The role sets `TLSConnect=psk` and `TLSAccept=psk` on the agent,
+Closes the audit's `zabbix-agent-unencrypted`, on Linux and Windows hosts alike (`-e target=windows` for those).
+The role sets `TLSConnect=psk` and `TLSAccept=psk` on the agent,
 so the Zabbix host must already accept PSK (active checks) and must connect with PSK as soon as the agent is
 switched (passive checks). Each step is its own `plan`/`apply` or playbook run, with the user's yes; the PSK
 secret goes into every `with_secrets.py` call that writes it (`apply` prints the line).
@@ -363,6 +373,9 @@ secret goes into every `with_secrets.py` call that writes it (`apply` prints the
   `zabbix_agentd.conf` may put its own TLS settings back. Agree first who owns the agent: the role (switch with
   `-e zabbix_agent_migrate=true`, remove the agent from that tool) or that tool (set the PSK there, then steps 3-4
   for the Zabbix host only).
+- **A PSK set by hand** (e.g. on a Windows agent before the role covered it): `--check --diff` shows its
+  `TLSPSKIdentity` being replaced by `zabbix.agent.psk_identity`; treat that host as step 3 (its Zabbix host gets
+  the role's identity and PSK right after the run).
 - **OPNsense** firewalls get the PSK with `opnsense_api.py zabbix-agent set` (references/windows-appliances.md).
 - **Rotate**: a new secret and a new `psk_identity` (an identity never takes a second PSK), then the playbook and
   `plan --rotate-psk` → apply back to back: agents and server disagree in between (a maintenance window keeps
