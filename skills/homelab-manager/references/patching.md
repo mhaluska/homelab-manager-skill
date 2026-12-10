@@ -19,7 +19,8 @@ A host that failed or was unreachable gets `error` (the failing step and reason)
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
 Windows entries carry `os` (the edition, e.g. Windows Server 2022 Datacenter), `os_build`, `last_boot`,
-`reboot_pending` (Windows' own flags) besides `reboot_required` (the update search's), `updates` (title, `kb`,
+`reboot_pending` (Windows' own flags, named in `reboot_pending_sources`; see Windows below) besides
+`reboot_required` (the update search's), `updates` (title, `kb`,
 `categories` of each pending update in SecurityUpdates, CriticalUpdates, UpdateRollups) and `other_categories`:
 updates the search left out only for their category, e.g. Defender's Definition Updates. They don't count in
 `pending`; name them in the report. The play output lists both per host. A Windows host has no `security-audit.yml`
@@ -525,6 +526,21 @@ together. Only the target's hosts in the `windows` group are patched; a run with
    own definitions) or superseded after a reboot. Report them as such, not as installed or failed; the refresh
    below shows whether any is still pending.
 4. Refresh `check-updates.yml -e target=<same>` and report what is left (failed updates, `reboot_pending`).
+
+**Which flag says a reboot is pending** (`tasks/win-reboot-pending.yml`, read-only, also in `--check`; both
+playbooks): `cbs` (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending`),
+`wu` (`…\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired`), `file_renames` (`PendingFileRenameOperations`
+under `HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager`; set by installers and some security software too)
+and `server_manager_cache` (`RestartRequired` under
+`HKLM:\SOFTWARE\Microsoft\ServerManager\ServicingStorage\ServerComponentCache`). updates.json keeps the ones set
+in `reboot_pending_sources`; patch-windows.yml's result adds `win_updates` when the install itself needs a reboot.
+Server Manager's cache value can outlive a clean reboot: when it is the only flag and the host booted after its
+`LastModified_UTC`, the run says "likely stale Server Manager cache", records `reboot_pending: false` with
+`reboot_pending_stale: [server_manager_cache]`, and OVERVIEW.md shows it as such: no reboot for it alone.
+To look by hand (read-only, on the host):
+`Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\ServerManager\ServicingStorage\ServerComponentCache' |
+Select-Object RestartRequired, LastModified_UTC` and `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`.
+An entry written before this has `reboot_pending` without sources: refresh it before acting on it.
 
 ## Appliances
 
