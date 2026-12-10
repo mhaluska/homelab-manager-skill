@@ -70,6 +70,8 @@ zabbix_agent_port: 10050
 zabbix_agent_firewall: true   # open the port when firewalld or ufw is active
 
 # Windows hosts (windows component): the official MSI of a full version (e.g. 8.0.3) from cdn.zabbix.com, verified
-# by its SHA-256 from https://www.zabbix.com/download_agents (required: nothing is installed without it).
+# by its SHA-256 from https://www.zabbix.com/download_agents (required: nothing is installed without it). An
+# installed agent older than this version is upgraded (--check says "would upgrade X → Y"); a newer one is kept.
+# Settings and the PSK go into the same drop-in as on Linux (zabbix_agent2.d\homelab-manager.conf).
 zabbix_agent_windows_version: ""
 zabbix_agent_windows_sha256: ""

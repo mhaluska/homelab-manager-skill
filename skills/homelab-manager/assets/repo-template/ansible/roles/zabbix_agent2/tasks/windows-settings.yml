@@ -1,0 +1,107 @@
+# Works out a Windows host's agent settings from homelab.yaml and what windows.yml read (zbx_win_read: the main conf
+# and the drop-in), and the main conf as it should be: the drop-in's keys commented out, an Include for the drop-ins.
+# The same drop-in as on Linux (templates/homelab-manager.conf.j2). It touches nothing on the host.
+- name: What the agent has now
+  ansible.builtin.set_fact:
+    zbx_win_now: >-
+      {%- set out = {'main': {}, 'dropin': {}} -%}
+      {%- for r in zbx_win_read.results | default([]) if r.content is defined -%}
+        {%- set kind = 'main' if r.item.item == zbx_win_conf else 'dropin' -%}
+        {%- for l in (r.content | b64decode).splitlines() | map('trim') | reject('match', '^(#|$)') | select('search', '=') -%}
+          {%- set k, v = l.split('=', 1) -%}
+          {%- if k | trim not in ['UserParameter', 'Include', 'AllowKey', 'DenyKey'] -%}
+            {%- set _ = out[kind].update({k | trim: v | trim}) -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+    zbx_win_main_raw: >-
+      {{ ((zbx_win_read.results | default([]) | selectattr('content', 'defined')
+           | selectattr('item.item', 'equalto', zbx_win_conf) | list + [{}])[0].content | default('')) | b64decode }}
+
+- name: The settings for this host
+  ansible.builtin.set_fact:
+    zbx_server: "{{ '' if zabbix_agent_mode == 'active' else zabbix_agent_server }}"
+    zbx_server_active: "{{ '' if zabbix_agent_mode == 'passive' else zabbix_agent_server_active }}"
+    # the drop-in wins: after the first run the main conf has these keys commented out
+    zbx_cur: "{{ zbx_win_now.main | combine(zbx_win_now.dropin) }}"
+    zbx_hostname: >-
+      {%- set ns = namespace(name='') -%}
+      {%- set sites = group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | list or ['default'] -%}
+      {%- set domain = (zabbix_agent_homelab.site | default({}, true)).domain | default('', true) -%}
+      {%- for r in zabbix_agent_settings.host_match | default([], true) if not ns.name and r.pattern is defined -%}
+        {%- if (not r.sites | default([]) or r.sites | map('string') | intersect(sites))
+               and (not r.groups | default([]) or r.groups | map('string') | intersect(group_names)) -%}
+          {%- set ns.name = r.pattern | replace('{inventory_hostname}', inventory_hostname)
+                            | replace('{host}', inventory_hostname) | replace('{short}', inventory_hostname.split('.')[0])
+                            | replace('{domain}', domain) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ zabbix_agent_hostname or ns.name }}
+    zbx_psk_env: >-
+      {{ ((zabbix_agent_homelab.secrets | default({}, true))[zabbix_agent_psk_secret] | default({})).env | default('')
+         if zabbix_agent_psk_secret else '' }}
+
+# Server/ServerActive come from homelab.yaml only: the MSI's defaults (127.0.0.1, "Windows host") are no source.
+- name: Server and Hostname are known
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_mode in ['both', 'passive', 'active']
+      - zabbix_agent_mode == 'active' or zbx_server | length > 0
+      - zabbix_agent_mode != 'active' or zbx_server_active | length > 0
+      - zbx_hostname | length > 0
+      - not zabbix_agent_psk_secret or (zbx_psk_env | length > 0 and zabbix_agent_psk_identity | length > 0
+                                        and lookup('ansible.builtin.env', zbx_psk_env) | length >= 32)
+    fail_msg: >-
+      {{ inventory_hostname }}:
+      {{- (' zabbix.agent.mode is ' ~ zabbix_agent_mode ~ ': use both, passive or active;')
+          if zabbix_agent_mode not in ['both', 'passive', 'active'] else '' }}
+      {{- ' no Server: set zabbix.agent.server in homelab.yaml (the address agents report to);'
+          if zabbix_agent_mode != 'active' and not zbx_server else '' }}
+      {{- ' no ServerActive: set zabbix.agent.server_active (or server) for active-only agents;'
+          if zabbix_agent_mode == 'active' and not zbx_server_active else '' }}
+      {{- ' no Hostname: set the host var zabbix_host_name or a `pattern` rule in zabbix.host_match;' if not zbx_hostname else '' }}
+      {{- (' PSK: zabbix.agent.psk_secret is ' ~ zabbix_agent_psk_secret ~ ': it needs an `env` under secrets:, '
+           'zabbix.agent.psk_identity, and the run under `with_secrets.py ' ~ zabbix_agent_psk_secret
+           ~ ' --` (a hex PSK of at least 32 characters)') if zabbix_agent_psk_secret else '' }}
+      Nothing was changed.
+
+# An empty value is left out of the drop-in (Server unset: no passive checks; ServerActive unset: no active checks);
+# the key is still commented out in zabbix_agent2.conf so the MSI's value doesn't apply. Without a PSK, TLS settings
+# set by hand move to the drop-in as they are.
+- name: What goes into the drop-in
+  ansible.builtin.set_fact:
+    zbx_settings: >-
+      {%- set s = {'Server': zbx_server, 'ServerActive': zbx_server_active, 'Hostname': zbx_hostname,
+                   'ListenPort': zabbix_agent_port | string} -%}
+      {%- if zabbix_agent_psk_secret -%}
+        {%- set _ = s.update({'TLSConnect': 'psk', 'TLSAccept': 'psk', 'TLSPSKIdentity': zabbix_agent_psk_identity,
+                              'TLSPSKFile': zbx_win_psk_file}) -%}
+      {%- else -%}
+        {%- for k in zbx_tls_keys if zbx_cur[k] | default('') -%}
+          {%- set _ = s.update({k: zbx_cur[k]}) -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {{ s }}
+    zbx_metadata_pattern: ""
+
+# A setting defined twice stops the agent: the MSI's file keeps its other settings, these move to the drop-in.
+- name: The main file without the drop-in's keys, reading the drop-ins
+  ansible.builtin.set_fact:
+    zbx_win_main_new: >-
+      {%- set re = '^\s*(' ~ zbx_settings.keys() | join('|') ~ ')\s*=' -%}
+      {%- set ns = namespace(inc=false) -%}
+      {%- set out = [] -%}
+      {%- for l in zbx_win_main_raw.splitlines() -%}
+        {%- if l is match(re) -%}
+          {%- set _ = out.append('# ' ~ l | trim ~ zbx_win_commented) -%}
+        {%- else -%}
+          {%- set _ = out.append(l) -%}
+          {%- if l is match(zbx_win_include_re) -%}{%- set ns.inc = true -%}{%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- if not ns.inc -%}
+        {%- set _ = out.extend(['', '# homelab-manager: the drop-ins in zabbix_agent2.d (homelab-manager.conf)',
+                                zbx_win_include]) -%}
+      {%- endif -%}
+      {{ out | join(zbx_win_eol) ~ zbx_win_eol }}
