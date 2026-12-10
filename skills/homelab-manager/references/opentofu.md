@@ -157,8 +157,9 @@ State holds resource details (and sometimes cloud-init data), so it never goes i
   Then `tofu plan`: no changes. The old local file stays: move it aside once the remote state works.
 - **GitLab caveats** (tell the user before switching): when the GitLab host (or the Proxmox node it runs on) is
   managed by this same state, a broken GitLab blocks every plan that would fix it — the local copies below are the
-  way out. Every site's environment then needs GitLab reachable (a remote site over its VPN); a GitLab outage
-  blocks plans and applies everywhere.
+  way out. Every plan and apply needs GitLab reachable from the machine running tofu (internal or public URL);
+  the state traffic never goes through a remote site (its VPN is only for its Proxmox API, as before). A GitLab
+  outage blocks all environments until the local fallback.
 - Locked state: someone/something else is running. Do not `force-unlock` without approval and
   without checking nothing is running (`ps aux | grep tofu`).
 
