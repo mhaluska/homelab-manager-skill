@@ -32,7 +32,9 @@ reported to the plugin's GitHub repository.
                                               # issues a maintainer named) for the user to resolve or keep;
                                               # with --github, a fixed entry whose issue is still open with
                                               # status:needs-testing becomes `testing` (not resolved), with the
-                                              # release and what to exercise, until its issue closes
+                                              # release and what to exercise, until its issue closes; so does
+                                              # one `fixed --apply` resolved as fixed in the installed release
+                                              # before the label came
     issues.py reopen SKILL-002
     issues.py compact [--older-than DAYS] [--apply]
                                               # resolved entries (--older-than: resolved that long ago) keep their heading,
@@ -1008,9 +1010,32 @@ def exercise_names(text: str, title: str = "") -> list[str]:
                               if not re.search(r"(^|/)(group|host)_vars/", n)))   # settings, not a flow to run
 
 
+# the note `fixed --apply` leaves on an entry it resolves; a test run's resolution ("…; a test run confirmed it")
+# doesn't match: that entry was tested already
+FIXED_NOTE_RE = re.compile(r"\*\*Resolution \(\d{4}-\d{2}-\d{2}\):\*\* fixed in homelab-manager (\d+\.\d+\.\d+) "
+                           r"\(#(\d+)\)\.")
+
+
+def resolved_untested(items) -> list[tuple[dict, str]]:
+    """[(entry, release)]: entries `fixed --apply` resolved as fixed in the installed release (their last
+    resolution note says so; `compact` keeps the notes), maybe before the maintainer asked for a test with
+    status:needs-testing (GitHub #338). Older resolutions stay: a long-open issue doesn't pull back an entry an
+    earlier release fixed."""
+    have = vtuple(plugin_info().get("version", ""))
+    out = []
+    for i in items:
+        notes = [p for p in paragraphs(i.get("body") or "") if RESOLUTION_RE.match(p)]
+        m = FIXED_NOTE_RE.fullmatch(notes[-1]) if notes else None
+        if (i["status"] == "resolved" and m and i.get("github_number") == int(m.group(2))
+                and have != (0, 0, 0) and vtuple(m.group(1)) == have):
+            out.append((i, m.group(1)))
+    return out
+
+
 def needs_testing(items, cfg) -> set[int]:
     """Numbers of the entries' GitHub issues that are open and labelled status:needs-testing (state only)."""
     nums = {i["github_number"] for i in items if i["status"] != "resolved" and i.get("github_number")}
+    nums |= {i["github_number"] for i, _ in resolved_untested(items)}
     if not nums:
         return set()
     r = gh(["issue", "list", "--repo", plugin_repo(), "--state", "open", "--label", NEEDS_TESTING, "--limit", "1000",
@@ -1038,6 +1063,8 @@ def cmd_fixed(a, cfg):
         to_test = [(i, v) for i, v in fixed if i.get("github_number") in label
                    or (i["status"] == "testing" and i.get("github_number") not in closed)]
         fixed = [f for f in fixed if f not in to_test]
+        # GitHub #338: resolved by an earlier `fixed --apply`, before the label came: back to testing
+        to_test += [(i, v) for i, v in resolved_untested(items) if i["github_number"] in label]
         ids = {i["id"] for i, _ in fixed + to_test}
         links: dict[int, list[str]] = {}
         for i in items:
@@ -1063,8 +1090,8 @@ def cmd_fixed(a, cfg):
             bullet = changelog_bullet(v, i)
             i["testing"] = {"release": v, "since": today(), "changelog": bullet,
                             "exercise": exercise_names(bullet, i["title"])}
-        print(f"{i['id']}  #{i['github_number']} {'already testing' if i['status'] == 'testing' else 'testing'}"
-              f"  {i['title']}\n    {testing_line(i)}")
+        how = {"testing": "already testing", "resolved": "testing (was resolved)"}.get(i["status"], "testing")
+        print(f"{i['id']}  #{i['github_number']} {how}  {i['title']}\n    {testing_line(i)}")
     if a.github:
         ids = {i["id"] for i, _ in fixed + to_test}
         open_ = [i for i in items if i["status"] != "resolved" and i["id"] not in ids]
@@ -1091,6 +1118,7 @@ def cmd_fixed(a, cfg):
                          f"(#{i['github_number']}).").strip()
         for i in new_tests:
             i["status"] = "testing"
+            i.pop("resolved", None)   # an earlier resolution note (#338) stays in the body
         save(path, items)
         print(", ".join(([f"Resolved {len(fixed)} entr{'y' if len(fixed) == 1 else 'ies'}"] if fixed else [])
                         + ([f"{len(new_tests)} marked testing"] if new_tests else [])) + ".")
@@ -1170,8 +1198,10 @@ def cmd_tested(a, cfg):
         print(f"Not posted — {i['id']} has no GitHub issue to post a test result to.", file=sys.stderr)
         return 2
     if i["status"] != "testing":
+        more = (" If its issue is open with status:needs-testing (labelled after the entry was resolved), "
+                "`issues.py fixed --github --apply` marks it testing again." if i["status"] == "resolved" else "")
         print(f"Not posted — {i['id']} is {i['status']}, not testing: only an entry `issues.py fixed --github "
-              "--apply` marked testing takes a test result.", file=sys.stderr)
+              "--apply` marked testing takes a test result." + more, file=sys.stderr)
         return 2
     n = i["github_number"]
     state = issue_state(n, cfg)

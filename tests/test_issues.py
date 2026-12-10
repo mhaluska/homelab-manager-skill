@@ -952,6 +952,59 @@ class TestingStateTests(unittest.TestCase):
         self.assertIn("Resolved 1 entry", r.stdout)
         self.assertIn("`fixed --github --apply` marks those `testing`", r.stdout)
 
+    def resolve_earlier(self, release=None, note=None):
+        """SKILL-001 resolved by an earlier `fixed --apply` (before its issue got status:needs-testing)."""
+        have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
+        note = note or f"**Resolution (2026-01-02):** fixed in homelab-manager {release or have} (#9)."
+        self.m.save(self.path, [{**i, "status": "resolved", "resolved": "2026-01-02", "body": i["body"] + "\n\n" + note}
+                                if i["id"] == "SKILL-001" else i for i in self.m.load(self.path)])
+        return have
+
+    def test_resolved_before_label_goes_back_to_testing(self):   # GitHub #338
+        have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
+        self.resolve_earlier(note=f"**Resolution (2026-01-02):** fixed in homelab-manager {have} (#9).\n\n"
+                                  "_Details archived in `docs/skill-issues-archive.md`._")   # compacted since
+        before = self.path.read_text()
+        dry = self.issues("fixed", "--github", state={"needs_testing": [9]})
+        self.assertIn("SKILL-001  #9 testing (was resolved)", dry.stdout)
+        self.assertIn("--apply marks them `testing`", dry.stdout)
+        self.assertEqual(self.path.read_text(), before)                 # a dry run changes nothing
+        r = self.issues("fixed", "--github", "--apply", state={"needs_testing": [9]})
+        self.assertIn("1 marked testing", r.stdout)
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "testing")
+        self.assertNotIn("resolved", i)
+        self.assertEqual(i["testing"]["release"], have)
+        self.assertIn(f"fixed in homelab-manager {have} (#9).", i["body"])   # the note stays
+        self.assertEqual(self.issues("tested", "1", "--ok", "--note", "ran the guard").returncode, 0)
+
+    def test_resolved_entry_stays_without_label_or_when_closed_or_older(self):   # GitHub #338
+        for state in ({}, {"closed": {"9": "COMPLETED"}}):
+            self.resolve_earlier()
+            before = self.path.read_text()
+            r = self.issues("fixed", "--github", "--apply", state=state)
+            self.assertNotIn("SKILL-001", r.stdout)
+            self.assertEqual(self.path.read_text(), before)
+        self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
+        # resolved by an older release, or confirmed by a test run already: not pulled back by the label
+        for kw in ({"release": "0.11.0"},
+                   {"note": "**Resolution (2026-01-02):** fixed in homelab-manager 0.11.0 (#9); a test run confirmed "
+                            "it: https://github.com/o/r/issues/9#issuecomment-1"}):
+            self.m.save(self.path, [{**i, "status": "reported", "body": ""} if i["id"] == "SKILL-001" else i
+                                    for i in self.m.load(self.path)])
+            self.resolve_earlier(**kw)
+            r = self.issues("fixed", "--github", "--apply", state={"needs_testing": [9]})
+            self.assertNotIn("SKILL-001", r.stdout)
+            self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
+
+    def test_tested_on_resolved_points_at_fixed_github(self):   # GitHub #338
+        self.resolve_earlier()
+        r = self.issues("tested", "SKILL-001", "--ok", "--note", "ran it", "--post")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("is resolved, not testing", r.stderr)
+        self.assertIn("`issues.py fixed --github --apply` marks it testing again", r.stderr)
+        self.assertEqual(self.posts(), [])
+
     def test_exercise_names_and_bullet(self):
         self.assertEqual(self.m.exercise_names("`patch-windows.yml --check` and `group_vars/windows.yml`, "
                                                "`ssh_probe.py`, `health_services`, `playbooks/x.yml`",
