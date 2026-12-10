@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Windows hosts catch up with Linux: Zabbix agents get the PSK and follow the version you pin, and update checks and
+patching say exactly which updates are pending, installed or done elsewhere. Security audits stop calling accepts
+stale when their check didn't run.
+
+### Improved
+- **Windows update checks name every pending update.** `check-updates.yml` records each Windows host's pending
+  updates with title, KB and categories in `discovery/updates.json`, plus updates left out only by their category
+  (such as Defender definitions) as `other_categories`, and prints both. It also records the edition, build, last
+  boot and pending reboot. ([#330](https://github.com/mhaluska/homelab-manager-skill/issues/330))
+- **Windows Zabbix agents upgrade to the version you pin.** Raise `zabbix_agent_windows_version` and its SHA-256:
+  `--check` shows "would upgrade X → Y", and the run upgrades one host at a time, sets the drop-in again on the
+  installer's new config and checks that the agent answers. ([#333](https://github.com/mhaluska/homelab-manager-skill/issues/333))
+
+### Fixed
+- **Windows Zabbix agents get the PSK and the same settings as Linux.** `zabbix-agent2.yml` writes
+  `zabbix_agent2.d\homelab-manager.conf` (Server, ServerActive, Hostname, ListenPort, and TLS with
+  `zabbix.agent.psk_secret`), comments those keys out of the main config and tests it before a restart. The PSK file
+  is readable by SYSTEM and Administrators only. Existing agents are configured again on the next run.
+  ([#332](https://github.com/mhaluska/homelab-manager-skill/issues/332))
+- **`patch-windows.yml --check` no longer waits minutes on Linux service names.** `group_vars/windows.yml` sets its
+  own `health_services` (Windows names such as "Zabbix Agent 2"), and a health service that isn't installed fails
+  the run at once, before any host is patched. ([#329](https://github.com/mhaluska/homelab-manager-skill/issues/329))
+- **The Windows patch result says what this run installed.** It lists updates installed by this run, failed ones,
+  and ones found but installed elsewhere (e.g. Defender's own update) or superseded. `ssh_probe.py` recognises
+  Windows OpenSSH instead of guessing "network appliance". ([#331](https://github.com/mhaluska/homelab-manager-skill/issues/331))
+- **Accepted findings are no longer called stale when their check didn't run.** An accept whose check was skipped
+  (Zabbix's admin-token checks without that token, a Proxmox section the read-only token couldn't read) shows as
+  "not checked this run" and is kept. Accepting both `pve-firewall-off` and `pve-firewall-accept-in`, or the Zabbix
+  MFA keys together, no longer flags whichever state isn't current. ([#328](https://github.com/mhaluska/homelab-manager-skill/issues/328))
+- **GitLab state caveat corrected.** `references/opentofu.md` says plan and apply need GitLab reachable from the
+  machine running tofu; the state never goes through a remote site's VPN. ([#327](https://github.com/mhaluska/homelab-manager-skill/issues/327))
+
+### Upgrading
+- Repos with Windows hosts: add `health_services: []` (or Windows service names) to
+  `ansible/inventory/managed/group_vars/windows.yml`. Then run `zabbix-agent2.yml -e target=windows -l <host>
+  --check --diff` under `with_secrets.py`, and host by host; set a version and SHA-256 pin first. A PSK set by hand
+  is replaced by `zabbix.agent.psk_identity`, so update the host's encryption in Zabbix right after.
+
 ## 0.85.0 — 2026-12-09
 
 OpenTofu state can now live in your GitLab, with a local copy after every change, and importing existing guests
