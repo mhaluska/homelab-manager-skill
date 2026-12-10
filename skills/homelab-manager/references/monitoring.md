@@ -42,6 +42,7 @@ it at the end (an agent already there is only reported). New hosts get their nam
 | `report` | quality and capacity → `discovery/zabbix-report.md` (below) |
 | `export [--objects KINDS \| --all] [--admin]` | the managed part as Zabbix has it → `zabbix/export/*.yaml`, secret values left out; `--objects` (or `--all`, which adds every kind) writes `objects.<kind>` entries as config.yaml takes them → `zabbix/export/objects/<kind>.yaml` |
 | `templates` | templates the managed hosts use, own or vendor version |
+| `agent-msi [--line 8.0]` | no token: the newest Windows Agent 2 MSI of the agent line and its SHA-256 from zabbix.com/download_agents, to confirm and pin ("Agent 2", Windows) |
 | `propose [--host H…] [--write]` | `zabbix/config.yaml` drafts for inventory hosts not in Zabbix, from the host's own Ansible-group peers (or `{}` when profiles describe it); `--write` adds them, comments kept |
 | `maintenance list` | windows, `*` = opened by the skill |
 
@@ -332,17 +333,24 @@ of `ansible.patch_serial`).
   `agent.ping`, disable classic; if the check fails, the classic agent is started again.
 - **Not carried over**: `AllowKey`, `DenyKey` and remote-command lines, only reported; add them in
   `zabbix_agent_extra` if wanted.
-- **Windows** (`-e target=windows`, one host at a time): the official MSI; set `zabbix_agent_windows_version`
-  (x.y.z) and `zabbix_agent_windows_sha256` (from zabbix.com/download_agents, confirmed by the user) in
-  `group_vars/windows.yml`. Settings go into the same drop-in, `zabbix_agent2.d\homelab-manager.conf` (Server,
-  ServerActive, Hostname, ListenPort; TLS with the PSK), with those keys commented out of `zabbix_agent2.conf` and
-  an `Include` for `zabbix_agent2.d\*.conf`; every run sets them again. The PSK file
+- **Windows** (`-e target=windows`, one host at a time): the official MSI. To install (or upgrade), set
+  `zabbix_agent_windows_version` (x.y.z) and `zabbix_agent_windows_sha256` in `group_vars/windows.yml`:
+  `zabbix_api.py agent-msi [--line 8.0]` (no token, reads only) prints the newest of the agent line with its SHA-256
+  from zabbix.com/download_agents, for the user to confirm there before pinning it. Without a pin an installed
+  agent is only configured, its MSI left alone; a host with no agent, or a pin set only in part, stops the run.
+  Settings go into the same drop-in, `zabbix_agent2.d\homelab-manager.conf` (Server, ServerActive, Hostname,
+  ListenPort; TLS with the PSK), with those keys commented out of `zabbix_agent2.conf` and an `Include` for
+  `zabbix_agent2.d\*.conf`; every run sets them again. The PSK file
   (`zabbix_agent2.psk` next to the conf) is readable by SYSTEM and Administrators only and never an MSI property.
-  `zabbix_agent2.exe -T` checks the config before the restart; afterwards the service and `agent.ping`.
-- **Windows upgrade**: `zabbix_api.py report` "Agents older than the server" lists them. Raise the pinned
+  `zabbix_agent2.exe -T` checks the config before the restart; afterwards the service and `agent.ping`. The
+  service's start mode is set to `auto` (the MSI installs it as `delayed`), so the first `--diff` shows that change.
+- **Windows upgrade**: `zabbix_api.py report` "Agents older than the server" lists them, and so does the role's
+  Result line for an agent below the server's line that it leaves alone (no pin). Raise or set the pinned
   version and checksum, then `--check -l <host>` ("would upgrade X → Y"), then that host in a maintenance window
   (`maintenance start`), one at a time. The installer writes a new `zabbix_agent2.conf`; the same run comments the
-  keys out again and checks the agent. An installed agent newer than the pin is left as it is.
+  keys out again and checks the agent. An installed agent newer than the pin is left as it is. After an upgrade
+  the report still shows the old version until Zabbix polls the host's `agent.version` item again (hourly in the
+  stock templates): that is not a failed upgrade.
 - **Afterwards**: add `zabbix-agent2` to `health_services`; `discover` shows the agents.
 
 ## Encrypt agents with PSK

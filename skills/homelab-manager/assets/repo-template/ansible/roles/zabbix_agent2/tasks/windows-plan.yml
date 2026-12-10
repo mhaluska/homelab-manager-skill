@@ -21,7 +21,7 @@
     fail_msg: >-
       {{ inventory_hostname }}: set zabbix_agent_windows_version (a full {{ zabbix_agent_version }}.x version) and
       zabbix_agent_windows_sha256 (the MSI's SHA-256 from https://www.zabbix.com/download_agents) for Windows
-      hosts (group_vars/windows.yml). Nothing was installed.
+      hosts (group_vars/windows.yml; `zabbix_api.py agent-msi` prints the newest, to confirm). Nothing was installed.
       {{- ' Or leave both unset: the installed agent is then configured and its MSI left alone.'
           if zbx_win_exe_stat.stat.exists else '' }}
   when: zbx_win_pinned | bool or not zbx_win_exe_stat.stat.exists
