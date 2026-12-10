@@ -1,7 +1,8 @@
 """The zabbix_agent2 role's settings logic (tasks/settings.yml), run on localhost with made-up agent configs, package
 states and facts: which configuration counts, Server/ServerActive by mode, HostMetadata (GitHub issues #178, #179),
 carried UserParameters and what would stop Agent 2 (#231, #233, #234), the autoregistration preview of a changed
-HostMetadata (#304), the pattern marker that lets a value follow new facts (#303)."""
+HostMetadata (#304), the pattern marker that lets a value follow new facts (#303), the installed version below the
+configured line (#340)."""
 import base64
 import json
 import os
@@ -42,7 +43,7 @@ PLAY = '''- hosts: all
           {{ {'settings': zbx_settings, 'sources': zbx_sources, 'leftover': zbx_leftover, 'metadata': zbx_metadata,
               'unmatched': zbx_metadata_unmatched | bool, 'userparams': zbx_userparams,
               'not_copied': zbx_not_copied, 'content': zbx_userparams_content, 'differs': zbx_metadata_differs | bool,
-              'pattern': zbx_metadata_pattern} | to_json }}
+              'pattern': zbx_metadata_pattern, 'have': zbx_agent2_have, 'below': zbx_agent2_below | bool} | to_json }}
       delegate_to: localhost
       check_mode: false
     - ansible.builtin.template:
@@ -344,6 +345,30 @@ class AgentSettingsTests(unittest.TestCase):
         r, out = self.run_role({"h1": host})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+
+    def test_installed_version_below_the_line(self):   # GitHub issue #340
+        self.agent["server"] = "z.lab"
+        hosts = {"deb7": {"pkgs": ["zabbix-agent2 ii  1:7.0.5-1+debian12", "zabbix-agent2-plugin-mongodb ii  1:8.0.1-1"]},
+                 "rpm8": {"pkgs": ["zabbix-agent2 ii 8.0.3"], "facts": facts(distro="Rocky", major="9")},
+                 "newer": {"pkgs": ["zabbix-agent2 ii 1:8.2.0-1+debian13"]},
+                 "removed": {"pkgs": ["zabbix-agent2 rc 1:7.0.5-1+debian12"]},
+                 "old_query": {"pkgs": ["zabbix-agent2 ii"]}, "bare": {}}
+        r, out = self.run_role(hosts)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = {n: (o["have"], o["below"]) for n, o in out.items()}
+        self.assertEqual(got, {"deb7": ("7.0.5", True), "rpm8": ("8.0.3", False), "newer": ("8.2.0", False),
+                               "removed": ("", False), "old_query": ("", False), "bare": ("", False)})
+
+    def test_result_line_names_the_version_and_the_step(self):   # GitHub issue #340
+        text = (ROLES / "zabbix_agent2/tasks/linux.yml").read_text()
+        self.assertIn("${Package} ${db:Status-Abbrev} ${Version}", text)
+        self.assertIn("%{NAME} ii\n    %{VERSION}", text)
+        result = text[text.index("- name: Result\n"):]
+        self.assertIn("zabbix-agent2 {{ (zbx_agent2_have ~ ' → ' ~ zbx_agent2_now)", result)
+        self.assertIn("'; installed ' ~ zbx_agent2_have ~ ', below the ' ~ zabbix_agent_version ~ ' line: run with'\n"
+                      "           ' -e zabbix_agent_upgrade=true", result)
+        self.assertIn("'; would upgrade ' ~ zbx_agent2_have ~ ' → ' ~ zabbix_agent_version", result)
+        self.assertIn("state: \"{{ 'latest' if zabbix_agent_upgrade | bool else 'present' }}\"", text)  # default: no upgrade
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
 class NotMonitoredTests(unittest.TestCase):
@@ -668,6 +693,20 @@ class WindowsRoleTextTests(unittest.TestCase):
         block = self.text[self.text.index("- name: Install or upgrade\n"):self.text.index("# --- configure")]
         self.assertIn("include_tasks: windows-settings.yml", block)       # the installer's new file, same run
         self.assertIn("zabbix_agent_windows_sha256 | string is match('^[0-9a-fA-F]{64}$')", self.plan)
+
+
+class OldAgentHintTests(unittest.TestCase):
+    """The report's "Agents older than the server" hint names both upgrade paths (GitHub issue #340)."""
+    def test_hint_names_linux_flag_and_windows_pin(self):
+        text = (SCRIPTS / "zbx_reports.py").read_text()
+        hint = text[text.index('section("Agents older than the server"'):]
+        hint = hint[:hint.index("\n    section(")]
+        self.assertIn("on Linux \"\n            \"`-e zabbix_agent_upgrade=true`", hint)
+        self.assertIn("on Windows a newer zabbix_agent_windows_version", hint)
+        self.assertNotIn("upgrades them", hint)
+        doc = (SCRIPTS.parent / "references/monitoring.md").read_text()
+        self.assertIn("- **Linux upgrade**:", doc)
+        self.assertIn("`--check -l <hosts> -e zabbix_agent_upgrade=true`", doc)
 
 
 class ReleaseUpgradeHintTests(unittest.TestCase):

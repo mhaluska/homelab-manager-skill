@@ -344,6 +344,12 @@ of `ansible.patch_serial`).
   (`zabbix_agent2.psk` next to the conf) is readable by SYSTEM and Administrators only and never an MSI property.
   `zabbix_agent2.exe -T` checks the config before the restart; afterwards the service and `agent.ping`. The
   service's start mode is set to `auto` (the MSI installs it as `delayed`), so the first `--diff` shows that change.
+- **Linux upgrade**: a routine run never upgrades an installed agent (`state: present`). Its Result line shows the
+  installed version and, for one below the `zabbix_agent_version` line, "installed X, below the Y line: run with
+  -e zabbix_agent_upgrade=true"; `zabbix_api.py report` "Agents older than the server" lists them too. Then
+  `--check -l <hosts> -e zabbix_agent_upgrade=true` ("would upgrade X → Y"), then the same without `--check`, one
+  group at a time; the flag takes the newest package of the line from the official repository, and the same run
+  configures and checks the agent. The report catches up when Zabbix polls `agent.version` again.
 - **Windows upgrade**: `zabbix_api.py report` "Agents older than the server" lists them, and so does the role's
   Result line for an agent below the server's line that it leaves alone (no pin). Raise or set the pinned
   version and checksum, then `--check -l <host>` ("would upgrade X → Y"), then that host in a maintenance window
