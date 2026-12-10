@@ -150,6 +150,11 @@ of per-item keys is one pattern (`security_audit_accept_sudo: [sudo-nopasswd-*]`
 It covers new accounts and hosts, shows which keys it accepted, is stale only once it matches nothing, and never
 accepts a high or critical finding — those need their exact key, a decision of their own. Typical accepts:
 Proxmox Datacenter Manager's `pve-root-token-pdm-admin`, a privileged container that serves NFS.
+An accept whose check didn't run this time (the Zabbix admin-token or server-health checks without that access, a
+Proxmox section the read-only token couldn't read, Proxmox or Zabbix data missing in a `--host` run) is listed as
+"not checked this run (kept)", never as stale. Keys of exclusive states don't make each other stale: accept
+`pve-firewall-off` and `pve-firewall-accept-in` (or node keys) together to cover either firewall state, likewise
+`zabbix-password-bypasses-sso`, `zabbix-no-mfa` and `zabbix-users-without-mfa`.
 
 ### Zabbix
 
