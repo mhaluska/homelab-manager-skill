@@ -308,7 +308,9 @@ def render_report(version: str, q: dict, cap: list[dict], r: dict, n_hosts: int)
     section("Hosts without an OS or device template", q["no_os_template"])
     section("Templates linked twice", q["duplicate_links"], "The template comes in through another one already.")
     section("Agents older than the server", q["old_agents"], count=old_agents_count(q), hint=
-            "They work, but miss newer item keys; the zabbix_agent2 role (zabbix-agent2.yml) upgrades them.")
+            "They work, but miss newer item keys. To upgrade with zabbix-agent2.yml: on Linux "
+            "`-e zabbix_agent_upgrade=true`, on Windows a newer zabbix_agent_windows_version and _sha256 pin "
+            "(--check first; references/monitoring.md \"Agent 2\").")
     section("Disabled managed hosts", q["disabled"])
     section("Decommissioned long enough to delete", q["decommissioned_due"],
             "Delete them with the user's yes: `status: absent` in zabbix/config.yaml, then plan and apply.")

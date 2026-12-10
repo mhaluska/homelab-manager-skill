@@ -64,7 +64,9 @@ zabbix_agent_extra: []
 
 # Replace other repo.zabbix.com repository definitions (another version's zabbix.list / [zabbix] section).
 zabbix_agent_replace_repos: true
-# true: upgrade an installed agent to the newest of its line (patching does this too); false: install only.
+# true: upgrade an installed agent to the newest of the zabbix_agent_version line (patching keeps it current within
+# its line); false: install only. An agent below the line is left as it is and the Result line says so, with this
+# flag as the step (--check with it: "would upgrade X → Y").
 zabbix_agent_upgrade: false
 zabbix_agent_port: 10050
 zabbix_agent_firewall: true   # open the port when firewalld or ufw is active

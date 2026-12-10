@@ -47,6 +47,21 @@
           'main': not known or (zbx_pkgs['zabbix-agent2'] | default(''))[1:2] == 'i',
           'classic': not known or (zbx_pkgs['zabbix-agent'] | default(''))[1:2] == 'i'} }}
 
+# The installed Agent 2 version (third field of linux.yml's package query) and whether it is below the
+# zabbix_agent_version line: a run without -e zabbix_agent_upgrade=true leaves it as it is (GitHub issue #340).
+- name: Installed Agent 2 version
+  ansible.builtin.set_fact:
+    zbx_agent2_have: >-
+      {{ ((zbx_pkg_state.stdout_lines | default([]) | select('match', '^zabbix-agent2\s') | list + [''])[0].split()[2]
+          | default('') | regex_search('\d+\.\d+\.\d+') or '')
+         if zbx_installed.main | bool and zbx_pkg_state.stdout is defined else '' }}
+
+- name: Below the configured line?
+  ansible.builtin.set_fact:
+    zbx_agent2_below: >-
+      {{ (zbx_agent2_have | length > 0 and zabbix_agent_version is match('^\d+\.\d+$')
+          and (zbx_agent2_have | regex_search('^\d+\.\d+')) is version(zabbix_agent_version, '<')) | bool }}
+
 - name: Which configuration counts
   ansible.builtin.set_fact:
     zbx_sources: >-

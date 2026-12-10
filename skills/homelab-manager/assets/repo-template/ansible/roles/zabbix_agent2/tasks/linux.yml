@@ -56,11 +56,13 @@
   check_mode: false
   when: "'ufw.service' in ansible_facts.services"
 
+# name, status and version: zabbix-agent2 ii 1:7.0.5-1+debian12 (the version tells settings.yml whether the agent is
+# below the zabbix_agent_version line: GitHub issue #340)
 - name: Agent packages (installed, or removed with their config left)
   ansible.builtin.shell: >-
-    {% if ansible_facts.os_family == 'Debian' %}dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n'
-    zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' 2>/dev/null || true{% else %}rpm -qa --qf '%{NAME} ii\n'
-    zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' || true{% endif %}
+    {% if ansible_facts.os_family == 'Debian' %}dpkg-query -W -f='${Package} ${db:Status-Abbrev} ${Version}\n'
+    zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' 2>/dev/null || true{% else %}rpm -qa --qf '%{NAME} ii
+    %{VERSION}\n' zabbix-agent zabbix-agent2 'zabbix-agent2-plugin-*' || true{% endif %}
   register: zbx_pkg_state
   changed_when: false
   check_mode: false
@@ -80,11 +82,24 @@
   ansible.builtin.package:
     name: zabbix-agent2
     state: "{{ 'latest' if zabbix_agent_upgrade | bool else 'present' }}"
-    update_cache: "{{ true if (zbx_repo.changed | default(false) | bool) and ansible_facts.os_family == 'Debian' else omit }}"
+    update_cache: >-
+      {{ true if (zbx_repo.changed | default(false) | bool or zabbix_agent_upgrade | bool)
+         and ansible_facts.os_family == 'Debian' else omit }}
   register: zbx_pkg
   # check mode adds no repository, so a host without Agent 2 can't resolve the package: the next step says what
   # would be installed
   when: not (ansible_check_mode and not zbx_installed.main | bool)
+
+# after an install or upgrade: the version the Result line shows (registered under another name: zbx_pkg_state is
+# what the run started with)
+- name: Agent 2 version now
+  ansible.builtin.shell: >-
+    {% if ansible_facts.os_family == 'Debian' %}dpkg-query -W -f='${Version}' zabbix-agent2{% else %}rpm -q --qf
+    '%{VERSION}' zabbix-agent2{% endif %}
+  register: zbx_pkg_now
+  changed_when: false
+  failed_when: false
+  when: zbx_pkg is changed and not ansible_check_mode
 
 - name: Installed?
   ansible.builtin.stat:
@@ -248,10 +263,19 @@
       ansible.builtin.include_tasks: health.yml
       when: zbx_agent2_runs | bool and not zbx_classic_running and not ansible_check_mode
 
+# the installed version, and a step when it is below the zabbix_agent_version line (GitHub issue #340)
+- name: Agent 2 version for the Result line
+  ansible.builtin.set_fact:
+    zbx_agent2_now: >-
+      {{ (zbx_pkg_now.stdout | default('') | regex_search('\d+\.\d+\.\d+') or zbx_agent2_have)
+         if zbx_pkg_now.stdout is defined else zbx_agent2_have }}
+
 - name: Result
   ansible.builtin.debug:
     msg: >-
-      {{ inventory_hostname }}: zabbix-agent2 {{ zabbix_agent_version }} line, Hostname={{ zbx_hostname }},
+      {{ inventory_hostname }}: zabbix-agent2 {{ (zbx_agent2_have ~ ' → ' ~ zbx_agent2_now)
+      if zbx_agent2_have and zbx_agent2_now != zbx_agent2_have else (zbx_agent2_now or '(not installed)') }}
+      ({{ zabbix_agent_version }} line), Hostname={{ zbx_hostname }},
       Server={{ zbx_server or '(none: active checks only)' }}, ServerActive={{ zbx_server_active or '(none: passive
       checks only)' }}, HostMetadata={{ zbx_metadata or '(none)' }}{{ ', PSK' if zabbix_agent_psk_secret else '' }}
       {{- (' (was ' ~ zbx_metadata_have ~ ': autoregistration runs again for this host)')
@@ -264,6 +288,15 @@
       {{- ('; settings not read from ' ~ zbx_leftover | join(', ') ~ ' (its agent is not installed: a leftover file)')
           if zbx_leftover else '' }}
       {{- (', ' ~ zbx_userparams | length ~ ' UserParameters carried over') if zbx_userparams else '' }}
+      {{- ('; installed ' ~ zbx_agent2_have ~ ', below the ' ~ zabbix_agent_version ~ ' line: run with'
+           ' -e zabbix_agent_upgrade=true (references/monitoring.md "Agent 2")')
+          if zbx_agent2_below | bool and not zabbix_agent_upgrade | bool else '' }}
+      {{- ('; would upgrade ' ~ zbx_agent2_have ~ ' → ' ~ zabbix_agent_version)
+          if zbx_agent2_below | bool and zabbix_agent_upgrade | bool and ansible_check_mode else '' }}
+      {{- ('; still below the ' ~ zabbix_agent_version ~ ' line after the upgrade: check the Zabbix repository on'
+           ' the host') if zbx_agent2_below | bool and zabbix_agent_upgrade | bool and not ansible_check_mode
+           and (zbx_agent2_now | regex_search('^\d+\.\d+') or '0.0') is version(zabbix_agent_version, '<')
+          else '' }}
       {{- ('; classic agent still runs: -e zabbix_agent_migrate=true switches to Agent 2')
           if zbx_classic_running and not zabbix_agent_migrate | bool else '' }}
       {{- ('; not carried over from the classic agent (decide, then set zabbix_agent_extra): '
