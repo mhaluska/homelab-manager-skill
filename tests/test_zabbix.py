@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1278,6 +1279,61 @@ class TemplateTests(unittest.TestCase):
                                            "items": {"added": [{}, {}], "removed": [{}]}}]}}
         self.assertEqual(zbx_templates.summarize(diff), ["/templates: 1 updated",
                                                          "/templates/Linux by Zabbix agent/items: 2 added, 1 removed"])
+
+
+class AgentMsiTests(unittest.TestCase):
+    """zabbix_api.py agent-msi: the newest Windows Agent 2 MSI of a line and its SHA-256 from the download page's
+    embedded agent list (GitHub issue #334)."""
+
+    @staticmethod
+    def row(rel, sha, **kw):
+        line = rel.rsplit(".", 1)[0]
+        return {"version": f"{line} LTS", "release": rel, "os": "Windows", "osVersion": "11, 10", "hardware": "amd64",
+                "encryption": "OpenSSL", "static": False, "package": "MSI", "type": "agent2", "sha256": sha,
+                "url": f"{line}/{rel}/zabbix_agent2-{rel}-windows-amd64-openssl.msi", **kw}
+
+    def page(self, rows):
+        import html
+        return f'<div><download-agents-filter class="x" :agents="{html.escape(json.dumps(rows))}"></div>'
+
+    def test_newest_release_of_the_line(self):
+        a, b, c = "a" * 64, "B" * 64, "c" * 64
+        rows = [self.row("8.0.2", a), self.row("8.0.10", b), self.row("8.0.10", b, osVersion="Server 2016 +"),
+                self.row("8.2.0", c), self.row("8.0.11", c, encryption="No encryption"),
+                self.row("8.0.12", c, type="agent"), self.row("8.0.13", c, url="8.0/x.msi"),
+                self.row("8.0.14", c, hardware="i386"), self.row("8.0.15", c, package="ZIP")]
+        msi = zbx_templates.latest_agent_msi(zbx_templates.agent_msi_rows(self.page(rows)), "8.0")
+        self.assertEqual(msi, {"release": "8.0.10", "sha256": "b" * 64, "url": "https://cdn.zabbix.com/zabbix/binaries"
+                               "/stable/8.0/8.0.10/zabbix_agent2-8.0.10-windows-amd64-openssl.msi"})
+
+    def test_unclear_data_stops(self):
+        with self.assertRaises(zbxlib.ZabbixError):
+            zbx_templates.agent_msi_rows("<html>rendered by a script</html>")
+        with self.assertRaises(zbxlib.ZabbixError):      # two checksums for one release
+            zbx_templates.latest_agent_msi([self.row("8.0.1", "a" * 64), self.row("8.0.1", "b" * 64)], "8.0")
+        with self.assertRaises(zbxlib.ZabbixError):      # no release of that line
+            zbx_templates.latest_agent_msi([self.row("7.4.6", "a" * 64)], "8.0")
+
+    def test_line_from_the_config_or_discovery(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "discovery").mkdir()
+        (tmp / "discovery/zabbix.json").write_text(json.dumps({"version": "8.0.0"}))
+        page = self.page([self.row("8.0.3", "d" * 64), self.row("7.4.6", "e" * 64)])
+        resp = unittest.mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = page.encode()
+        args = type("A", (), {"line": None})
+        with unittest.mock.patch.object(zbx_templates.urllib.request, "urlopen", return_value=resp) as op, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(zbx_templates.cmd_agent_msi(args, {"_root": str(tmp)}), 0)
+            args.line = "7.4"
+            zbx_templates.cmd_agent_msi(args, {"_root": str(tmp)})
+        self.assertEqual(op.call_args.args[0].full_url, "https://www.zabbix.com/download_agents")
+        self.assertIn('zabbix_agent_windows_version: "8.0.3"\n  zabbix_agent_windows_sha256: "' + "d" * 64, out.getvalue())
+        self.assertIn('zabbix_agent_windows_version: "7.4.6"', out.getvalue())
+        args.line = None
+        with self.assertRaises(hmlib.ConfigError):
+            zbx_templates.cmd_agent_msi(args, {"_root": str(tmp / "none")})
 
 
 class GapTests(unittest.TestCase):

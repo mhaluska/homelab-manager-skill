@@ -11,6 +11,7 @@ Read-only (token zabbix-ro):
     zabbix_api.py report [--no-write]            # monitoring quality and disk-full forecasts → discovery/zabbix-report.md
     zabbix_api.py templates [--upstream]         # templates in use, vendor versions (--upstream: newer official ones)
     zabbix_api.py template-export <name…> [--out F] [--force]   # own templates as one importable file (#310)
+    zabbix_api.py agent-msi [--line 8.0]         # newest Windows Agent 2 MSI + SHA-256 to pin (no token; #334)
     zabbix_api.py propose [--host H…]            # draft zabbix/config.yaml entries for unmonitored inventory hosts
     zabbix_api.py init-config [--dry-run]        # write zabbix/config.yaml from what the server has now
                   [--with KINDS|all] [--admin]   # also objects.<kind> (dashboards, maps, items …; #247)

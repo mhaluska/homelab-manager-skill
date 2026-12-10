@@ -958,7 +958,8 @@ class GuardConfigTests(unittest.TestCase):
                     f"{r} templates", f"{w} template-import zabbix/templates/a.yaml --compare", f"{r} export",
                     f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example",
                     f"{r} template-export 'Home Linux'",   # a read into zabbix/templates/ (GitHub issue #310)
-                    f"{r} template-export 'A' 'B' --out zabbix/templates/ab.yaml --force"):
+                    f"{r} template-export 'A' 'B' --out zabbix/templates/ab.yaml --force",
+                    "python3 /p/zabbix_api.py agent-msi", "python3 /p/zabbix_api.py agent-msi --line 8.0"):   # #334
             self.assertIsNone(self.d(cmd), cmd)
 
     def test_opnsense_writes_ask(self):  # GitHub issue #235
