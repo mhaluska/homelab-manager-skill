@@ -272,7 +272,8 @@ def capacity(c: zbxlib.Client, s: dict, r: dict, now: int) -> list[dict]:
 
 def old_agents_count(q: dict) -> str:
     """Old agents counted by host: q["old_agents"] has one line per agent version (GitHub issue #339)."""
-    return f"{q.get('old_agent_hosts', 0)} host(s) on {len(q['old_agents'])} version(s)"
+    n = q.get("old_agent_hosts", 0)
+    return f"{n} host(s) on {len(q['old_agents'])} version(s)" if n else "0"
 
 
 def render_report(version: str, q: dict, cap: list[dict], r: dict, n_hosts: int) -> str:
@@ -335,7 +336,8 @@ def cmd_report(a, cfg) -> int:
     print(f"Zabbix report: {len(cap)} file system(s) filling up, {len(q['silent'])} agent(s) not available, "
           f"{sum(len(v) for v in q['unsupported'].values())} unsupported item(s) on {len(q['unsupported'])} host(s), "
           f"{len(q['flapping'])} flapping trigger(s), {len(q['no_os_template'])} host(s) without an OS template, "
-          f"{q['old_agent_hosts']} old agent(s) on {len(q['old_agents'])} version(s), "
+          f"{q['old_agent_hosts']} old agent(s)" + (f" on {len(q['old_agents'])} version(s)" if q['old_agent_hosts'] else "")
+          + ", "
           f"{len(q['decommissioned_due'])} decommissioned host(s) due for deletion.")
     if a.no_write:
         print(text)

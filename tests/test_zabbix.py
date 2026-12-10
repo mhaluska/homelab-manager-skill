@@ -1104,6 +1104,8 @@ class ReportTests(unittest.TestCase):
         text = zbx_reports.render_report("8.0.0", q, [], r, 4)
         self.assertIn("## Agents older than the server (3 host(s) on 2 version(s))", text)
         self.assertIn("## Disabled managed hosts (0)", text)                  # one-line-per-host sections unchanged
+        none = dict(q, old_agents=[], old_agent_hosts=0)
+        self.assertIn("## Agents older than the server (0)", zbx_reports.render_report("8.0.0", none, [], r, 4))
         cfg = {"_root": "/nonexistent"}
         with unittest.mock.patch.object(zbx_reports.zbxlib, "connect", return_value=c), \
                 unittest.mock.patch.object(zbx_reports, "scope_ids", return_value=s), \
