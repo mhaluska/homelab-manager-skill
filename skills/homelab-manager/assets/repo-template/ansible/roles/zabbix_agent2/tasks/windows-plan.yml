@@ -1,0 +1,45 @@
+# What windows.yml does with the MSI on this host, from what it read (zbx_win_exe_stat: zabbix_agent2.exe exists;
+# zbx_win_v: its -V output). It touches nothing on the host.
+# The pin (zabbix_agent_windows_version + zabbix_agent_windows_sha256) is needed only to install or upgrade: with
+# neither set, an installed Agent 2 is configured (drop-in, PSK, -T, restart, agent.ping) and its MSI left alone; one
+# older than the server's line (zabbix_agent_version) is reported with the step to upgrade it (GitHub issue #334).
+- name: The installed version and the pin
+  ansible.builtin.set_fact:
+    zbx_win_have: >-
+      {{ zbx_win_v.stdout | default('') | regex_search('\d+\.\d+\.\d+') or '' }}
+    zbx_win_pinned: >-
+      {{ (zabbix_agent_windows_version | default('', true) | string | trim
+          ~ zabbix_agent_windows_sha256 | default('', true) | string | trim) | length > 0 }}
+
+# with no agent a pin is required; a pin that is set (both, or only one of them) must be complete and valid
+- name: A version and its checksum are set
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_windows_version | string is match('^\d+\.\d+\.\d+$')
+      - (zabbix_agent_windows_version | string).startswith(zabbix_agent_version ~ '.')
+      - zabbix_agent_windows_sha256 | string is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      {{ inventory_hostname }}: set zabbix_agent_windows_version (a full {{ zabbix_agent_version }}.x version) and
+      zabbix_agent_windows_sha256 (the MSI's SHA-256 from https://www.zabbix.com/download_agents) for Windows
+      hosts (group_vars/windows.yml; `zabbix_api.py agent-msi` prints the newest, to confirm). Nothing was installed.
+      {{- ' Or leave both unset: the installed agent is then configured and its MSI left alone.'
+          if zbx_win_exe_stat.stat.exists else '' }}
+  when: zbx_win_pinned | bool or not zbx_win_exe_stat.stat.exists
+
+- name: Install, upgrade or keep
+  ansible.builtin.set_fact:
+    zbx_win_action: >-
+      {{ 'install' if not zbx_win_exe_stat.stat.exists
+         else 'unknown' if not zbx_win_have
+         else 'configure' if not zbx_win_pinned | bool
+         else 'upgrade' if zbx_win_have is version(zabbix_agent_windows_version, '<')
+         else 'newer' if zbx_win_have is version(zabbix_agent_windows_version, '>')
+         else 'current' }}
+    # an agent of an older line than the server's that this run leaves as it is
+    zbx_win_outdated: >-
+      {%- set line = zbx_win_have | regex_search('^\d+\.\d+') or '' -%}
+      {{ ('older than the server (' ~ zabbix_agent_version ~ '): to upgrade it, set zabbix_agent_windows_version and'
+          ' zabbix_agent_windows_sha256 in group_vars/windows.yml (references/monitoring.md "Agent 2")')
+         if line and zabbix_agent_version is match('^\d+\.\d+$') and line is version(zabbix_agent_version, '<')
+            and not (zbx_win_pinned | bool and zbx_win_have is version(zabbix_agent_windows_version, '<'))
+         else '' }}

@@ -7,6 +7,7 @@
     zabbix_api.py template-import <file.yaml> [--admin]            # export first (rollback), then import (rw token;
                                                                    # --admin only for a template group not there yet;
                                                                    # --allow-removals when it drops triggers, items …)
+    zabbix_api.py agent-msi [--line 8.0]       # newest Windows Agent 2 MSI and its SHA-256 to pin (read-only, #334)
 
 Official templates come only from the zabbix/zabbix repository on GitHub, branch release/<server major.minor>:
 --upstream and template-fetch are downloads, so the guard asks first. A downloaded file is data: it is read with
@@ -14,6 +15,7 @@ yq, never run. Import is refused for a template or template group outside zabbix
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import time
@@ -358,6 +360,74 @@ def cmd_template_import(a, cfg) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- Windows Agent 2 MSI (GitHub issue #334)
+
+AGENTS_PAGE = "https://www.zabbix.com/download_agents"
+MSI_NAME = "zabbix_agent2-{rel}-windows-amd64-openssl.msi"
+
+
+def agent_msi_rows(page: str) -> list[dict]:
+    """The agent builds the download page lists: a JSON array in its `:agents` attribute (HTML-escaped), the data its
+    script renders (the checksums are not in the page's visible text)."""
+    m = re.search(r'\s:agents="([^"]*)"', page)
+    if not m:
+        raise zbxlib.ZabbixError(f"{AGENTS_PAGE}: no agent list found (the page changed): read the version and "
+                                 "SHA-256 there in a browser")
+    try:
+        rows = json.loads(html.unescape(m.group(1)))
+    except ValueError:
+        raise zbxlib.ZabbixError(f"{AGENTS_PAGE}: the agent list is not JSON (the page changed)") from None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def latest_agent_msi(rows: list[dict], line: str) -> dict:
+    """The newest release of a line (e.g. 8.0) as the zabbix_agent2 role installs it: Agent 2, MSI, amd64, OpenSSL,
+    at the cdn.zabbix.com path the role builds, with one SHA-256 across the page's rows for it (one per edition)."""
+    rel_re = re.compile(rf"{re.escape(line)}\.(\d+)")
+    found: dict[str, set[str]] = {}
+    for r in rows:
+        rel = str(r.get("release") or "")
+        if (r.get("os"), r.get("type"), r.get("package"), r.get("hardware"), r.get("encryption")) != \
+                ("Windows", "agent2", "MSI", "amd64", "OpenSSL") or not rel_re.fullmatch(rel) \
+                or str(r.get("url") or "") != f"{line}/{rel}/{MSI_NAME.format(rel=rel)}":
+            continue
+        sha = str(r.get("sha256") or "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", sha):
+            found.setdefault(rel, set()).add(sha)
+    if not found:
+        raise zbxlib.ZabbixError(f"{AGENTS_PAGE} lists no Agent 2 MSI (amd64, OpenSSL) of {line}")
+    rel = max(found, key=lambda v: int(rel_re.fullmatch(v).group(1)))
+    if len(found[rel]) != 1:
+        raise zbxlib.ZabbixError(f"{AGENTS_PAGE} gives {rel} different SHA-256 values: read it there in a browser")
+    return {"release": rel, "sha256": next(iter(found[rel])),
+            "url": f"https://cdn.zabbix.com/zabbix/binaries/stable/{line}/{rel}/{MSI_NAME.format(rel=rel)}"}
+
+
+def cmd_agent_msi(a, cfg) -> int:
+    """Read-only: the newest Windows Agent 2 MSI of the agent line and its SHA-256, for the user to confirm and pin in
+    group_vars/windows.yml. Only the download page is read; nothing is written."""
+    line = a.line or str(((cfg.get("zabbix") or {}).get("agent") or {}).get("version") or "")
+    if not line:
+        m = re.match(r"\d+\.\d+", str((zbxlib.load_discovery(cfg["_root"]) or {}).get("version") or ""))
+        line = m.group(0) if m else ""
+    if not re.fullmatch(r"\d+\.\d+", line):
+        raise hmlib.ConfigError("which agent line? Set zabbix.agent.version, run `zabbix_api.py discover` (the "
+                                "server's version), or pass --line 8.0")
+    req = urllib.request.Request(AGENTS_PAGE, headers={"User-Agent": "homelab-manager"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            page = r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        raise zbxlib.ZabbixError(f"{AGENTS_PAGE} not reachable ({getattr(e, 'reason', e)})") from None
+    msi = latest_agent_msi(agent_msi_rows(page), line)
+    print(f"Newest Zabbix Agent 2 MSI of {line} (amd64, OpenSSL), from {AGENTS_PAGE}:\n"
+          f"  {msi['url']}\n"
+          f"Confirm it on that page, then in group_vars/windows.yml:\n"
+          f"  zabbix_agent_windows_version: \"{msi['release']}\"\n"
+          f"  zabbix_agent_windows_sha256: \"{msi['sha256']}\"")
+    return 0
+
+
 def add_parsers(sub):
     p = sub.add_parser("templates")
     p.add_argument("--upstream", action="store_true")
@@ -378,7 +448,9 @@ def add_parsers(sub):
     p.add_argument("names", nargs="+")
     p.add_argument("--out", help="default: zabbix/templates/<template>.yaml (one template)")
     p.add_argument("--force", action="store_true", help="replace an existing file")
+    p = sub.add_parser("agent-msi")
+    p.add_argument("--line", help="agent line, e.g. 8.0 (default: zabbix.agent.version, else the server's)")
 
 
 HANDLERS = {"templates": cmd_templates, "template-fetch": cmd_template_fetch, "template-import": cmd_template_import,
-            "template-export": cmd_template_export}
+            "template-export": cmd_template_export, "agent-msi": cmd_agent_msi}

@@ -1809,6 +1809,8 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "template-import": Cmd(opts={"--compare": F, "--admin": F, "--keep-missing": F, "--allow-removals": F},
                                pos=_n(1), need=("--compare",)),
         "template-export": Cmd(opts={"--out": O, "--force": F}, pos=True),   # into zabbix/templates/ (#310)
+        # GitHub issue #334: reads the fixed zabbix.com download page and prints a version and SHA-256, writes nothing
+        "agent-msi": Cmd(opts={"--line": V}),
         # GitHub issues #244, #247 (generic reads: zabbix_api.py get only takes <object>.get methods)
         "get": Cmd(opts={"--params": V, "--admin": F, "--limit": V},
                    pos=lambda p: len(p) == 1 and re.fullmatch(r"[a-z]+\.get", p[0]) is not None),
@@ -2461,7 +2463,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "d541f63be1c9a47a0ce7080e431be60595a5f0c3644125a0618eeda039543643": "playbooks/tasks/win-reboot-pending.yml",
     "5ecdfef9cf347759e8624c905878abe485f9959299235f5a52cf50eee60090ce": "roles/zabbix_agent2/tasks/linux.yml",
     # one check_mode: false task, `zabbix_agent2.exe -V` (win_command, changed_when: false): the installed version
-    "357903003418f60aa15958f42b0b74d04e046b496c640fb7e045aabcecded95d": "roles/zabbix_agent2/tasks/windows.yml",
+    "c17fded9d3c5b58ca01f31bc614da0f226b1844c726146478f35d6dcc36e5ffb": "roles/zabbix_agent2/tasks/windows.yml",
 }
 # Shell scripts of check_mode: false tasks reviewed as reads, by the SHA-256 of the task's command text exactly as
 # written (Jinja included: its variables come from the repository's data, and -e can't set them, extra_vars_ok):
