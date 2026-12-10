@@ -384,7 +384,16 @@ class OverviewTests(unittest.TestCase):  # GitHub issue #87
              "compose_working_dir": "/share/web", "compose_config_files": ["/share/web/compose.yml"]}]}}))
         (d / "discovery/updates.json").write_text(json.dumps({"hosts": {
             "pve1": {"os": "Debian 13", "pending": 0, "collected_at": "2026-01-10T00:00:00"},
-            "web": {"os": "Rocky 9", "pending": 3, "collected_at": "2026-01-01T00:00:00"}}}))
+            "web": {"os": "Rocky 9", "pending": 3, "collected_at": "2026-01-01T00:00:00"},
+            # Windows (#335): named flags count; a stale Server Manager cache value alone and an older entry's
+            # unattributed reboot_pending don't
+            "win1": {"os": "Windows Server 2022", "pending": 0, "reboot_required": False, "reboot_pending": True,
+                     "reboot_pending_sources": ["cbs"], "reboot_pending_stale": [], "collected_at": "2026-01-10T00:00:00"},
+            "win2": {"os": "Windows Server 2022", "pending": 1, "reboot_required": False, "reboot_pending": False,
+                     "reboot_pending_sources": [], "reboot_pending_stale": ["server_manager_cache"],
+                     "collected_at": "2026-01-10T00:00:00"},
+            "win3": {"os": "Windows Server 2019", "pending": 0, "reboot_required": False, "reboot_pending": True,
+                     "collected_at": "2026-01-10T00:00:00"}}}))
         (d / "discovery/drift.md").write_text("# Drift report — 2026-01-02 03:04\n**Not managed by OpenTofu (2)** — x\n"
                                               "3 device(s) — add\n**Total findings: 2**\n")
         managed = {"pve1": {"ansible_host": "10.9.20.2", "_groups_all": ["linux", "proxmox_nodes"],
@@ -422,6 +431,11 @@ class OverviewTests(unittest.TestCase):  # GitHub issue #87
         self.assertIn("| pve1 | Debian 13 | – | 0 | – | – | 2026-01-10 | up to date |", health)
         self.assertIn("| web | Rocky 9 | – | 3 | – | – | 2026-01-01 (stale) | updates pending |", health)
         self.assertIn("Not checked yet (`check-updates.yml`): db, rtr1.", health)
+        self.assertIn("| win1 | Windows Server 2022 | – | 0 | – | yes | 2026-01-10 | updates pending |", health)
+        self.assertIn("| win2 | Windows Server 2022 | – | 1 | – | no (likely stale Server Manager cache) | 2026-01-10 "
+                      "| updates pending |", health)
+        self.assertNotIn("| win3 |", health)
+        self.assertIn("Updates: 2 of 5 checked hosts up to date", health)
         self.assertIn("Not covered by `check-updates.yml` (see Server hardware and Network devices and appliances): "
                       "bmc1, sw1, sw2.", health)
         self.assertIn("BMC health: bmc1 Critical (not OK: psu; bmc-info.yml records the cause).", health)

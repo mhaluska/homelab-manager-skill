@@ -2429,10 +2429,10 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 # tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
 # its new hash here (the test failure prints it).
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
-    "5b6502f7c4e8fd85037d96e44a8788d9f2f06e14a05ab2d73acaaddfab734c89": "playbooks/check-updates.yml",
+    "d57a2af078b2555aa2d7753d5534902e766dab70336c5a879b9a77329bd97913": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
     "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
-    "6c4cf5194e152a43c2311d06790ea4121781dde4f8cd07e249c9fb8d4a9e4968": "playbooks/patch-windows.yml",
+    "35902880d0b9ea7a431bbd2ac514d2bd618dd40f05ac1fd4f20f33adda6ea554": "playbooks/patch-windows.yml",
     "db35f7149681ce1e16b1a7b42d1ba88cca04f353f15a1a2352d99514a6a8cf27": "playbooks/qnap-containers.yml",
     "0ae69e596455a125597ea8d6818fe6ae4472b2dd64514d2e6631c3aaddf0c4e8": "playbooks/routeros-api-setup.yml",
     "f3e18c8458bdfdefae8b4695c3e6a4074bb347b914a6e19243e9caf5e9c808a4": "playbooks/routeros-command.yml",
@@ -2446,6 +2446,8 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
+    # win_shell reading four registry keys and LastBootUpTime (Get-ItemProperty, Test-Path, Get-CimInstance)
+    "d541f63be1c9a47a0ce7080e431be60595a5f0c3644125a0618eeda039543643": "playbooks/tasks/win-reboot-pending.yml",
     "5ecdfef9cf347759e8624c905878abe485f9959299235f5a52cf50eee60090ce": "roles/zabbix_agent2/tasks/linux.yml",
     # one check_mode: false task, `zabbix_agent2.exe -V` (win_command, changed_when: false): the installed version
     "357903003418f60aa15958f42b0b74d04e046b496c640fb7e045aabcecded95d": "roles/zabbix_agent2/tasks/windows.yml",

@@ -1216,10 +1216,12 @@ def update_findings(upd: dict | None, exposed: list[str] | None = None) -> list[
                     f"{n} security update{'s' if n > 1 else ''} pending (check-updates.yml, {when}): patch it "
                     "(patch-linux.yml)" + (f"; a port forward reaches it from any address ({'; '.join(exposed)})"
                                            if exposed else "")))
-    if upd.get("reboot_required"):
-        reasons = ", ".join(clean(str(r), 60) for r in upd.get("reboot_reasons") or [])
-        out.append(("reboot-required", "info", f"a reboot is pending ({reasons or 'reason unknown'}, {when}): the "
-                    "running kernel or libraries don't have the installed fixes yet"))
+    needed, why = hmlib.update_reboot(upd)
+    if needed:
+        reasons = ", ".join(clean(r, 60) for r in why)
+        out.append(("reboot-required", "info", f"a reboot is pending ({reasons or 'reason unknown'}, {when}): "
+                    + ("installed updates take effect only after it" if "reboot_pending_sources" in upd else
+                       "the running kernel or libraries don't have the installed fixes yet")))
     return out
 
 
