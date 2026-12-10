@@ -2461,7 +2461,8 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
     # win_shell reading four registry keys and LastBootUpTime (Get-ItemProperty, Test-Path, Get-CimInstance)
     "d541f63be1c9a47a0ce7080e431be60595a5f0c3644125a0618eeda039543643": "playbooks/tasks/win-reboot-pending.yml",
-    "5ecdfef9cf347759e8624c905878abe485f9959299235f5a52cf50eee60090ce": "roles/zabbix_agent2/tasks/linux.yml",
+    # two check_mode: false reads: `ufw status`, and the agent packages with their status and version (dpkg-query/rpm)
+    "b31d3806533897888137b4a7f445d698bdfb92b3d50d80e42299d28f0e0fc92d": "roles/zabbix_agent2/tasks/linux.yml",
     # one check_mode: false task, `zabbix_agent2.exe -V` (win_command, changed_when: false): the installed version
     "c17fded9d3c5b58ca01f31bc614da0f226b1844c726146478f35d6dcc36e5ffb": "roles/zabbix_agent2/tasks/windows.yml",
 }
