@@ -669,6 +669,36 @@ class StructureFindingTests(unittest.TestCase):  # GitHub issue #255
         old = [{k: v for k, v in u.items() if k != "last-logged-in"} for u in users]   # RouterOS 6: no last login
         self.assertEqual(self.keys({"users": old, "user": "auditor"}), {"full-user-partner": "low"})
 
+    def test_api_accounts_are_info(self):
+        """The skill's REST API users never logged in until routeros_api.py runs: info, not low (GitHub issue #341)."""
+        users = [{"name": "auditor", "group": "read", "last-logged-in": "2026-11-01 10:00:00", "_flags": ""},
+                 {"name": "homelab-ro", "group": "hm-api-read", "_flags": ""},
+                 {"name": "homelab-rw", "group": "hm-api-write", "_flags": ""},
+                 {"name": "spare", "group": "write", "_flags": ""}]
+        dev = {"errors": {}, "users": users, "user": "auditor"}
+        f = {k: (s, t) for k, s, t in self.ra.account_findings(dev)}
+        self.assertEqual({k: s for k, (s, _) in f.items()},
+                         {"never-logged-in-homelab-ro": "info", "never-logged-in-homelab-rw": "info",
+                          "never-logged-in-spare": "low"})
+        self.assertIn("skill API account (group `hm-api-write`), unused until `routeros_api.py apply` runs",
+                      f["never-logged-in-homelab-rw"][1])
+        self.assertIn("(group `hm-api-read`), unused until `routeros_api.py` reads", f["never-logged-in-homelab-ro"][1])
+        # renamed groups from the host's inventory vars replace the defaults; a template keeps the default
+        groups = self.ra.api_group_lists({"r1": {"ansible_host": "10.0.0.7", "routeros_api_rw_group": "api-rw",
+                                                 "routeros_api_ro_group": "{{ x }}"}})
+        self.assertEqual(groups, {"10.0.0.7": {"hm-api-read": "read", "api-rw": "write"}})
+        renamed = [*users[:2], {"name": "homelab-rw", "group": "api-rw", "_flags": ""},
+                   {"name": "old-rw", "group": "hm-api-write", "_flags": ""}]
+        self.assertEqual({k: s for k, s, _ in self.ra.account_findings({**dev, "users": renamed}, groups["10.0.0.7"])},
+                         {"never-logged-in-homelab-ro": "info", "never-logged-in-homelab-rw": "info",
+                          "never-logged-in-old-rw": "low"})
+        # through device_findings and the report: counted 0, the info line shown
+        d = {**dev, "host": "10.0.0.7", "reachable": True, "users": renamed[:3]}
+        self.assertEqual({x["key"]: x["severity"] for x in self.ra.device_findings(d, groups=groups["10.0.0.7"])
+                          if x["key"].startswith("never")},
+                         {"never-logged-in-homelab-ro": "info", "never-logged-in-homelab-rw": "info"})
+        self.assertIn("skill API account (group `api-rw`)", self.ra.report([d], groups=groups))
+
     def test_wireless_legacy_and_wifi(self):
         legacy = {"bridge_ports": [{"interface": "wlan1", "bridge": "bridge-home", "_flags": ""},
                                    {"interface": "wlan2", "bridge": "bridge-work", "_flags": ""}],
