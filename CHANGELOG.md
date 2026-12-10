@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.86.0 — 2026-12-10
 
 Windows hosts catch up with Linux: Zabbix agents get the PSK and follow the version you pin, and update checks and
 patching say exactly which updates are pending, installed or done elsewhere. Security audits stop calling accepts
