@@ -172,7 +172,7 @@ def upgrade_text(steps: list[str], notes: list[str], fixed: list[str], root: Pat
                               "(each needs the user's yes). After their yes run it without --dry-run, apply the accepted "
                               "suggestions, record each declined one with `upgrade_notes.py --decline ID`, run "
                               "--sync-managed once more (it records upgrades.reviewed only when none is left), resolve "
-                              "fixed issues with `issues.py fixed --apply`, and commit (`Update repo for homelab-manager`).")
+                              "fixed issues with `issues.py fixed --github --apply`, and commit (`Update repo for homelab-manager`).")
 
 
 def main() -> int:

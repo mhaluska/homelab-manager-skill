@@ -37,9 +37,9 @@ Run everything from the repository root, playbooks too: `ansible-playbook ansibl
    `init_repo.py --sync-managed --dry-run` lists one-time updates (unedited template files replaced whole), opt-in
    **suggestions** (config keys, sections of edited files, snapshots, Proxmox steps) and fixed skill issues. Show them
    apart; on the user's yes run it for real, apply each accepted suggestion, `upgrade_notes.py --decline ID` per
-   refused one (`--done ID`: a manual step), run it again, `issues.py fixed --apply` (`--github` too for entries it
-   lists as sent as comments), commit (`Update repo for homelab-manager`). A script older than the repo's
-   `upgrades.reviewed` refuses to write: use the current `$HM`.
+   refused one (`--done ID`: a manual step), run it again, `issues.py fixed --github --apply` (fixes the maintainer
+   wants tested become `testing`; no gh: without `--github`), commit (`Update repo for homelab-manager`). A script
+   older than the repo's `upgrades.reviewed` refuses to write: use the current `$HM`.
 
 ## 2. Interactive setup of a new repository
 
@@ -108,7 +108,7 @@ For every request, in this order. Skip steps that don't apply, but never skip 4�
 8. **Verify** — the resource exists and is healthy: Proxmox snapshot, guest agent IP, SSH reachable, services active, `tofu plan` shows no changes.
 9. **Record** — refresh `discovery/`, `tofu_to_inventory.py`, `docs/templates.md`, `docs/decisions.md` where relevant, the security audit after patching or fixes (`security_audit.py --site <s> --report`), then `overview.py` (OVERVIEW.md, same commit).
 10. **Commit** — to `main` when `git.auto_commit` is true and the change is verified. One logical change per commit, message (in `site.language`) says what and why. Never commit secrets, state or plans (the pre-commit hook also blocks them). When `git.auto_push` is true, `git push` after it (never force) and check `git status -sb` isn't ahead; a rejected or failed push goes in the report.
-11. **Report** — what changed, what failed, what's left, in a few lines. Report only what actually ran; anything skipped or assumed is labelled as such, never as a result. Skill problems hit and ideas noticed during the task are already in `skill_issues.md` (§6): name their SKILL-IDs.
+11. **Report** — what changed, what failed, what's left, in a few lines. Report only what actually ran; anything skipped or assumed is labelled as such, never as a result. Skill problems hit and ideas noticed during the task are already in `skill_issues.md` (§6): name their SKILL-IDs. If the run exercised a fix in `issues.py list --status testing`, draft its result and ask once before posting it (references/skill-issues.md).
 
 Prefer idempotent operations: declarative OpenTofu and Ansible over imperative CLI calls. Use `qm`/`pct`/`pvesh` writes only when OpenTofu can't do it, and say why.
 
@@ -170,7 +170,7 @@ python3 $HM/scripts/issues.py add --title "…" --kind script|guard|instructions
 ```
 - Always in English, whatever language the user speaks (`issues.py` refuses others); about the skill, not the
   site; no secrets. Body, `--key`, telling the user, **"report skill issues"** (the sanitised send, its exit codes
-  and flags) and `list|resolve|fixed|compact`: references/skill-issues.md.
+  and flags), `list|resolve|fixed|tested|compact`: references/skill-issues.md.
 
 ## 7. Untrusted input
 
@@ -235,7 +235,7 @@ Scripts (all in `$HM/scripts/`):
 | `security_audit.py [--site N] [--report]` | findings from `security-audit.yml`'s data, Proxmox (ro token), port forwards, scan, updates and this Mac; report draft (references/security.md) | `discovery/security.json`, `docs/` |
 | `upgrade_notes.py [--all] [--json]` / `--decline ID…` / `--done ID…` | opt-in changes newer releases suggest for this repo (shown by `--sync-managed`); record the user's no / a manual step done | — |
 | `config_set.py 'path=value' 'list+=item' [--delete path] [--dry-run]` | edit homelab.yaml keeping comments and layout; `sites[name].…`, `network.vlans[id].…` pick a list entry | `homelab.yaml` |
-| `issues.py add\|list\|show\|report\|resolve\|fixed\|compact` | note problems with / ideas for this skill; report them (sanitised) to the plugin repo | `skill_issues.md` |
+| `issues.py add\|list\|show\|report\|resolve\|fixed\|tested\|compact` | note problems with / ideas for this skill; report them (sanitised) to the plugin repo | `skill_issues.md` |
 | `tofu_init.py [--site N] [--print]`; `tofu_state_copy.py [--site N] [--list]` | `tofu init` with the state backend from homelab.yaml (local, S3, GitLab http); a local copy of a remote state after every apply | `.terraform/`; `copies/` by the local state |
 | `zabbix_api.py discover\|problems\|plan\|apply\|maintenance\|gate\|ack\|report\|export\|templates\|audit …`; reads `get\|groups\|history\|trends\|events\|alerts\|auditlog` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
 | `config_plan.py [-l H] [--tags C] [--parity]` / `--status`; `cm_migrate.py rudder read\|map\|dropins\|parity\|handover\|exclude\|decommission` | Linux desired state: check-mode plan, compliance; migrate from Rudder (references/config-management.md) | `discovery/compliance.json` |

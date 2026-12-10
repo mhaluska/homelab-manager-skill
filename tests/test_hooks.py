@@ -81,6 +81,11 @@ class SkillProblemHookTests(unittest.TestCase):
         msg = self.hook(refused)
         self.assertIn("refused the entry, it did not fail", msg)
         self.assertNotIn("itself failed", msg)
+        refused = self.payload("python3 $HM/scripts/issues.py tested SKILL-001 --ok --note x", event="PostToolUseFailure",
+                               stderr="Not posted — SKILL-001 is reported, not testing: …", error="Exit code 2")
+        msg = self.hook(refused)   # GitHub #337
+        self.assertIn("refused the test result, it did not fail", msg)
+        self.assertNotIn("itself failed", msg)
         failed = self.payload("python3 $HM/scripts/issues.py report", event="PostToolUseFailure",
                               stderr="gh issue list failed: HTTP 502", error="Exit code 1")
         self.assertIn("issues.py itself failed", self.hook(failed))

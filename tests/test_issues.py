@@ -848,6 +848,245 @@ if sys.argv[1:3] == ["issue", "view"]:
         self.assertEqual(self.m.find(self.m.load(self.path), "SKILL-005")["last_seen_version"], have)
 
 
+FAKE_GH_TESTING = """#!/usr/bin/env python3
+import json, os, sys
+st = json.loads(os.environ.get("FAKE_GH_STATE") or "{}")
+with open(os.environ["FAKE_GH_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:] + ([sys.stdin.read()] if sys.argv[1:3] == ["issue", "comment"] else [])) + "\\n")
+a = sys.argv[1:]
+if a[:2] == ["issue", "list"] and "closed" in a:
+    print(json.dumps([{"number": int(n), "stateReason": r} for n, r in st.get("closed", {}).items()]))
+elif a[:2] == ["issue", "list"] and "status:needs-testing" in a:
+    print(json.dumps([{"number": n, "state": "OPEN", "labels": [{"name": "status:needs-testing"}]}
+                      for n in st.get("needs_testing", [])]))
+elif a[:2] == ["issue", "view"] and a[-1] == "state":
+    print(json.dumps({"state": st.get("state", {}).get(a[2], "OPEN")}))
+elif a[:2] == ["issue", "view"]:
+    print(json.dumps({"comments": []}))
+elif a[:2] == ["issue", "comment"]:
+    print("https://github.com/o/r/issues/%s#issuecomment-555" % a[2])
+"""
+
+
+class TestingStateTests(unittest.TestCase):
+    """GitHub #337: a fix the maintainer asks to test (open, status:needs-testing) becomes `testing` locally, and
+    `tested` drafts the result, posting it only with --post."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        run("init_repo.py", str(self.d), "--components", "ansible", cwd=self.d)
+        sys.path.insert(0, str(SCRIPTS))
+        import issues
+        self.m = issues
+        for t in ("guard splits commands inside quotes", "drift crash", "never reported"):
+            run("issues.py", "add", "--title", t, "--kind", "guard", cwd=self.d)
+        self.path = self.d / "skill_issues.md"
+        items = issues.load(self.path)
+        for i, num in zip(items[:2], (9, 4242)):   # the real CHANGELOG links #9 in 0.11.0, never #4242
+            i.update(status="reported", github_number=num, github_url=f"https://github.com/o/r/issues/{num}",
+                     plugin_version="0.10.0", github_opened=True)
+        issues.save(self.path, items)
+        fake = self.d / "fake-gh"
+        fake.write_text(FAKE_GH_TESTING)
+        fake.chmod(0o755)
+        self.log = self.d / "gh.log"
+        self.env = {**os.environ, "HM_GH": str(fake), "HM_ISSUES_REPO": "o/r", "FAKE_GH_LOG": str(self.log),
+                    "FAKE_GH_STATE": json.dumps({"needs_testing": [9, 4242]})}
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def issues(self, *args, state=None):
+        env = {**self.env, **({"FAKE_GH_STATE": json.dumps(state)} if state is not None else {})}
+        return subprocess.run([sys.executable, str(SCRIPTS / "issues.py"), *args], cwd=self.d, capture_output=True,
+                              text=True, env=env)
+
+    def entry(self, ident):
+        return self.m.find(self.m.load(self.path), ident)
+
+    def posts(self):
+        calls = [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [c for c in calls if c[:2] == ["issue", "comment"]]
+
+    def make_testing(self):
+        r = self.issues("fixed", "--github", "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def test_fixed_github_marks_testing_not_resolved(self):
+        dry = self.issues("fixed", "--github")
+        self.assertIn("SKILL-001  #9 testing", dry.stdout)
+        self.assertIn("--apply marks them `testing`", dry.stdout)
+        self.assertNotIn("SKILL-002", dry.stdout)                    # #4242: no release credits it
+        self.assertEqual(self.entry("SKILL-001")["status"], "reported")
+        r = self.make_testing()
+        self.assertIn("1 marked testing", r.stdout)
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "testing")
+        self.assertNotIn("resolved", i)
+        self.assertEqual(i["testing"]["release"], "0.11.0")
+        self.assertIn("the guard split commands", i["testing"]["changelog"])
+        self.assertNotIn("](", i["testing"]["changelog"])           # the issue link is dropped
+        # again: stays testing while the issue is open, even once the label is gone
+        r = self.issues("fixed", "--github", "--apply", state={})
+        self.assertIn("SKILL-001  #9 already testing", r.stdout)
+        self.assertEqual(self.entry("SKILL-001")["status"], "testing")
+        # without --github: left alone, never resolved untested
+        r = self.issues("fixed", "--apply")
+        self.assertNotIn("SKILL-001", r.stdout)
+        self.assertEqual(self.entry("SKILL-001")["status"], "testing")
+        # the issue closed (the maintainer verified it elsewhere): resolved as before
+        r = self.issues("fixed", "--github", "--apply", state={"closed": {"9": "COMPLETED"}})
+        self.assertIn("Resolved 1 entry", r.stdout)
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "resolved")
+        self.assertNotIn("testing", i)
+
+    def test_without_label_or_github_behaviour_unchanged(self):
+        r = self.issues("fixed", "--github", "--apply", state={})
+        self.assertIn("Resolved 1 entry", r.stdout)
+        self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
+        self.m.save(self.path, [{**i, "status": "reported"} if i["id"] == "SKILL-001" else i
+                                for i in self.m.load(self.path)])
+        r = self.issues("fixed", "--apply")
+        self.assertIn("Resolved 1 entry", r.stdout)
+        self.assertIn("`fixed --github --apply` marks those `testing`", r.stdout)
+
+    def test_exercise_names_and_bullet(self):
+        self.assertEqual(self.m.exercise_names("`patch-windows.yml --check` and `group_vars/windows.yml`, "
+                                               "`ssh_probe.py`, `health_services`, `playbooks/x.yml`",
+                                               "patch-windows.yml result is wrong; drift_report.py too"),
+                         ["patch-windows.yml", "ssh_probe.py", "playbooks/x.yml", "drift_report.py"])
+        cl = self.d / "CHANGELOG.md"
+        u = "https://github.com/o/r/issues"
+        cl.write_text(f"# Changelog\n\n## 1.2.0 — x\n\n### Fixed\n- **Patch result.** `patch.yml` lists it.\n"
+                      f"  ([#5]({u}/5))\n- **Other.** `other.py` ([#6]({u}/6))\n- **Comment.** `c.sh` "
+                      f"([#7]({u}/7#issuecomment-3))\n\n## 1.1.0 — x\n- **Old.** `old.yml` ([#5]({u}/5))\n")
+        self.assertEqual(self.m.changelog_bullet("1.2.0", {"github_number": 5}, cl), "Patch result. `patch.yml` lists it.")
+        self.assertEqual(self.m.changelog_bullet("1.2.0", {"github_number": 7}, cl), "")   # only its comment's report
+        self.assertEqual(self.m.changelog_bullet("1.2.0", {"github_number": 7,
+                                                           "github_comments": [f"{u}/7#issuecomment-3"]}, cl),
+                         "Comment. `c.sh`")
+
+    def test_list_and_show_testing(self):
+        self.make_testing()
+        out = self.issues("list").stdout
+        self.assertRegex(out, r"SKILL-001  guard\s+testing  guard splits")
+        self.assertIn("fixed in 0.11.0, waits for a test since", out)
+        self.assertIn("Waiting for a test run (SKILL-001)", out)
+        self.assertNotIn("Fixed by the installed release", out)        # known: no "--apply resolves" hint
+        self.assertIn("SKILL-001", self.issues("list", "--status", "testing").stdout)
+        self.assertNotIn("SKILL-002", self.issues("list", "--status", "testing").stdout)
+        show = self.issues("show", "1").stdout
+        self.assertIn("Testing: fixed in 0.11.0", show)
+        self.assertIn("CHANGELOG 0.11.0: Fix: the guard split commands", show)
+        self.assertIn("issues.py tested SKILL-001 --ok|--failed", show)
+        self.assertIn("| SKILL-001 | guard | guard splits commands inside quotes | testing |",
+                      self.path.read_text())
+        self.assertEqual(run("init_repo.py", str(self.d), "--sync-managed", "--dry-run", cwd=self.d)
+                         .stdout.count("SKILL-001"), 0)                 # not offered as "fixed, resolve it"
+
+    def test_tested_refuses_wrong_entries(self):
+        r = self.issues("tested", "SKILL-003", "--ok", "--note", "ran it")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Not posted — SKILL-003 has no GitHub issue", r.stderr)
+        r = self.issues("tested", "SKILL-001", "--ok", "--note", "ran it", "--post")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("is reported, not testing", r.stderr)
+        self.assertEqual(self.posts(), [])
+        self.assertNotEqual(self.issues("tested", "SKILL-001", "--note", "x").returncode, 0)   # --ok or --failed
+        self.assertNotEqual(self.issues("tested", "SKILL-001", "--ok", "--note", "x", "--dry-run", "--post")
+                            .returncode, 0)
+
+    def test_tested_drafts_sanitised_and_posts_only_with_post(self):
+        self.make_testing()
+        Path(self.d, "homelab.yaml").write_text(Path(self.d, "homelab.yaml").read_text()
+                                                .replace("domain: ", "domain: mylab.example.cz  # was ", 1))
+        args = ("tested", "1", "--ok", "--note", "Ran the guard on a quoted grep from 10.20.30.40 with token "
+                "password=hunter2secret", "--host", "macOS 15 laptop", "--untested", "heredocs")
+        for extra in ((), ("--dry-run",)):
+            r = self.issues(*args, *extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("TEST RESULT on #9", r.stdout)
+            self.assertIn("**Test result: works**", r.stdout)
+            self.assertIn("fix from 0.11.0", r.stdout)
+            self.assertIn("- **Host:** macOS 15 laptop", r.stdout)
+            self.assertIn("- **Not exercised:** heredocs", r.stdout)
+            self.assertIn("<ip>", r.stdout)
+            self.assertNotIn("10.20.30.40", r.stdout)
+            self.assertNotIn("hunter2secret", r.stdout)
+            self.assertIn("Not posted", r.stdout)
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(self.entry("SKILL-001")["status"], "testing")
+        r = self.issues(*args, "--post")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (post,) = self.posts()
+        self.assertEqual(post[2], "9")
+        self.assertIn("**Test result: works**", post[-1])
+        self.assertNotIn("10.20.30.40", post[-1])
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "resolved")
+        self.assertIn("a test run confirmed it: https://github.com/o/r/issues/9#issuecomment-555", i["body"])
+
+    def test_tested_stops_on_leftovers_and_other_languages(self):
+        self.make_testing()
+        note = ("tested", "1", "--failed", "--note", "Ran it against nas.mylab.cz, still split")
+        r = self.issues(*note)
+        self.assertEqual(r.returncode, 0)                            # a preview lists them, as `report --dry-run`
+        self.assertIn("nas.mylab.cz", r.stderr)
+        r = self.issues(*note, "--post")
+        self.assertEqual(r.returncode, 6)
+        self.assertIn("Not posted —", r.stderr)
+        r = self.issues("tested", "1", "--failed", "--note", "Spustil som to a stále to padá", "--post")  # lang: allow
+        self.assertEqual(r.returncode, 5)
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(self.entry("SKILL-001")["status"], "testing")
+
+    def test_tested_failed_keeps_entry_open(self):
+        self.make_testing()
+        ev = self.d / "ev.txt"
+        ev.write_text("Traceback: still split on |\n")
+        r = self.issues("tested", "1", "--failed", "--note", "Ran the guard on a quoted grep, still refused",
+                        "--evidence-file", str(ev), "--post")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (post,) = self.posts()
+        self.assertIn("**Test result: fails**", post[-1])
+        self.assertIn("### Evidence\n```\nTraceback: still split on |\n```", post[-1])
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "reported")
+        self.assertNotIn("testing", i)
+        self.assertIn("**Test failed (", i["body"])
+        self.assertIn("still refused", i["body"])
+        self.assertEqual(i["github_comments"], ["https://github.com/o/r/issues/9#issuecomment-555"])
+        # the release that claimed the fix no longer counts for it
+        self.assertNotIn("SKILL-001", self.issues("fixed", "--github", state={"needs_testing": [9]}).stdout)
+
+    def test_tested_failed_on_closed_issue_is_seen_again(self):
+        self.make_testing()
+        items = self.m.load(self.path)
+        for i in items:
+            if i["id"] == "SKILL-001":
+                i.pop("github_opened")    # a report sent before #280's comment links: keeps its plain link
+        self.m.save(self.path, items)
+        r = self.issues("tested", "1", "--failed", "--note", "Ran the guard on a quoted grep, still refused",
+                        "--post", state={"state": {"9": "CLOSED"}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SEEN AGAIN on closed #9", r.stdout)
+        (post,) = self.posts()
+        self.assertTrue(post[-1].startswith("**Seen again "), post[-1])
+        self.assertIn("testing the fix from 0.11.0", post[-1])
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "reported")
+        self.assertEqual(i["github_comments"], ["https://github.com/o/r/issues/9#issuecomment-555"])
+
+    def test_tested_respects_report_off(self):
+        self.make_testing()
+        Path(self.d, "homelab.yaml").write_text(Path(self.d, "homelab.yaml").read_text() + "issues:\n  report: false\n")
+        r = self.issues("tested", "1", "--ok", "--note", "ran it", "--post")
+        self.assertEqual(r.returncode, 4)
+        self.assertEqual(self.posts(), [])
+
+
 class SecretRedactionTests(unittest.TestCase):
     """with_secrets.py output filter: a secret echoed in a common encoding is removed too (best effort)."""
 

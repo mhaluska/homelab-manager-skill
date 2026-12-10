@@ -393,6 +393,19 @@ class HookProcessTests(unittest.TestCase):
             Path(r, "homelab.yaml").write_text(CONFIG + "issues:\n  auto_send: \"yes\"\n")   # only a real true
             self.assertEqual(self.run_hook(send, r)["hookSpecificOutput"]["permissionDecision"], "ask")
 
+    def test_issues_tested_post_asks(self):  # GitHub #337: a test result goes to the public repo only on a yes
+        with Repo() as r:
+            post = "python3 $HM/scripts/issues.py tested SKILL-001 --failed --note 'the drift report still fails' --post"
+            out = self.run_hook(post, r)["hookSpecificOutput"]
+            self.assertEqual(out["permissionDecision"], "ask")
+            self.assertIn("issues.py tested --post", out["permissionDecisionReason"])
+            self.assertNotIn("Sends skill issues", out["permissionDecisionReason"])   # "report" in a note: no send
+            for c in ("python3 issues.py tested SKILL-001 --ok --note 'report and open ran'",
+                      "python3 issues.py tested SKILL-001 --ok --note 'report ran' --dry-run --force"):
+                self.assertIsNone(self.run_hook(c, r), c)
+            Path(r, "homelab.yaml").write_text(CONFIG + "issues:\n  auto_send: true\n")
+            self.assertIsNone(self.run_hook(post, r))   # opted in: the skill's question in chat is the yes
+
     def test_auto_allow_readonly(self):  # GitHub issues #147, #244: end to end; the rules are in ReadonlyTests
         s, h = ROOT / "skills" / "homelab-manager" / "scripts", ROOT / "hooks"
         allowed = [f"python3 {s}/issues.py list", f"python3 {s}/issues.py report SKILL-001 --dry-run",
@@ -1271,6 +1284,8 @@ class ReadonlyTests(unittest.TestCase):
             py("issues.py", "template --kind idea"), py("issues.py", "fixed --github"), py("issues.py", "compact"),
             py("issues.py", "report --dry-run"), py("issues.py", "report SKILL-001 --dry-run --force"),
             py("issues.py", "migrate --dry-run"),
+            py("issues.py", "tested SKILL-001 --ok --note 'the drift report ran' --host 'Debian VM'"),   # GitHub #337
+            py("issues.py", "tested SKILL-001 --failed --note x --evidence-file ev.txt --dry-run --keep y"),
             py("check_env.py"), py("check_env.py", "--json"), py("upgrade_notes.py", "--all --json"),
             py("init_repo.py", "--sync-managed --dry-run"), py("init_repo.py", "--list-components"),
             py("overview.py"), py("overview.py", "--check"), py("overview.py", "--check --out x.md"),
@@ -1349,6 +1364,7 @@ class ReadonlyTests(unittest.TestCase):
             py("issues.py", "fixed --apply"), py("issues.py", "fixed --app"), py("issues.py", "resolve SKILL-001"),
             py("issues.py", "add --title x --kind idea"), py("issues.py", "compact --apply"),
             py("issues.py", "migrate"), py("issues.py"), py("issues.py", "list --status"),
+            py("issues.py", "tested SKILL-001 --ok --note x --post"), py("issues.py", "tested --ok --note x"),
             py("check_env.py", "--keychain"), py("check_env.py", "--key"), py("check_env.py", "--store x"),
             py("upgrade_notes.py", "--decline x"), py("init_repo.py", "--sync-managed"),
             py("init_repo.py", "--dry-run"), py("init_repo.py", "--sync-managed --dry-run --list-components"),
