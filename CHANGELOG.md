@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.87.1 — 2026-12-10
 
 Fixes for the Zabbix agent upgrade path, the Zabbix report's old-agent count, the router audit's view of the
 skill's own API users, and fixes waiting for a test.
