@@ -2,3 +2,8 @@
 ansible_connection: ssh
 ansible_shell_type: powershell
 ansible_become_method: runas
+
+# Zabbix Agent 2 (playbooks/zabbix-agent2.yml -e target=windows): the official MSI of this full version, checked
+# by its SHA-256 from https://www.zabbix.com/download_agents; a newer pin upgrades installed agents (--check first).
+# zabbix_agent_windows_version: "8.0.3"
+# zabbix_agent_windows_sha256: "<the MSI's SHA-256>"
