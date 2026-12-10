@@ -135,7 +135,8 @@ with `/plugin marketplace update homelab-manager-skill` and then `/plugin`.
   needs but your repo is missing is added, after your yes. Template files you don't have are only listed.
 - **Suggestions**: new settings, changes to files you've edited, snapshots to refresh, steps on Proxmox. Each one
   waits until you accept or decline it.
-- **Fixed skill issues**: problems you reported that this release fixed.
+- **Fixed skill issues**: problems you reported that this release fixed. When the maintainer wants a fix tried on a
+  real setup first, the issue is kept as *waiting for a test* instead of closed.
 
 What changed in each version: [Releases](https://github.com/mhaluska/homelab-manager-skill/releases) and
 [CHANGELOG.md](CHANGELOG.md).
@@ -207,6 +208,10 @@ issues](https://github.com/mhaluska/homelab-manager-skill/issues). Before anythi
 site-specific (IPs, MACs, your domain, host, guest and node names, VMIDs, VLANs, storage and pool names, user
 names, secrets), looks for an existing issue to comment on instead (sending only what that issue doesn't already say), and shows you the exact text for your yes. You
 can also open an issue by hand with the *Problem with the skill* or *Idea for the skill* form.
+
+When a fix you reported waits for a test, Claude notices when a later run exercises it. It drafts a short result
+(what ran, on what kind of host, whether it works), cleaned of site details the same way, and asks you once before
+posting it as a comment on the issue.
 
 ## Inside this repository
 
