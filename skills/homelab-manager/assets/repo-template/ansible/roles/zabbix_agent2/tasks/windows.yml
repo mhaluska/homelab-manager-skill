@@ -2,8 +2,9 @@
 # checked against zabbix_agent_windows_sha256 (from https://www.zabbix.com/download_agents). The settings go into the
 # same drop-in as on Linux, zabbix_agent2.d\homelab-manager.conf (Server, ServerActive, Hostname, ListenPort, and TLS
 # with the PSK); those keys are commented out in zabbix_agent2.conf, as the MSI sets them there (a key set twice stops
-# the agent). Every run configures the agent again, also after an upgrade: a newer pinned version replaces the
-# installed one (the MSI's major upgrade writes a new zabbix_agent2.conf, so the steps below run again on it).
+# the agent); tasks/windows-settings.yml works them out. Every run configures the agent again, also after an
+# upgrade: a newer pinned version replaces the installed one (the MSI's major upgrade writes a new
+# zabbix_agent2.conf, so the steps below run again on it).
 # GitHub issues #332, #333.
 - name: A version and its checksum are set
   ansible.builtin.assert:
@@ -67,9 +68,9 @@
   ansible.builtin.debug:
     msg: >-
       {{ inventory_hostname }}: {{ ('would install Zabbix Agent 2 ' ~ zabbix_agent_windows_version)
-         if zbx_win_action == 'install' else
-         ('would upgrade Zabbix Agent 2 ' ~ zbx_win_have ~ ' → ' ~ zabbix_agent_windows_version ~ ': the installer
-           writes a new zabbix_agent2.conf, the real run comments the drop-in''s keys out of it again') }}.
+      if zbx_win_action == 'install' else ('would upgrade Zabbix Agent 2 ' ~ zbx_win_have ~ ' → ' ~ zabbix_agent_windows_version) }}
+      {{- '' if zbx_win_action == 'install' else ': the installer writes a new zabbix_agent2.conf, and the real run
+      comments the drop-in''s keys out of it again' }}.
   when: ansible_check_mode and zbx_win_action in ['install', 'upgrade']
 
 - name: Install or upgrade

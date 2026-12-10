@@ -2447,6 +2447,8 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
     "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
     "5ecdfef9cf347759e8624c905878abe485f9959299235f5a52cf50eee60090ce": "roles/zabbix_agent2/tasks/linux.yml",
+    # one check_mode: false task, `zabbix_agent2.exe -V` (win_command, changed_when: false): the installed version
+    "357903003418f60aa15958f42b0b74d04e046b496c640fb7e045aabcecded95d": "roles/zabbix_agent2/tasks/windows.yml",
 }
 # Shell scripts of check_mode: false tasks reviewed as reads, by the SHA-256 of the task's command text exactly as
 # written (Jinja included: its variables come from the repository's data, and -e can't set them, extra_vars_ok):
