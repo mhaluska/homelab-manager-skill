@@ -28,7 +28,9 @@ SKILL.md §6 says when to note one. This is how: `python3 $HM/scripts/issues.py 
 - **Fixes waiting for a test.** `fixed --github --apply` marks an entry `testing` instead of resolving it when its
   issue is still open with `status:needs-testing`: it records the release, the CHANGELOG line and the scripts or
   playbooks that line names (`list` shows them, `show ID` the line). It stays `testing` while the issue is open and
-  resolves once it closes; `fixed` without `--github` leaves it alone.
+  resolves once it closes; `fixed` without `--github` leaves it alone. An entry an earlier `fixed --apply` resolved
+  as fixed in the installed release, before the label came, goes back to `testing` the same way (its resolution
+  note stays); older resolutions stay resolved.
 - **After a run, check `testing` entries yourself** (`issues.py list --status testing`): one matches when the run
   exercised the script, playbook or flow its CHANGELOG line or title names, on a host it applies to; decide the match
   yourself, don't ask. Then draft the result: `issues.py tested ID --ok|--failed --note "what ran (playbook, mode)
