@@ -588,6 +588,97 @@ ROUTEROS = {"devices": {"192.0.2.1": {"identity": {"name": "r1"}, "collected_at"
                  {"key": "x", "severity": "info", "text": "info only"}]}}}
 
 
+class StaleAcceptTests(unittest.TestCase):  # GitHub issue #328
+    ZABBIX = {"version": "8.0.3", "health": {"visible": True, "items": {}}}
+    ADMIN = {"admin_user": {"enabled": False}, "guest": {"enabled": False}, "sso": {"saml": False},
+             "mfa": {"configured": True, "groups_without": []}, "tokens": []}
+
+    def pve(self, **change):
+        e = sa.pve_collect(FakePVE({**PVE_ANSWERS, **change}))
+        return e, {f[0] for f in sa.pve_findings(e)}
+
+    def test_source_table(self):
+        self.assertEqual(sa.accept_source("zabbix-tokens-no-expiry"), "zabbix-tokens")
+        self.assertEqual(sa.accept_source("zabbix-health-queue"), "zabbix-health")
+        self.assertEqual(sa.accept_source("Pve-Node-Firewall-Off-pve1"), "pve-node-firewall")
+        self.assertEqual(sa.accept_source("pve-no-tfa-*"), "pve-tfa")                  # a pattern entry too
+        self.assertEqual(sa.accept_source("lxc-privileged-101"), "pve-lxc")
+        self.assertEqual(sa.accept_source("pve-tls-verify-off"), "pve")
+        self.assertIsNone(sa.accept_source("zabbix-agent-system-run"))                  # the host's own audit
+        self.assertIsNone(sa.accept_source("ssh-password-auth"))
+        self.assertIsNone(sa.accept_source("forward-ssh-web1"))
+
+    def test_unchecked_source_is_not_stale(self):
+        acc = {"zabbix-tokens-no-expiry", "zabbix-guest-access", "zabbix-health-queue", "zabbix-gone"}
+        ran = sa.zabbix_sources({**self.ZABBIX, "health": {"visible": False}})         # no admin token, no health
+        self.assertEqual(sa.accept_review(acc, set(), ran), (
+            ["zabbix-gone"], ["zabbix-guest-access", "zabbix-health-queue", "zabbix-tokens-no-expiry"]))
+        ran = sa.zabbix_sources({**self.ZABBIX, "admin": {"error": "user.get: denied"}})
+        self.assertIn("zabbix-tokens-no-expiry", sa.accept_review(acc, set(), ran)[1])
+        ran = sa.zabbix_sources({**self.ZABBIX, "admin": {**self.ADMIN, "tokens_error": "denied"}})
+        self.assertEqual(sa.accept_review(acc, set(), ran)[1], ["zabbix-tokens-no-expiry"])
+        self.assertEqual(sa.accept_review({"lxc-privileged-101"}, set(), set()), ([], ["lxc-privileged-101"]))
+        self.assertEqual(sa.accept_review({"ssh-gone"}, set(), set()), (["ssh-gone"], []))   # its audit ran
+        self.assertEqual(sa.pve_sources(None), set())
+        self.assertEqual(sa.pve_sources({"error": "unreachable"}), set())
+
+    def test_source_ran_is_stale(self):
+        acc = {"zabbix-tokens-no-expiry", "zabbix-guest-access", "zabbix-health-queue", "zabbix-gone"}
+        ran = sa.zabbix_sources({**self.ZABBIX, "admin": self.ADMIN})
+        self.assertEqual(sa.accept_review(acc, {"zabbix-guest-access"}, ran),
+                         (["zabbix-gone", "zabbix-health-queue", "zabbix-tokens-no-expiry"], []))
+        self.assertEqual(sa.accept_review(acc, set()), (sorted(acc), []))               # None: every check ran
+        e, found = self.pve()
+        self.assertEqual(sa.accept_review({"lxc-privileged-101", "lxc-privileged-999", "pve-efi-ms-cert-999"},
+                                          found, sa.pve_sources(e)),
+                         (["lxc-privileged-999", "pve-efi-ms-cert-999"], []))
+
+    def test_firewall_pair(self):
+        pair = {"pve-firewall-off", "pve-firewall-accept-in"}
+        e, found = self.pve(**{"/cluster/firewall/options": {"enable": 0}})
+        self.assertIn("pve-firewall-off", found)
+        self.assertEqual(sa.accept_review(pair | {"pve-node-firewall-off-pve1"}, found, sa.pve_sources(e)), ([], []))
+        e, found = self.pve()                                                           # on, input ACCEPT
+        self.assertIn("pve-firewall-accept-in", found)
+        self.assertEqual(sa.accept_review(pair, found, sa.pve_sources(e)), ([], []))
+        e, found = self.pve(**{"/cluster/firewall/options": {"enable": 1, "policy_in": "DROP"},
+                               "/nodes/pve1/firewall/options": {"enable": 1}})
+        self.assertEqual(found & pair, set())                                           # neither state: both stale
+        self.assertEqual(sa.accept_review(pair, found, sa.pve_sources(e)), (sorted(pair), []))
+        # a node accept on its own host: the nodes aren't checked under a datacenter firewall that is off
+        e, found = self.pve(**{"/cluster/firewall/options": {"enable": 0}})
+        self.assertEqual(sa.accept_review({"pve-node-firewall-off-pve1"}, set(), sa.pve_sources(e)),
+                         ([], ["pve-node-firewall-off-pve1"]))
+
+    def test_unread_section(self):
+        e = sa.pve_collect(FakePVE({k: v for k, v in PVE_ANSWERS.items() if k != "/nodes/pve1/lxc/101/config"}))
+        found = {f[0] for f in sa.pve_findings(e)}
+        self.assertIn("LXC configs", e["unread"])
+        self.assertNotIn("lxc-privileged-101", found)
+        self.assertEqual(sa.accept_review({"lxc-privileged-101", "pve-root-token-gone"}, found, sa.pve_sources(e)),
+                         (["pve-root-token-gone"], ["lxc-privileged-101"]))
+        e = sa.pve_collect(FakePVE({k: v for k, v in PVE_ANSWERS.items() if k != "/cluster/firewall/options"}))
+        self.assertEqual(sa.accept_review({"pve-firewall-off", "pve-firewall-accept-in"},
+                                          {f[0] for f in sa.pve_findings(e)}, sa.pve_sources(e)),
+                         ([], ["pve-firewall-accept-in", "pve-firewall-off"]))
+        e = self.pve(**{"/access/permissions": {"/vms": {"VM.Audit": 1}}})[0]           # no Sys.Audit on /access
+        self.assertEqual(sa.accept_review({"pve-no-tfa-*"}, set(), sa.pve_sources(e)), ([], ["pve-no-tfa-*"]))
+
+    def test_mfa_sibling(self):
+        acc = {"zabbix-password-bypasses-sso", "zabbix-no-mfa", "zabbix-users-without-mfa"}
+        for mfa, saml, key in (({"configured": False, "groups_without": []}, False, "zabbix-no-mfa"),
+                               ({"configured": True, "groups_without": ["ops"]}, False, "zabbix-users-without-mfa"),
+                               ({"configured": True, "groups_without": ["ops"]}, True, "zabbix-password-bypasses-sso")):
+            d = {**self.ZABBIX, "admin": {**self.ADMIN, "mfa": mfa, "sso": {"saml": saml}}}
+            found = {f[0] for f in sa.zabbix_findings(d)}
+            self.assertEqual(found & acc, {key})
+            self.assertEqual(sa.accept_review(acc, found, sa.zabbix_sources(d)), ([], []), key)
+        d = {**self.ZABBIX, "admin": self.ADMIN}                                         # MFA everywhere: all stale
+        self.assertEqual(sa.accept_review(acc, set(), sa.zabbix_sources(d)), (sorted(acc), []))
+        d = {**self.ZABBIX, "admin": {**self.ADMIN, "mfa": {"error": "denied"}}}
+        self.assertEqual(sa.accept_review(acc, set(), sa.zabbix_sources(d)), ([], sorted(acc)))
+
+
 class JoinTests(unittest.TestCase):
     def test_audit_behind_the_update_check(self):  # GitHub issue #221
         local = lambda s: dt.datetime.fromisoformat(s).astimezone(dt.timezone.utc).isoformat(timespec="seconds")
@@ -893,6 +984,26 @@ class CommandTests(unittest.TestCase):
         out = self.audit("--site", "home", "--no-write", "--no-proxmox").stdout
         self.assertIn("`lxc-privileged-101` (medium)", out[out.index("## Accepted"):])   # the site accept
         self.assertNotIn("accepted on", out)
+
+    def test_accepts_whose_check_did_not_run(self):  # GitHub issue #328
+        db = json.loads(self.db.read_text())
+        answers = {k: v for k, v in PVE_ANSWERS.items() if k != "/nodes/pve1/lxc/102/config"}
+        db["proxmox"] = {"home": {**sa.pve_collect(FakePVE(answers)), "collected_at": "2026-11-21T07:00:00+00:00"}}
+        self.db.write_text(json.dumps(db))
+        inv = self.d / "ansible/inventory/managed"
+        (inv / "host_vars/web1.yml").write_text(
+            "security_audit_accept: [lxc-privileged-102, zabbix-agent-old, gone-key]\n")
+        subprocess.run(["yq", "-i", '.security_audit.accept.home = ["pve-firewall-off", "pve-firewall-accept-in", '
+                        '"lxc-privileged-102", "stale-site-key"]', "homelab.yaml"], cwd=self.d, check=True)
+        r = self.audit("--site", "home", "--no-write", "--no-proxmox")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        acc = r.stdout[r.stdout.index("## Accepted"):]
+        self.assertIn("- site home: in security_audit.accept but not found any more (remove them?): "
+                      "`stale-site-key`\n", acc)                                  # the firewall pair: one is found
+        self.assertIn("- site home: in security_audit.accept, not checked this run (kept): `lxc-privileged-102`", acc)
+        self.assertIn("- web1: in security_audit_accept but not found any more (remove them?): `gone-key`\n", acc)
+        self.assertIn("- web1: in security_audit_accept, not checked this run (kept): `lxc-privileged-102`, "
+                      "`zabbix-agent-old`", acc)                                  # no zabbix-audit.json
 
     def test_proxmox_joins_and_history(self):
         db = json.loads(self.db.read_text())
