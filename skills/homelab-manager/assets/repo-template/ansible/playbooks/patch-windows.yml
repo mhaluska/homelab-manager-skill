@@ -232,6 +232,10 @@
       when: not ansible_check_mode
 
   post_tasks:
+    # Windows' reboot flags after the run, as check-updates.yml reads them (GitHub issue #335)
+    - name: Reboot pending (read-only)
+      ansible.builtin.include_tasks: tasks/win-reboot-pending.yml
+
     # installed_update_count counts only the updates this run's install reported as installed; `updates` holds
     # every update it selected, so the titles are split the same way (GitHub issue #331)
     - name: Result
@@ -246,8 +250,16 @@
           (', snapshot ' ~ snapshot_name) if snap is changed else '' }}{{
           (', no snapshot: ' ~ hm_snapshot_skip) if snapshot | bool and hm_snapshot_skip | default('') | length > 0
           else '' }}{{ (', health_services not running now: ' ~ down | join(', ')) if down else ''
-          }}, reboot_pending={{ hm_win.reboot_required | default(false) }}
+          }}, reboot_pending={{ reboot_sources | length > 0 }}{{ (' (' ~ reboot_sources | join(', ') ~ ')')
+          if reboot_sources else '' }}{{ (' (likely stale Server Manager cache: RestartRequired set '
+          ~ (hm_reboot.sm_cache_modified | default('?')) ~ ', before the last boot; not counted)')
+          if hm_reboot.stale | default([]) and not reboot_sources else '' }}{{ (' (reboot flags unread: '
+          ~ hm_reboot.error ~ ')') if hm_reboot.error | default(none) else '' }}
       vars:
+        # the probe's flags, plus win_updates' own reboot_required (an install that needs one)
+        reboot_sources: >-
+          {{ (hm_reboot.sources | default([], true))
+             + (['win_updates'] if hm_win.reboot_required | default(false) | bool else []) }}
         hm_selected: "{{ hm_win.updates | default({}) | dict2items | map(attribute='value') | list }}"
         titles: "{{ hm_selected | map(attribute='title') | list }}"
         done: "{{ hm_selected | selectattr('installed', 'defined') | selectattr('installed') | map(attribute='title') | list }}"

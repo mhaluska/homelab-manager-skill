@@ -183,8 +183,8 @@
     - name: Mark as checked
       ansible.builtin.set_fact:
         hm_checked: true
-    # OS name and build, last boot and pending reboot (Windows' own flags: CBS, pending renames, Server Manager),
-    # the read-only rescan of a Windows host (GitHub issue #331); only these subsets, not every fact
+    # OS name and build, last boot and Windows' own reboot_pending fact (the fallback when the reboot probe below
+    # fails), the read-only rescan of a Windows host (GitHub issue #331); only these subsets, not every fact
     - name: OS facts
       ansible.windows.setup:
         gather_subset: ['!all', '!min', distribution, platform, uptime]
@@ -203,6 +203,10 @@
           {{ 'unreachable: ' if win_upd.unreachable | default(false) else 'Search: ' }}{{
              win_upd.msg | default('failed') | trim | truncate(200) }}
       when: win_upd.unreachable | default(false) or win_upd.failed | default(false)
+    # which flag says a reboot is pending, and a stale Server Manager cache value (GitHub issue #335)
+    - name: Reboot pending (read-only)
+      ansible.builtin.include_tasks: tasks/win-reboot-pending.yml
+      when: update_error is not defined
     # updates: what the search found in the categories above; other_categories: what it left out only for its
     # category (e.g. Defender's Definition Updates), so a pending count of 0 doesn't hide them (GitHub issue #330)
     - name: Summarise
@@ -211,7 +215,14 @@
           os: "{{ ansible_facts.distribution | default('', true) or 'Windows' }}"
           os_build: "{{ ansible_facts.distribution_version | default(none) }}"
           last_boot: "{{ ansible_facts.lastboot | default(none) }}"
-          reboot_pending: "{{ ansible_facts.reboot_pending | default(none) }}"
+          # reboot_pending: the probe's flags without a stale Server Manager cache value; reboot_pending_sources
+          # names them (null: the probe failed, reboot_pending is then the setup fact's), reboot_pending_stale the
+          # ignored one (GitHub issue #335)
+          reboot_pending: >-
+            {{ ansible_facts.reboot_pending | default(none) if hm_reboot.pending | default(none) is none
+               else hm_reboot.pending }}
+          reboot_pending_sources: "{{ hm_reboot.sources | default(none) }}"
+          reboot_pending_stale: "{{ hm_reboot.stale | default([]) }}"
           pending: "{{ win_upd.found_update_count | default(0) }}"
           security: "{{ win_upd.updates | default({}) | dict2items | selectattr('value.categories', 'contains', 'Security Updates') | list | length }}"
           reboot_required: "{{ win_upd.reboot_required | default(false) }}"
@@ -241,6 +252,10 @@
           update_summary.pending }} pending{{ (': ' ~ found | join('; ')) if found else '' }}{{
           ('; in other categories (not counted): ' ~ other | length ~ ': ' ~ other | join('; ')) if other else ''
           }}; reboot_required={{ update_summary.reboot_required }}, reboot_pending={{ update_summary.reboot_pending
+          }}{{ (' (' ~ update_summary.reboot_pending_sources | join(', ') ~ ')')
+               if update_summary.reboot_pending_sources else '' }}{{
+          (' (likely stale Server Manager cache: RestartRequired set ' ~ (hm_reboot.sm_cache_modified | default('?'))
+           ~ ', before the last boot; not counted)') if update_summary.reboot_pending_stale else ''
           }}, last boot {{ update_summary.last_boot or '?' }}
       vars:
         # "title (KB…, categories)" per update

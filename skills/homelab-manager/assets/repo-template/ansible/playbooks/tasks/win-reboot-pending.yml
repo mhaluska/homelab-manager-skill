@@ -1,0 +1,65 @@
+# Read-only: is a reboot pending on this Windows host, and which of Windows' flags say so (GitHub issue #335)?
+# Included by check-updates.yml and patch-windows.yml (after the install); also runs in --check. Sets hm_reboot:
+#   pending   — true/false; none when the probe failed (the caller falls back to another source)
+#   sources   — the flags that count: cbs (Component Based Servicing\RebootPending), wu (WindowsUpdate\Auto Update\
+#               RebootRequired), file_renames (Session Manager PendingFileRenameOperations), server_manager_cache
+#               (ServerManager\ServicingStorage\ServerComponentCache RestartRequired); none when the probe failed
+#   stale     — [server_manager_cache] when that is the only flag set and the host booted after the cache value
+#               was written (LastModified_UTC): a likely stale cache, not counted as a pending reboot
+#   last_boot, sm_cache_modified — UTC, yyyy-MM-ddTHH:mm:ssZ (none if unknown)
+#   error     — why the probe failed, else none
+- name: Reboot flags (read-only)
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    function Iso($v) {
+      if ($null -eq $v -or "$v" -eq '') { return $null }
+      try {
+        if ($v -is [long] -or $v -is [int64] -or $v -is [byte[]]) {
+          if ($v -is [byte[]]) { $v = [BitConverter]::ToInt64($v, 0) }
+          return [datetime]::FromFileTimeUtc($v).ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+        $s = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+        return [datetime]::Parse("$v", [Globalization.CultureInfo]::InvariantCulture, $s).ToString('yyyy-MM-ddTHH:mm:ssZ')
+      } catch { return $null }
+    }
+    $cv = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'
+    $renames = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
+    $sm = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\ServerManager\ServicingStorage\ServerComponentCache' -ErrorAction SilentlyContinue
+    $smSet = $null -ne $sm -and $null -ne $sm.RestartRequired -and ("$($sm.RestartRequired)" -notin @('', '0', 'false'))
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $out = [ordered]@{
+      cbs = Test-Path "$cv\Component Based Servicing\RebootPending"
+      wu = Test-Path "$cv\WindowsUpdate\Auto Update\RebootRequired"
+      file_renames = @($renames | Where-Object { "$_" -ne '' }).Count -gt 0
+      server_manager_cache = $smSet
+      sm_cache_modified = if ($null -ne $sm) { Iso $sm.LastModified_UTC } else { $null }
+      sm_cache_modified_raw = if ($null -ne $sm -and $null -ne $sm.LastModified_UTC) { "$($sm.LastModified_UTC)" } else { $null }
+      last_boot = $boot
+    }
+    'HM-REBOOT ' + ($out | ConvertTo-Json -Compress)
+  register: hm_reboot_probe
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  ignore_unreachable: true
+
+# Parsing and the stale-cache rule are plain Jinja, so tests/test_discovery.py checks them without a Windows host
+- name: Reboot pending — which flags
+  ansible.builtin.set_fact:
+    hm_reboot: >-
+      {%- set m = hm_reboot_probe.stdout | default('') | regex_search('HM-REBOOT (\{.*\})', '\\1') -%}
+      {%- if m -%}
+        {%- set r = m | first | from_json -%}
+        {%- set flags = [] -%}
+        {%- for k in ['cbs', 'wu', 'file_renames', 'server_manager_cache'] if r[k] | default(false) | bool -%}
+          {%- set _ = flags.append(k) -%}
+        {%- endfor -%}
+        {%- set boot, mod = r.last_boot | default(none), r.sm_cache_modified | default(none) -%}
+        {%- set stale = flags == ['server_manager_cache'] and boot and mod and boot > mod -%}
+        {{ {'pending': flags | length > 0 and not stale, 'sources': [] if stale else flags,
+            'stale': flags if stale else [], 'last_boot': boot, 'sm_cache_modified': mod, 'error': none} }}
+      {%- else -%}
+        {{ {'pending': none, 'sources': none, 'stale': [], 'last_boot': none, 'sm_cache_modified': none,
+            'error': ((hm_reboot_probe.stderr | default('', true) or hm_reboot_probe.msg | default('no output'))
+                      | trim | truncate(200))} }}
+      {%- endif -%}

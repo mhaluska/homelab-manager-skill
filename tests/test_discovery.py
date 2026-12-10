@@ -3002,8 +3002,65 @@ sys.exit(nmap_scan.main())
 '''
 
 
-class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
+class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331, #335
     PBS = SCRIPTS.parent / "assets/repo-template/ansible/playbooks"
+
+    def test_reboot_probe_is_read_only_and_shared(self):  # #335
+        probe, parse = json.loads(subprocess.run(["yq", "-o=json", ".", str(self.PBS / "tasks/win-reboot-pending.yml")],
+                                                 capture_output=True, text=True, check=True).stdout)
+        self.assertEqual((probe["check_mode"], probe["changed_when"], probe["failed_when"]), (False, False, False))
+        script = probe["ansible.windows.win_shell"]
+        for key in (r"Component Based Servicing\RebootPending", r"WindowsUpdate\Auto Update\RebootRequired",
+                    "PendingFileRenameOperations", r"ServicingStorage\ServerComponentCache", "RestartRequired",
+                    "LastModified_UTC", "LastBootUpTime"):
+            self.assertIn(key, script)
+        self.assertNotRegex(script, r"(?i)\b(Set|New|Remove|Clear)-Item")
+        _, plays = self.plays("patch-windows.yml")
+        post = [t.get("name") for t in plays[-1]["post_tasks"]]
+        self.assertLess(post.index("Reboot pending (read-only)"), post.index("Result"))
+        self.assertEqual(plays[-1]["post_tasks"][post.index("Reboot pending (read-only)")]
+                         ["ansible.builtin.include_tasks"], "tasks/win-reboot-pending.yml")
+
+    def test_reboot_probe_parsing_and_stale_server_manager_cache(self):  # #335
+        _, parse = json.loads(subprocess.run(["yq", "-o=json", ".", str(self.PBS / "tasks/win-reboot-pending.yml")],
+                                             capture_output=True, text=True, check=True).stdout)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        boot = "2026-12-09T21:03:11Z"
+        cases = {
+            "cbs_wu": {"cbs": True, "wu": True, "file_renames": False, "server_manager_cache": False},
+            "stale": {"cbs": False, "wu": False, "file_renames": False, "server_manager_cache": True,
+                      "sm_cache_modified": "2026-11-02T08:00:00Z"},
+            "fresh": {"cbs": False, "wu": False, "file_renames": False, "server_manager_cache": True,
+                      "sm_cache_modified": "2026-12-10T07:00:00Z"},
+            "no_time": {"cbs": False, "wu": False, "file_renames": False, "server_manager_cache": True,
+                        "sm_cache_modified": None},
+            "with_renames": {"cbs": False, "wu": False, "file_renames": True, "server_manager_cache": True,
+                             "sm_cache_modified": "2026-11-02T08:00:00Z"},
+            "none": {"cbs": False, "wu": False, "file_renames": False, "server_manager_cache": False},
+        }
+        tasks = []
+        for name, flags in cases.items():
+            out = "#< CLIXML\r\nHM-REBOOT " + json.dumps({**flags, "last_boot": boot}, separators=(",", ":")) + "\r\n"
+            tasks += [{"ansible.builtin.set_fact": {"hm_reboot_probe": {"stdout": out, "rc": 0}}}, parse,
+                      self.writer("{{ hm_reboot | to_json }}", d / name)]
+        tasks += [{"ansible.builtin.set_fact": {"hm_reboot_probe": {"stdout": "", "stderr": "Access is denied.\r\n",
+                                                                    "rc": 1}}}, parse,
+                  self.writer("{{ hm_reboot | to_json }}", d / "failed")]
+        rc, log = self.render(tasks)
+        self.assertEqual(rc, 0, log[-1500:])
+        got = {n: json.loads((d / n).read_text()) for n in [*cases, "failed"]}
+        brief = {n: (g["pending"], g["sources"], g["stale"]) for n, g in got.items()}
+        self.assertEqual(brief, {
+            "cbs_wu": (True, ["cbs", "wu"], []),
+            "stale": (False, [], ["server_manager_cache"]),      # booted after the cache value was written
+            "fresh": (True, ["server_manager_cache"], []),       # written after the last boot: counts
+            "no_time": (True, ["server_manager_cache"], []),     # no LastModified_UTC: can't call it stale
+            "with_renames": (True, ["file_renames", "server_manager_cache"], []),  # not the only flag
+            "none": (False, [], []),
+            "failed": (None, None, [])})
+        self.assertEqual((got["stale"]["last_boot"], got["stale"]["sm_cache_modified"]), (boot, "2026-11-02T08:00:00Z"))
+        self.assertEqual(got["failed"]["error"], "Access is denied.")
 
     def plays(self, name):
         text = (self.PBS / name).read_text()
@@ -3086,7 +3143,18 @@ class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
                       "(Servicing Stack (KB5070002) (0x80240020)); found but not installed by this run (installed "
                       "elsewhere, e.g. Defender's own update, or superseded): Security Intelligence Update for "
                       "Microsoft Defender", msg)
-        self.assertTrue(msg.endswith("reboot_pending=True"), msg)
+        self.assertTrue(msg.endswith("reboot_pending=True (win_updates)"), msg)
+        hm_reboot = {"pending": True, "sources": ["cbs"], "stale": [], "sm_cache_modified": None, "error": None}
+        rc, out = self.render([setup, {"ansible.builtin.set_fact": {"hm_reboot": hm_reboot}}, task], pv)
+        self.assertEqual(rc, 0, out[-1500:])
+        self.assertTrue((d / "out").read_text().endswith("reboot_pending=True (cbs, win_updates)"))
+        hm_reboot.update(pending=False, sources=[], stale=["server_manager_cache"], sm_cache_modified="2026-11-02T08:00:00Z")
+        rc, out = self.render([{"ansible.builtin.set_fact": {"hm_win": {**hm_win, "reboot_required": False}}},
+                               {"ansible.builtin.set_fact": {"hm_reboot": hm_reboot}}, task], pv)
+        self.assertEqual(rc, 0, out[-1500:])
+        self.assertTrue((d / "out").read_text().endswith(
+            "reboot_pending=False (likely stale Server Manager cache: RestartRequired set 2026-11-02T08:00:00Z, "
+            "before the last boot; not counted)"), (d / "out").read_text())
         rc, out = self.render([setup, {"ansible.builtin.set_fact": {"hm_health": {"results": [
             {"services": [{"name": "Zabbix Agent 2", "state": "stopped"}]}, {"services": [{"name": "W32Time",
                                                                                            "state": "started"}]}]}}},
@@ -3121,9 +3189,17 @@ class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
         facts = {"hm_f": {"distribution": "Microsoft Windows Server 2022 Datacenter",
                                    "distribution_version": "10.0.20348.0", "lastboot": "2026-12-09 21:03:11Z",
                                    "reboot_pending": True}}
+        self.assertLess(names.index("Record a failure"), names.index("Reboot pending (read-only)"))
+        self.assertLess(names.index("Reboot pending (read-only)"), names.index("Summarise"))
+        self.assertEqual(win["tasks"][names.index("Reboot pending (read-only)")]["ansible.builtin.include_tasks"],
+                         "tasks/win-reboot-pending.yml")
         tasks = [{"ansible.builtin.set_fact": {"win_upd": win_upd}}, summary,
                  {"vars": show["vars"], **self.writer(show["ansible.builtin.debug"]["msg"], d / "msg")},
                  self.writer("{{ update_summary | to_json }}", d / "out")]
+        # the probe failed (hm_reboot.pending none): reboot_pending is the setup fact's, without sources
+        probe_failed = {"ansible.builtin.set_fact": {"hm_reboot": {"pending": None, "sources": None, "stale": [],
+                                                                   "error": "x"}}}
+        tasks.insert(0, probe_failed)
         rc, log = self.render(tasks, facts)
         self.assertEqual(rc, 0, log[-1500:])
         s = json.loads((d / "out").read_text())
@@ -3142,6 +3218,29 @@ class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
                       "Security Updates, Windows Server 2022); in other categories (not counted): 1: Security "
                       "Intelligence Update (KB2267602) (KB2267602, Definition Updates); reboot_required=False, "
                       "reboot_pending=True, last boot 2026-12-09 21:03:11Z", msg)
+        self.assertIsNone(s["reboot_pending_sources"])
+        # the probe's flags win over the fact and are named (#335)
+        tasks[0] = {"ansible.builtin.set_fact": {"hm_reboot": {"pending": True, "sources": ["cbs", "wu"], "stale": [],
+                                                               "error": None}}}
+        rc, log = self.render(tasks, facts)
+        self.assertEqual(rc, 0, log[-1500:])
+        s = json.loads((d / "out").read_text())
+        self.assertEqual((s["reboot_pending"], s["reboot_pending_sources"], s["reboot_pending_stale"]),
+                         (True, ["cbs", "wu"], []))
+        self.assertIn("reboot_pending=True (cbs, wu), last boot", (d / "msg").read_text())
+        # only a stale Server Manager cache value: not pending, though the setup fact says so
+        tasks[0] = {"ansible.builtin.set_fact": {"hm_reboot": {"pending": False, "sources": [],
+                                                               "stale": ["server_manager_cache"],
+                                                               "sm_cache_modified": "2026-11-02T08:00:00Z",
+                                                               "error": None}}}
+        rc, log = self.render(tasks, facts)
+        self.assertEqual(rc, 0, log[-1500:])
+        s = json.loads((d / "out").read_text())
+        self.assertEqual((s["reboot_pending"], s["reboot_pending_sources"], s["reboot_pending_stale"]),
+                         (False, [], ["server_manager_cache"]))
+        self.assertIn("reboot_pending=False (likely stale Server Manager cache: RestartRequired set "
+                      "2026-11-02T08:00:00Z, before the last boot; not counted), last boot", (d / "msg").read_text())
+        tasks.pop(0)
         # without facts (a non-admin login, an older collection): still a summary, os falls back to Windows
         rc, log = self.render(tasks, {"hm_f": {}})
         self.assertEqual(rc, 0, log[-1500:])
