@@ -25,6 +25,22 @@ zbx_single_keys: [Server, ServerActive, Hostname, HostMetadata, TLSConnect, TLSA
 zbx_tls_keys: [TLSConnect, TLSAccept, TLSPSKIdentity, TLSPSKFile, TLSCAFile, TLSCertFile, TLSKeyFile,
                TLSServerCertIssuer, TLSServerCertSubject]
 zbx_risky_keys: [AllowKey, DenyKey, EnableRemoteCommands, LogRemoteCommands]
+# Windows: where the official MSI installs Agent 2 (service "Zabbix Agent 2"). Plain YAML strings: a backslash in a
+# Jinja string literal would be read as an escape.
+zbx_win_service: Zabbix Agent 2
+zbx_win_exe: 'C:\Program Files\Zabbix Agent 2\zabbix_agent2.exe'
+zbx_win_conf: 'C:\Program Files\Zabbix Agent 2\zabbix_agent2.conf'
+zbx_win_dropin_dir: 'C:\Program Files\Zabbix Agent 2\zabbix_agent2.d'
+zbx_win_dropin: 'C:\Program Files\Zabbix Agent 2\zabbix_agent2.d\homelab-manager.conf'
+zbx_win_psk_file: 'C:\Program Files\Zabbix Agent 2\zabbix_agent2.psk'
+zbx_win_include: 'Include=C:\Program Files\Zabbix Agent 2\zabbix_agent2.d\*.conf'
+# an Include that already reads the drop-in (the directory, *.conf in it, or the file; absolute or .\): a second one
+# would read it twice, and a key set twice stops the agent
+zbx_win_include_re: '(?i)^\s*Include\s*=\s*(.*[\\/])?zabbix_agent2\.d([\\/](\*\.conf|homelab-manager\.conf)?)?\s*$'
+zbx_win_commented: '   (set in zabbix_agent2.d\homelab-manager.conf)'
+zbx_win_eol: "\r\n"
+# well-known SIDs (names are localized): SYSTEM, BUILTIN\Administrators
+zbx_win_psk_readers: [S-1-5-18, S-1-5-32-544]
 # key families Agent 2 registers itself: a UserParameter with one of them stops it ("key already used"). Built-in
 # plugins always; loadable ones only with their package installed.
 zbx_builtin_key_prefixes: [ceph, docker, memcached, modbus, mqtt, mysql, oracle, redis, smart, systemd]

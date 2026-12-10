@@ -3,3 +3,9 @@
     name: zabbix-agent2
     state: restarted
   when: zbx_agent2_runs | default(false) | bool
+
+# Windows: after zabbix_agent2.exe -T accepted the configuration (tasks/windows.yml)
+- name: Restart Zabbix Agent 2 (Windows)
+  ansible.windows.win_service:
+    name: "{{ zbx_win_service }}"
+    state: restarted

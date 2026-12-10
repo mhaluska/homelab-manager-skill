@@ -434,6 +434,147 @@ class SnmpDesPreflightTests(unittest.TestCase):
         self.assertIn("no discovery/zabbix.json", self.run_tasks(None, "zabbix-server-mysql")["pre"][0])
 
 
+WIN_DIR = "C:\\Program Files\\Zabbix Agent 2"
+WIN_MAIN, WIN_DROPIN = WIN_DIR + "\\zabbix_agent2.conf", WIN_DIR + "\\zabbix_agent2.d\\homelab-manager.conf"
+# what the MSI writes (upstream src/go/conf/zabbix_agent2.win.conf with SERVER/SERVERACTIVE/HOSTNAME set), shortened
+WIN_STOCK = ("# This is a configuration file for Zabbix agent 2 (Windows)\r\n"
+             "# Server=\r\n\r\nServer=10.0.0.5\r\n\r\n# ServerActive=\r\nServerActive=10.0.0.5\r\n"
+             "Hostname=WIN1\r\n# ListenPort=10050\r\nControlSocket=\\\\.\\pipe\\agent.sock\r\n"
+             "# Include configuration files for plugins\r\nInclude=.\\zabbix_agent2.d\\plugins.d\\*.conf\r\n"
+             "# Include=c:\\zabbix\\zabbix_agent2.conf.d\\*.conf\r\n")
+WIN_PLAY = '''- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_role:
+        name: zabbix_agent2
+        tasks_from: windows-settings
+        public: true
+    - ansible.builtin.copy:
+        dest: "{{ out_dir }}/{{ inventory_hostname }}.json"
+        content: "{{ {'settings': zbx_settings, 'main': zbx_win_main_new} | to_json }}"
+      delegate_to: localhost
+      check_mode: false
+    - ansible.builtin.template:
+        src: "{{ dropin_template }}"
+        dest: "{{ out_dir }}/{{ inventory_hostname }}.conf"
+      delegate_to: localhost
+      check_mode: false
+'''
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class WindowsSettingsTests(unittest.TestCase):
+    """Windows gets the Linux drop-in: Server, ServerActive, Hostname, ListenPort and TLS only with a PSK; those keys
+    commented out of the MSI's zabbix_agent2.conf, one Include for the drop-ins (GitHub issues #332, #333)."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "ansible/playbooks").mkdir(parents=True)
+        (self.d / "ansible/playbooks/t.yml").write_text(WIN_PLAY)
+        (self.d / "out").mkdir()
+
+    def run_role(self, files, agent=None, env=None):
+        agent = {"version": "8.0", "server": "10.0.0.5", **(agent or {})}
+        (self.d / "homelab.yaml").write_text(json.dumps(
+            {"secrets": {"zbx-psk": {"kind": "env", "env": "TEST_ZBX_PSK"}},
+             "zabbix": {"host_match": [{"pattern": "{host}.lab"}], "agent": agent}}))
+        hv = {"ansible_python_interpreter": sys.executable, "out_dir": str(self.d / "out"),
+              "dropin_template": str(ROLES / "zabbix_agent2/templates/homelab-manager.conf.j2"),
+              "zbx_win_read": read(files)}
+        (self.d / "inv.json").write_text(json.dumps({"all": {"hosts": {"win1": hv}}}))
+        r = subprocess.run(["ansible-playbook", "-i", str(self.d / "inv.json"), str(self.d / "ansible/playbooks/t.yml")],
+                           capture_output=True, text=True, timeout=300,
+                           env=dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1",
+                                    ANSIBLE_LOCALHOST_WARNING="0", **(env or {})))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads((self.d / "out/win1.json").read_text())
+        return out["settings"], out["main"], (self.d / "out/win1.conf").read_text()
+
+    def test_stock_conf_keys_move_to_the_dropin(self):
+        settings, main, dropin = self.run_role({WIN_MAIN: WIN_STOCK})
+        self.assertEqual(settings, {"Server": "10.0.0.5", "ServerActive": "10.0.0.5", "Hostname": "win1.lab",
+                                    "ListenPort": "10050"})
+        lines = main.split("\r\n")
+        self.assertTrue(main.endswith("\r\n") and "\n" not in main.replace("\r\n", ""))
+        for k in ("Server", "ServerActive", "Hostname"):
+            self.assertFalse([l for l in lines if re.match(rf"\s*{k}\s*=", l)], k)   # no key twice
+        self.assertIn("# Server=10.0.0.5   (set in zabbix_agent2.d\\homelab-manager.conf)", lines)
+        self.assertIn("Include=.\\zabbix_agent2.d\\plugins.d\\*.conf", lines)      # the MSI's other settings stay
+        self.assertIn("ControlSocket=\\\\.\\pipe\\agent.sock", lines)
+        self.assertEqual([l for l in lines if l.startswith("Include=")],
+                         ["Include=.\\zabbix_agent2.d\\plugins.d\\*.conf",
+                          "Include=C:\\Program Files\\Zabbix Agent 2\\zabbix_agent2.d\\*.conf"])
+        self.assertIn("Hostname=win1.lab", dropin.splitlines())
+        self.assertNotIn("TLS", dropin)                                              # no PSK, no TLS keys
+        # the second run changes nothing
+        _, again, _ = self.run_role({WIN_MAIN: main, WIN_DROPIN: dropin})
+        self.assertEqual(again, main)
+
+    def test_existing_include_is_not_added_twice(self):
+        for inc in ("Include=.\\zabbix_agent2.d\\*.conf", "Include=C:\\Program Files\\Zabbix Agent 2\\zabbix_agent2.d\\",
+                    "include = c:/program files/zabbix agent 2/zabbix_agent2.d/homelab-manager.conf"):
+            _, main, _ = self.run_role({WIN_MAIN: WIN_STOCK + inc + "\r\n"})
+            self.assertEqual(len([l for l in main.split("\r\n") if "zabbix_agent2.d" in l and "plugins.d" not in l
+                                  and not l.startswith("#")]), 1, inc)
+
+    def test_psk_sets_tls_keys_and_comments_them_out(self):
+        conf = WIN_STOCK + "TLSConnect=unencrypted\r\nTLSAccept=unencrypted\r\n"
+        settings, main, dropin = self.run_role({WIN_MAIN: conf}, agent={"psk_secret": "zbx-psk", "psk_identity": "lab"},
+                                               env={"TEST_ZBX_PSK": "ab" * 32})
+        self.assertEqual({k: settings[k] for k in ("TLSConnect", "TLSAccept", "TLSPSKIdentity", "TLSPSKFile")},
+                         {"TLSConnect": "psk", "TLSAccept": "psk", "TLSPSKIdentity": "lab",
+                          "TLSPSKFile": WIN_DIR + "\\zabbix_agent2.psk"})
+        self.assertNotIn("ab" * 32, main + dropin + json.dumps(settings))              # the PSK only in its file
+        self.assertIn("TLSAccept=psk", dropin.splitlines())
+        self.assertFalse([l for l in main.split("\r\n") if l.startswith("TLS")])
+
+    def test_tls_set_by_hand_moves_to_the_dropin(self):
+        conf = WIN_STOCK + "TLSConnect=psk\r\nTLSAccept=psk\r\nTLSPSKIdentity=old\r\nTLSPSKFile=C:\\z\\k.psk\r\n"
+        settings, main, dropin = self.run_role({WIN_MAIN: conf}, agent={"mode": "active"})
+        self.assertEqual(settings["TLSPSKIdentity"], "old")
+        self.assertEqual(settings["Server"], "")                       # active only: Server commented out, unset
+        self.assertNotIn("Server=", [l[:7] for l in dropin.splitlines()])
+        self.assertIn("TLSPSKFile=C:\\z\\k.psk", dropin.splitlines())
+        self.assertFalse([l for l in main.split("\r\n") if re.match(r"(TLS|Server=)", l)])
+
+
+class WindowsRoleTextTests(unittest.TestCase):
+    """tasks/windows.yml: the PSK never reaches the MSI or the log, the configuration is tested before the restart,
+    and an upgrade is reported in check mode and configured again in the same run (GitHub issues #332, #333)."""
+    def setUp(self):
+        self.text = (ROLES / "zabbix_agent2/tasks/windows.yml").read_text()
+
+    def task(self, name):
+        a = self.text.index(f"- name: {name}\n")
+        b = self.text.find("- name: ", a + 10)
+        return self.text[a:b if b > 0 else None]
+
+    def test_psk_written_with_no_log_and_never_an_msi_property(self):
+        psk = self.task("PSK")
+        self.assertIn("no_log: true", psk)
+        self.assertIn("lookup('ansible.builtin.env', zbx_psk_env)", psk)
+        msi = self.task("Zabbix Agent 2")
+        self.assertNotRegex(msi, r"(?i)psk|tls")
+        self.assertIn("ansible.windows.win_acl_inheritance", self.text)
+        self.assertEqual(self.text.count("lookup('ansible.builtin.env'"), 1)
+
+    def test_tested_before_restart_and_checked_after(self):
+        self.assertLess(self.text.index('"-T"]'), self.text.index("ansible.builtin.meta: flush_handlers"))
+        self.assertLess(self.text.index("ansible.builtin.meta: flush_handlers"), self.text.index('"agent.ping"]'))
+        handlers = (ROLES / "zabbix_agent2/handlers/main.yml").read_text()
+        self.assertIn("- name: Restart Zabbix Agent 2 (Windows)", handlers)
+        self.assertEqual(self.text.count("notify: Restart Zabbix Agent 2 (Windows)"), 3)
+
+    def test_upgrade_reported_and_reconfigured(self):
+        self.assertIn("would upgrade Zabbix Agent 2 ' ~ zbx_win_have ~ ' → ' ~ zabbix_agent_windows_version", self.text)
+        self.assertIn("have is version(zabbix_agent_windows_version, '<')", self.text)
+        block = self.text[self.text.index("- name: Install or upgrade\n"):self.text.index("# --- configure")]
+        self.assertIn("include_tasks: windows-settings.yml", block)       # the installer's new file, same run
+        self.assertIn("zabbix_agent_windows_sha256 is match('^[0-9a-fA-F]{64}$')", self.text)
+
+
 class ReleaseUpgradeHintTests(unittest.TestCase):
     """A release upgrade leaves HostMetadata naming the old release: the summary of each dist-upgrade playbook names
     zabbix-agent2.yml for hosts the role set up, and zabbix-agent2.yml counts the values it kept (GitHub issue #303)."""

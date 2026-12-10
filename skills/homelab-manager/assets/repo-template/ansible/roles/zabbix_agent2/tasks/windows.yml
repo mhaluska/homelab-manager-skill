@@ -1,6 +1,11 @@
 # Windows (windows component): the official Agent 2 MSI of zabbix_agent_windows_version from cdn.zabbix.com,
-# checked against zabbix_agent_windows_sha256 (from https://www.zabbix.com/download_agents). Server and Hostname
-# are set as MSI properties at install; later changes: the agent's conf file on the host, or reinstall.
+# checked against zabbix_agent_windows_sha256 (from https://www.zabbix.com/download_agents). The settings go into the
+# same drop-in as on Linux, zabbix_agent2.d\homelab-manager.conf (Server, ServerActive, Hostname, ListenPort, and TLS
+# with the PSK); those keys are commented out in zabbix_agent2.conf, as the MSI sets them there (a key set twice stops
+# the agent); tasks/windows-settings.yml works them out. Every run configures the agent again, also after an
+# upgrade: a newer pinned version replaces the installed one (the MSI's major upgrade writes a new
+# zabbix_agent2.conf, so the steps below run again on it).
+# GitHub issues #332, #333.
 - name: A version and its checksum are set
   ansible.builtin.assert:
     that:
@@ -12,54 +17,213 @@
       zabbix_agent_windows_sha256 (the MSI's SHA-256 from https://www.zabbix.com/download_agents) for Windows
       hosts (group_vars/windows.yml). Nothing was installed.
 
-- name: Hostname is known
+# --- read the current state (read-only, also in check mode)
+
+- name: Agent 2 installed
+  ansible.windows.win_stat:
+    path: "{{ zbx_win_exe }}"
+  register: zbx_win_exe_stat
+
+- name: Its version
+  ansible.windows.win_command:
+    argv: ["{{ zbx_win_exe }}", "-V"]
+  register: zbx_win_v
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: zbx_win_exe_stat.stat.exists
+
+- name: Install, upgrade or keep
   ansible.builtin.set_fact:
-    zbx_win_hostname: >-
-      {%- set ns = namespace(name='') -%}
-      {%- set sites = group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | list or ['default'] -%}
-      {%- set domain = (zabbix_agent_homelab.site | default({}, true)).domain | default('', true) -%}
-      {%- for r in zabbix_agent_settings.host_match | default([], true) if not ns.name and r.pattern is defined -%}
-        {%- if (not r.sites | default([]) or r.sites | map('string') | intersect(sites))
-               and (not r.groups | default([]) or r.groups | map('string') | intersect(group_names)) -%}
-          {%- set ns.name = r.pattern | replace('{inventory_hostname}', inventory_hostname)
-                            | replace('{host}', inventory_hostname) | replace('{short}', inventory_hostname.split('.')[0])
-                            | replace('{domain}', domain) -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ zabbix_agent_hostname or ns.name }}
+    zbx_win_have: >-
+      {{ zbx_win_v.stdout | default('') | regex_search('\d+\.\d+\.\d+') or '' }}
+    zbx_win_action: >-
+      {%- set have = zbx_win_v.stdout | default('') | regex_search('\d+\.\d+\.\d+') or '' -%}
+      {{ 'install' if not zbx_win_exe_stat.stat.exists
+         else 'unknown' if not have
+         else 'upgrade' if have is version(zabbix_agent_windows_version, '<')
+         else 'newer' if have is version(zabbix_agent_windows_version, '>')
+         else 'current' }}
 
-- name: Server and Hostname are set
-  ansible.builtin.assert:
-    that:
-      - zabbix_agent_mode in ['both', 'passive', 'active']
-      - (zabbix_agent_server if zabbix_agent_mode != 'active' else zabbix_agent_server_active) | length > 0
-      - zbx_win_hostname | length > 0
-    fail_msg: >-
-      {{ inventory_hostname }}: set zabbix.agent.server (server_active for zabbix.agent.mode active; mode is both,
-      passive or active) and a host_match pattern (or zabbix_host_name).
+- name: Configuration files
+  ansible.windows.win_stat:
+    path: "{{ item }}"
+  loop: ["{{ zbx_win_conf }}", "{{ zbx_win_dropin }}"]
+  register: zbx_win_stat
 
-- name: Download the MSI (checked by its SHA-256)
-  ansible.windows.win_get_url:
-    url: >-
-      https://cdn.zabbix.com/zabbix/binaries/stable/{{ zabbix_agent_version }}/{{ zabbix_agent_windows_version
-      }}/zabbix_agent2-{{ zabbix_agent_windows_version }}-windows-amd64-openssl.msi
-    dest: C:\Windows\Temp\zabbix_agent2-{{ zabbix_agent_windows_version }}.msi
-    checksum: "{{ zabbix_agent_windows_sha256 | lower }}"
-    checksum_algorithm: sha256
+- name: Read them
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ zbx_win_stat.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: zbx_win_read
 
-- name: Zabbix Agent 2
-  ansible.windows.win_package:
-    path: C:\Windows\Temp\zabbix_agent2-{{ zabbix_agent_windows_version }}.msi
-    state: present
-    arguments: >-
-      /qn {{ ('SERVER=' ~ zabbix_agent_server) if zabbix_agent_mode != 'active' else '' }}
-      {{ ('SERVERACTIVE=' ~ zabbix_agent_server_active) if zabbix_agent_mode != 'passive' else '' }}
-      HOSTNAME={{ zbx_win_hostname }} LISTENPORT={{ zabbix_agent_port }}
-  when: not ansible_check_mode
+- name: The settings for this host
+  ansible.builtin.include_tasks: windows-settings.yml
 
-- name: Agent 2 runs
-  ansible.windows.win_service:
-    name: Zabbix Agent 2
-    start_mode: auto
-    state: started
-  when: not ansible_check_mode
+# --- install or upgrade (one host at a time, in a maintenance window: references/monitoring.md "Agent 2")
+
+- name: What the MSI would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ ('would install Zabbix Agent 2 ' ~ zabbix_agent_windows_version)
+      if zbx_win_action == 'install' else ('would upgrade Zabbix Agent 2 ' ~ zbx_win_have ~ ' → ' ~ zabbix_agent_windows_version) }}
+      {{- '' if zbx_win_action == 'install' else ': the installer writes a new zabbix_agent2.conf, and the real run
+      comments the drop-in''s keys out of it again' }}.
+  when: ansible_check_mode and zbx_win_action in ['install', 'upgrade']
+
+- name: Install or upgrade
+  when: zbx_win_action in ['install', 'upgrade'] and not ansible_check_mode
+  block:
+    - name: Download the MSI (checked by its SHA-256)
+      ansible.windows.win_get_url:
+        url: >-
+          https://cdn.zabbix.com/zabbix/binaries/stable/{{ zabbix_agent_version }}/{{ zabbix_agent_windows_version
+          }}/zabbix_agent2-{{ zabbix_agent_windows_version }}-windows-amd64-openssl.msi
+        dest: C:\Windows\Temp\zabbix_agent2-{{ zabbix_agent_windows_version }}.msi
+        checksum: "{{ zabbix_agent_windows_sha256 | lower }}"
+        checksum_algorithm: sha256
+
+    # Server, ServerActive and Hostname as MSI properties only so the agent is sane until the drop-in takes over;
+    # never the PSK (it would show on the msiexec command line and in the installer's log).
+    - name: Zabbix Agent 2
+      ansible.windows.win_package:
+        path: C:\Windows\Temp\zabbix_agent2-{{ zabbix_agent_windows_version }}.msi
+        state: present
+        arguments: >-
+          /qn {{ ('SERVER=' ~ zbx_server) if zbx_server else '' }}
+          {{ ('SERVERACTIVE=' ~ zbx_server_active) if zbx_server_active else '' }}
+          HOSTNAME={{ zbx_hostname }} LISTENPORT={{ zabbix_agent_port }}
+      register: zbx_win_pkg
+
+    - name: Installed version now
+      ansible.windows.win_command:
+        argv: ["{{ zbx_win_exe }}", "-V"]
+      register: zbx_win_v2
+      changed_when: false
+      failed_when: zbx_win_v2.stdout is not search(zabbix_agent_windows_version | regex_escape)
+
+    # registered under other names: a skipped task would overwrite what was read above
+    - name: Configuration files after the installer
+      ansible.windows.win_stat:
+        path: "{{ item }}"
+      loop: ["{{ zbx_win_conf }}", "{{ zbx_win_dropin }}"]
+      register: zbx_win_stat_new
+
+    - name: Read them again
+      ansible.builtin.slurp:
+        src: "{{ item.item }}"
+      loop: "{{ zbx_win_stat_new.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: zbx_win_read_new
+
+    - name: The settings with the installer's file
+      ansible.builtin.include_tasks: windows-settings.yml
+      vars:
+        zbx_win_read: "{{ zbx_win_read_new }}"
+
+# --- configure, start and check
+
+- name: Configure, start and check
+  when: zbx_win_main_raw | length > 0   # check mode on a host without the agent: nothing to configure yet
+  block:
+    - name: The drop-in directory
+      ansible.windows.win_file:
+        path: "{{ zbx_win_dropin_dir }}"
+        state: directory
+
+    - name: Drop-in with the homelab settings
+      ansible.windows.win_template:
+        src: homelab-manager.conf.j2
+        dest: "{{ zbx_win_dropin }}"
+      notify: Restart Zabbix Agent 2 (Windows)
+
+    # from the environment with_secrets.py fills, never an MSI property; readable by SYSTEM and Administrators only
+    - name: PSK
+      ansible.windows.win_copy:
+        dest: "{{ zbx_win_psk_file }}"
+        content: "{{ lookup('ansible.builtin.env', zbx_psk_env) }}"
+      register: zbx_win_psk
+      no_log: true
+      when: zabbix_agent_psk_secret | length > 0
+      notify: Restart Zabbix Agent 2 (Windows)
+
+    - name: PSK file for SYSTEM and Administrators
+      ansible.windows.win_acl:
+        path: "{{ zbx_win_psk_file }}"
+        user: "{{ item }}"
+        rights: FullControl
+        type: allow
+        state: present
+      loop: "{{ zbx_win_psk_readers }}"
+      when: zabbix_agent_psk_secret | length > 0 and not (ansible_check_mode and zbx_win_psk is changed)
+
+    - name: PSK file without inherited access (Users)
+      ansible.windows.win_acl_inheritance:
+        path: "{{ zbx_win_psk_file }}"
+        state: absent
+        reorganize: false
+      when: zabbix_agent_psk_secret | length > 0 and not (ansible_check_mode and zbx_win_psk is changed)
+
+    - name: Settings of the drop-in out of the main file, which reads the drop-ins
+      ansible.windows.win_copy:
+        dest: "{{ zbx_win_conf }}"
+        content: "{{ zbx_win_main_new }}"
+      notify: Restart Zabbix Agent 2 (Windows)
+
+    - name: The configuration is valid
+      ansible.windows.win_command:
+        argv: ["{{ zbx_win_exe }}", "-c", "{{ zbx_win_conf }}", "-T"]
+      register: zbx_win_test
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Stop before a restart with a broken configuration
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: zabbix_agent2.exe -T rejects the configuration
+          ({{ (zbx_win_test.stdout ~ ' ' ~ zbx_win_test.stderr) | trim }}); the agent was not restarted and still runs
+          with what it read before. Check {{ zbx_win_conf }} and {{ zbx_win_dropin }}.
+      when: not ansible_check_mode and zbx_win_test.rc != 0
+
+    - name: Agent 2 runs
+      ansible.windows.win_service:
+        name: "{{ zbx_win_service }}"
+        start_mode: auto
+        state: started
+
+    - name: Apply changed settings
+      ansible.builtin.meta: flush_handlers
+
+    - name: The service is running
+      ansible.windows.win_service_info:
+        name: "{{ zbx_win_service }}"
+      register: zbx_win_svc
+      retries: 5
+      delay: 2
+      until: (zbx_win_svc.services | first | default({})).state | default('') == 'started'
+      failed_when: (zbx_win_svc.services | first | default({})).state | default('') != 'started'
+      when: not ansible_check_mode
+
+    - name: It answers agent.ping
+      ansible.windows.win_command:
+        argv: ["{{ zbx_win_exe }}", "-c", "{{ zbx_win_conf }}", "-t", "agent.ping"]
+      register: zbx_win_ping
+      changed_when: false
+      failed_when: zbx_win_ping.rc != 0 or zbx_win_ping.stdout is not search('\[s\|1\]')
+      when: not ansible_check_mode
+
+- name: Result
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: Zabbix Agent 2 {{ zbx_win_have or '(not installed)' }}
+      {{- (' → ' ~ zabbix_agent_windows_version) if zbx_win_action in ['install', 'upgrade'] else '' }}
+      {{- (' (newer than zabbix_agent_windows_version ' ~ zabbix_agent_windows_version ~ ': left as it is)')
+          if zbx_win_action == 'newer' else '' }}
+      {{- (' (its version was not readable: not upgraded)') if zbx_win_action == 'unknown' else '' }},
+      Hostname={{ zbx_hostname }}, Server={{ zbx_server or '(none: active checks only)' }},
+      ServerActive={{ zbx_server_active or '(none: passive checks only)' }}{{ ', PSK' if zabbix_agent_psk_secret else
+      (', TLS as set before: ' ~ zbx_settings.TLSConnect) if zbx_settings.TLSConnect is defined else '' }}.

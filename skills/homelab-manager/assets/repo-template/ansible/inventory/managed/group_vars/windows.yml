@@ -6,3 +6,8 @@ ansible_become_method: runas
 # or [NTDS, DNS] on a domain controller. Set them here: the Linux unit names of group_vars/all.yml
 # (zabbix-agent2, sshd) don't exist on Windows.
 health_services: []
+
+# Zabbix Agent 2 (playbooks/zabbix-agent2.yml -e target=windows): the official MSI of this full version, checked
+# by its SHA-256 from https://www.zabbix.com/download_agents; a newer pin upgrades installed agents (--check first).
+# zabbix_agent_windows_version: "8.0.3"
+# zabbix_agent_windows_sha256: "<the MSI's SHA-256>"
