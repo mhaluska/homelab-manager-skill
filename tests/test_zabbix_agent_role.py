@@ -540,11 +540,105 @@ class WindowsSettingsTests(unittest.TestCase):
         self.assertFalse([l for l in main.split("\r\n") if re.match(r"(TLS|Server=)", l)])
 
 
+WIN_PLAN_PLAY = '''- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_role:
+        name: zabbix_agent2
+        tasks_from: windows-plan
+        public: true
+    - ansible.builtin.copy:
+        dest: "{{ out_dir }}/{{ inventory_hostname }}.json"
+        content: "{{ {'action': zbx_win_action, 'have': zbx_win_have, 'outdated': zbx_win_outdated} | to_json }}"
+      delegate_to: localhost
+      check_mode: false
+'''
+SHA = "ab" * 32
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class WindowsPlanTests(unittest.TestCase):
+    """tasks/windows-plan.yml: the MSI pin is needed only to install or upgrade; without one an installed agent is
+    configured and an outdated one reported with the step to upgrade it (GitHub issue #334)."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "ansible/playbooks").mkdir(parents=True)
+        (self.d / "ansible/playbooks/t.yml").write_text(WIN_PLAN_PLAY)
+        (self.d / "homelab.yaml").write_text(json.dumps({"zabbix": {"agent": {"version": "8.0"}}}))
+        (self.d / "out").mkdir()
+
+    def plan(self, installed, pin=("", ""), check=False):
+        """installed: the version -V prints (None: no zabbix_agent2.exe)."""
+        hv = {"ansible_python_interpreter": sys.executable, "out_dir": str(self.d / "out"),
+              "zbx_win_exe_stat": {"stat": {"exists": installed is not None}},
+              "zbx_win_v": {"stdout": f"zabbix_agent2 (Zabbix) {installed}\nRevision 1"} if installed else {}}
+        if pin[0]:
+            hv["zabbix_agent_windows_version"] = pin[0]
+        if pin[1]:
+            hv["zabbix_agent_windows_sha256"] = pin[1]
+        (self.d / "inv.json").write_text(json.dumps({"all": {"hosts": {"win1": hv}}}))
+        f = self.d / "out/win1.json"
+        f.unlink(missing_ok=True)
+        r = subprocess.run(["ansible-playbook", "-i", str(self.d / "inv.json"), str(self.d / "ansible/playbooks/t.yml"),
+                            *(["--check"] if check else [])], capture_output=True, text=True, timeout=300,
+                           env=dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1",
+                                    ANSIBLE_LOCALHOST_WARNING="0"))
+        return r, (json.loads(f.read_text()) if f.exists() else None)
+
+    def test_no_pin_and_an_installed_agent_configures(self):
+        for check in (False, True):
+            r, out = self.plan("8.0.2", check=check)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(out, {"action": "configure", "have": "8.0.2", "outdated": ""})
+        self.assertEqual(self.plan("garbled")[1]["action"], "unknown")       # unreadable version: still configured
+
+    def test_no_pin_and_no_agent_fails(self):
+        r, out = self.plan(None)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIsNone(out)
+        self.assertIn("win1: set zabbix_agent_windows_version (a full 8.0.x version) and zabbix_agent_windows_sha256",
+                      r.stdout)
+        self.assertIn("Nothing was installed.", r.stdout)
+        self.assertNotIn("Or leave both unset", r.stdout)
+        self.assertEqual(self.plan(None, pin=("8.0.3", SHA))[1]["action"], "install")
+
+    def test_a_partial_or_malformed_pin_fails(self):
+        for pin in (("8.0.3", ""), ("", SHA), ("8.0", SHA), ("7.4.6", SHA), ("8.0.3", "abc")):
+            r, out = self.plan("7.4.6", pin=pin)
+            self.assertNotEqual(r.returncode, 0, pin)
+            self.assertIsNone(out, pin)
+            self.assertIn("Or leave both unset: the installed agent is then configured", r.stdout, pin)
+
+    def test_pin_upgrades_keeps_or_leaves_newer(self):
+        self.assertEqual(self.plan("7.4.6", pin=("8.0.3", SHA))[1], {"action": "upgrade", "have": "7.4.6",
+                                                                     "outdated": ""})
+        self.assertEqual(self.plan("8.0.3", pin=("8.0.3", SHA.upper()))[1]["action"], "current")
+        self.assertEqual(self.plan("8.0.5", pin=("8.0.3", SHA))[1]["action"], "newer")
+
+    def test_outdated_agent_is_reported_with_the_step(self):
+        for check in (False, True):
+            out = self.plan("7.4.6", check=check)[1]
+            self.assertEqual(out["action"], "configure")
+            self.assertEqual(out["outdated"], "older than the server (8.0): to upgrade it, set "
+                             "zabbix_agent_windows_version and zabbix_agent_windows_sha256 in group_vars/windows.yml"
+                             ' (references/monitoring.md "Agent 2")')
+        self.assertEqual(self.plan("8.0.0")[1]["outdated"], "")
+        self.assertEqual(self.plan("8.2.1")[1]["outdated"], "")                 # newer than the server's line
+        text = (ROLES / "zabbix_agent2/tasks/windows.yml").read_text()
+        result = text[text.index("- name: Result\n"):]
+        self.assertIn("(' (' ~ zbx_win_outdated ~ ')') if zbx_win_outdated", result)
+        self.assertNotIn("when:", result)                                      # printed in check mode too
+
+
 class WindowsRoleTextTests(unittest.TestCase):
     """tasks/windows.yml: the PSK never reaches the MSI or the log, the configuration is tested before the restart,
     and an upgrade is reported in check mode and configured again in the same run (GitHub issues #332, #333)."""
     def setUp(self):
         self.text = (ROLES / "zabbix_agent2/tasks/windows.yml").read_text()
+        self.plan = (ROLES / "zabbix_agent2/tasks/windows-plan.yml").read_text()
 
     def task(self, name):
         a = self.text.index(f"- name: {name}\n")
@@ -569,10 +663,11 @@ class WindowsRoleTextTests(unittest.TestCase):
 
     def test_upgrade_reported_and_reconfigured(self):
         self.assertIn("would upgrade Zabbix Agent 2 ' ~ zbx_win_have ~ ' → ' ~ zabbix_agent_windows_version", self.text)
-        self.assertIn("have is version(zabbix_agent_windows_version, '<')", self.text)
+        self.assertIn("zbx_win_have is version(zabbix_agent_windows_version, '<')", self.plan)
+        self.assertIn("include_tasks: windows-plan.yml", self.text)
         block = self.text[self.text.index("- name: Install or upgrade\n"):self.text.index("# --- configure")]
         self.assertIn("include_tasks: windows-settings.yml", block)       # the installer's new file, same run
-        self.assertIn("zabbix_agent_windows_sha256 is match('^[0-9a-fA-F]{64}$')", self.text)
+        self.assertIn("zabbix_agent_windows_sha256 | string is match('^[0-9a-fA-F]{64}$')", self.plan)
 
 
 class ReleaseUpgradeHintTests(unittest.TestCase):

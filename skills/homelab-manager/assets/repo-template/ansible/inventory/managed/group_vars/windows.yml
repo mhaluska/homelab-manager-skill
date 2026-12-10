@@ -9,5 +9,6 @@ health_services: []
 
 # Zabbix Agent 2 (playbooks/zabbix-agent2.yml -e target=windows): the official MSI of this full version, checked
 # by its SHA-256 from https://www.zabbix.com/download_agents; a newer pin upgrades installed agents (--check first).
+# Needed only to install or upgrade: unset, an installed agent is configured and its MSI left alone.
 # zabbix_agent_windows_version: "8.0.3"
 # zabbix_agent_windows_sha256: "<the MSI's SHA-256>"

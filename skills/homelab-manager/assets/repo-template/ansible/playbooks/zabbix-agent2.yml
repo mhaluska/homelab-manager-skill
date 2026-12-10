@@ -12,7 +12,8 @@
 # Hosts not monitored on purpose (zabbix_monitor: false, or a group in zabbix.ignore_groups) are skipped and listed.
 # Windows hosts (-e target=windows): the official MSI of zabbix_agent_windows_version, checked by
 # zabbix_agent_windows_sha256 (group_vars/windows.yml); an older installed agent is upgraded (one host at a time,
-# --check first). The same drop-in and PSK as on Linux, set again on every run.
+# --check first); without that pin an installed agent is only configured. The same drop-in and PSK as on Linux,
+# set again on every run.
 # Afterwards: add zabbix-agent2 to health_services (group_vars), and `zabbix_api.py discover` shows the agents.
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
 - name: The target matches a host

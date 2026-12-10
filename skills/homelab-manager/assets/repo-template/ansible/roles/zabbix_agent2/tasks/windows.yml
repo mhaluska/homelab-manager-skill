@@ -4,18 +4,9 @@
 # with the PSK); those keys are commented out in zabbix_agent2.conf, as the MSI sets them there (a key set twice stops
 # the agent); tasks/windows-settings.yml works them out. Every run configures the agent again, also after an
 # upgrade: a newer pinned version replaces the installed one (the MSI's major upgrade writes a new
-# zabbix_agent2.conf, so the steps below run again on it).
-# GitHub issues #332, #333.
-- name: A version and its checksum are set
-  ansible.builtin.assert:
-    that:
-      - zabbix_agent_windows_version is match('^\d+\.\d+\.\d+$')
-      - zabbix_agent_windows_version.startswith(zabbix_agent_version ~ '.')
-      - zabbix_agent_windows_sha256 is match('^[0-9a-fA-F]{64}$')
-    fail_msg: >-
-      {{ inventory_hostname }}: set zabbix_agent_windows_version (a full {{ zabbix_agent_version }}.x version) and
-      zabbix_agent_windows_sha256 (the MSI's SHA-256 from https://www.zabbix.com/download_agents) for Windows
-      hosts (group_vars/windows.yml). Nothing was installed.
+# zabbix_agent2.conf, so the steps below run again on it). The pin is needed only to install or upgrade: without
+# one an installed agent is configured and its MSI left alone (tasks/windows-plan.yml).
+# GitHub issues #332, #333, #334.
 
 # --- read the current state (read-only, also in check mode)
 
@@ -33,17 +24,8 @@
   check_mode: false
   when: zbx_win_exe_stat.stat.exists
 
-- name: Install, upgrade or keep
-  ansible.builtin.set_fact:
-    zbx_win_have: >-
-      {{ zbx_win_v.stdout | default('') | regex_search('\d+\.\d+\.\d+') or '' }}
-    zbx_win_action: >-
-      {%- set have = zbx_win_v.stdout | default('') | regex_search('\d+\.\d+\.\d+') or '' -%}
-      {{ 'install' if not zbx_win_exe_stat.stat.exists
-         else 'unknown' if not have
-         else 'upgrade' if have is version(zabbix_agent_windows_version, '<')
-         else 'newer' if have is version(zabbix_agent_windows_version, '>')
-         else 'current' }}
+- name: Install, upgrade or only configure
+  ansible.builtin.include_tasks: windows-plan.yml
 
 - name: Configuration files
   ansible.windows.win_stat:
@@ -189,6 +171,7 @@
           with what it read before. Check {{ zbx_win_conf }} and {{ zbx_win_dropin }}.
       when: not ansible_check_mode and zbx_win_test.rc != 0
 
+    # start mode auto, not the MSI's delayed start: --diff shows that once per host
     - name: Agent 2 runs
       ansible.windows.win_service:
         name: "{{ zbx_win_service }}"
@@ -223,7 +206,8 @@
       {{- (' → ' ~ zabbix_agent_windows_version) if zbx_win_action in ['install', 'upgrade'] else '' }}
       {{- (' (newer than zabbix_agent_windows_version ' ~ zabbix_agent_windows_version ~ ': left as it is)')
           if zbx_win_action == 'newer' else '' }}
-      {{- (' (its version was not readable: not upgraded)') if zbx_win_action == 'unknown' else '' }},
+      {{- (' (its version was not readable: not upgraded)') if zbx_win_action == 'unknown' else '' }}
+      {{- (' (' ~ zbx_win_outdated ~ ')') if zbx_win_outdated else '' }},
       Hostname={{ zbx_hostname }}, Server={{ zbx_server or '(none: active checks only)' }},
       ServerActive={{ zbx_server_active or '(none: passive checks only)' }}{{ ', PSK' if zabbix_agent_psk_secret else
       (', TLS as set before: ' ~ zbx_settings.TLSConnect) if zbx_settings.TLSConnect is defined else '' }}.
