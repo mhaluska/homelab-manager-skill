@@ -676,7 +676,8 @@ def suggestions(target: Path) -> tuple[list[dict], list[tuple[dict, str]]]:
     replaced = {r for r, _, _ in unedited_templates(target)}
     notes = upgrade_notes.pending(target, replaced=replaced)
     try:
-        fixed = issues.fixed_by_release(issues.load(issues.issues_path(issues.hmlib.load_config(target))))
+        fixed = [(i, v) for i, v in issues.fixed_by_release(issues.load(issues.issues_path(
+            issues.hmlib.load_config(target)))) if i["status"] != "testing"]   # known: waits for a test (#337)
     except issues.hmlib.ConfigError:
         fixed = []
     return notes, fixed
@@ -768,7 +769,8 @@ def sync_managed(target: Path, dry_run: bool) -> int:
         print("Reported skill issues fixed by the installed release (tell the user):")
         for i, v in fixed:
             print(f"  {i['id']} (#{i['github_number']}) fixed in {v}: {i['title']}")
-        print("    → mark them resolved with their yes: `issues.py fixed --apply`")
+        print("    → mark them resolved with their yes: `issues.py fixed --apply` (with `--github`: ones the "
+              "maintainer asks to test, status:needs-testing, become `testing` instead)")
     _print_comment_reports(pending)
     _print_absent(absent)
     have = upgrade_notes.installed_version()
