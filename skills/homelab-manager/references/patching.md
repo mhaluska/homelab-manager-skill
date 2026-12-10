@@ -520,6 +520,10 @@ together. Only the target's hosts in the `windows` group are patched; a run with
    (the user's yes) patches physical hosts and other hypervisors' guests without one.
 3. Run it with the user's yes (the guard asks). After each host: automatic services that ran before must still
    run, or the run stops there. Remove the `prepatch-YYYYMMDD` snapshots after a good run (`pve_snapshot.py delete`).
+   The result splits the titles: `installed N (…)` by this run, `failed N (…)` with each HRESULT, and `found but
+   not installed by this run`: updates it selected that were installed elsewhere meanwhile (Defender updates its
+   own definitions) or superseded after a reboot. Report them as such, not as installed or failed; the refresh
+   below shows whether any is still pending.
 4. Refresh `check-updates.yml -e target=<same>` and report what is left (failed updates, `reboot_pending`).
 
 ## Appliances

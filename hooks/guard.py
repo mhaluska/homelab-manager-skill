@@ -2432,7 +2432,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "5b6502f7c4e8fd85037d96e44a8788d9f2f06e14a05ab2d73acaaddfab734c89": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
     "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
-    "1676db86101958facf5bcd683dd8a527420537726acf4572b855ec11de3fedd8": "playbooks/patch-windows.yml",
+    "6c4cf5194e152a43c2311d06790ea4121781dde4f8cd07e249c9fb8d4a9e4968": "playbooks/patch-windows.yml",
     "db35f7149681ce1e16b1a7b42d1ba88cca04f353f15a1a2352d99514a6a8cf27": "playbooks/qnap-containers.yml",
     "0ae69e596455a125597ea8d6818fe6ae4472b2dd64514d2e6631c3aaddf0c4e8": "playbooks/routeros-api-setup.yml",
     "f3e18c8458bdfdefae8b4695c3e6a4074bb347b914a6e19243e9caf5e9c808a4": "playbooks/routeros-command.yml",

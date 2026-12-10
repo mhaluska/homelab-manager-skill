@@ -27,6 +27,8 @@
 # "Zabbix Agent 2"): the Linux unit names of group_vars/all.yml don't exist on Windows. A health service that
 # isn't installed on a target fails the run before any host is patched (also in --check, GitHub issue #329);
 # --check doesn't wait for a stopped one, it names it in the result.
+# The result splits the update titles: installed by this run, failed, and found but not installed by this run
+# (installed elsewhere, e.g. Defender's own definition update, or superseded; GitHub issue #331).
 # no inventory, or a target that matches no host: fail instead of an empty run that exits 0 (GitHub issue #281)
 - name: The target matches a host
   import_playbook: tasks/target-check.yml
@@ -230,18 +232,34 @@
       when: not ansible_check_mode
 
   post_tasks:
+    # installed_update_count counts only the updates this run's install reported as installed; `updates` holds
+    # every update it selected, so the titles are split the same way (GitHub issue #331)
     - name: Result
       ansible.builtin.debug:
         msg: >-
-          {{ inventory_hostname }}: {{ ('would install ' ~ (hm_win.found_update_count | default(0)))
-          if ansible_check_mode else ('installed ' ~ (hm_win.installed_update_count | default(0))
-          ~ ', failed ' ~ (hm_win.failed_update_count | default(0))) }}
-          ({{ titles | join('; ') or 'nothing' }}){{ (', snapshot ' ~ snapshot_name) if snap is changed else '' }}{{
+          {{ inventory_hostname }}: {{ ('would install ' ~ (hm_win.found_update_count | default(0)) ~ ' ('
+          ~ (titles | join('; ') or 'nothing') ~ ')') if ansible_check_mode
+          else ('installed ' ~ (hm_win.installed_update_count | default(0)) ~ ' (' ~ (done | join('; ') or 'nothing')
+          ~ '), failed ' ~ (hm_win.failed_update_count | default(0)) ~ ((' (' ~ failed | join('; ') ~ ')') if failed else '')
+          ~ (("; found but not installed by this run (installed elsewhere, e.g. Defender's own update, or "
+          ~ 'superseded): ' ~ other | join('; ')) if other else '')) }}{{
+          (', snapshot ' ~ snapshot_name) if snap is changed else '' }}{{
           (', no snapshot: ' ~ hm_snapshot_skip) if snapshot | bool and hm_snapshot_skip | default('') | length > 0
           else '' }}{{ (', health_services not running now: ' ~ down | join(', ')) if down else ''
           }}, reboot_pending={{ hm_win.reboot_required | default(false) }}
       vars:
-        titles: "{{ hm_win.updates | default({}) | dict2items | map(attribute='value.title') | list }}"
+        hm_selected: "{{ hm_win.updates | default({}) | dict2items | map(attribute='value') | list }}"
+        titles: "{{ hm_selected | map(attribute='title') | list }}"
+        done: "{{ hm_selected | selectattr('installed', 'defined') | selectattr('installed') | map(attribute='title') | list }}"
+        failed: >-
+          {%- set out = [] -%}
+          {%- for u in hm_selected if u.failure_hresult_code is defined and not u.installed | default(false) -%}
+            {%- set _ = out.append(u.title ~ ' (' ~ ('0x%08X' | format(u.failure_hresult_code | int)) ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
+        other: >-
+          {{ hm_selected | rejectattr('failure_hresult_code', 'defined') | rejectattr('title', 'in', done)
+             | map(attribute='title') | list }}
         down: >-
           {{ hm_health.results | default([]) | selectattr('services', 'defined') | map(attribute='services')
              | map('first') | rejectattr('state', 'eq', 'started') | map(attribute='name') | list }}

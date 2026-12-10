@@ -3065,6 +3065,37 @@ class WindowsUpdatesTests(unittest.TestCase):  # GitHub issues #329, #330, #331
         self.assertIn("hm_health.services | default([]) | length == 0", wait["failed_when"])
         self.assertIn("not ansible_check_mode and", wait["failed_when"])
 
+    def test_result_splits_installed_failed_and_found_elsewhere(self):  # #331
+        _, (_, install) = self.plays("patch-windows.yml")
+        result = next(t for t in install["post_tasks"] if t["name"] == "Result")
+        hm_win = {"found_update_count": 3, "installed_update_count": 1, "failed_update_count": 1,
+                  "reboot_required": True, "updates": {
+                      "a": {"title": "2026-12 Cumulative Update (KB5070001)", "installed": True, "kb": ["5070001"]},
+                      "b": {"title": "Security Intelligence Update for Microsoft Defender", "installed": False},
+                      "c": {"title": "Servicing Stack (KB5070002)", "installed": False,
+                            "failure_hresult_code": 2149842976}}}
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        task = {"vars": result["vars"], **self.writer(result["ansible.builtin.debug"]["msg"], d / "out")}
+        setup = {"ansible.builtin.set_fact": {"hm_win": hm_win}}
+        pv = {"snapshot": False, "snap": {"changed": False}}
+        rc, out = self.render([setup, task], pv)
+        msg = (d / "out").read_text()
+        self.assertEqual(rc, 0, out[-1500:])
+        self.assertIn("localhost: installed 1 (2026-12 Cumulative Update (KB5070001)), failed 1 "
+                      "(Servicing Stack (KB5070002) (0x80240020)); found but not installed by this run (installed "
+                      "elsewhere, e.g. Defender's own update, or superseded): Security Intelligence Update for "
+                      "Microsoft Defender", msg)
+        self.assertTrue(msg.endswith("reboot_pending=True"), msg)
+        rc, out = self.render([setup, {"ansible.builtin.set_fact": {"hm_health": {"results": [
+            {"services": [{"name": "Zabbix Agent 2", "state": "stopped"}]}, {"services": [{"name": "W32Time",
+                                                                                           "state": "started"}]}]}}},
+            task], pv, check=True)
+        msg = (d / "out").read_text()
+        self.assertEqual(rc, 0, out[-1500:])
+        self.assertIn("localhost: would install 3 (2026-12 Cumulative Update (KB5070001); Security Intelligence", msg)
+        self.assertIn(", health_services not running now: Zabbix Agent 2,", msg)
+
     def test_check_updates_records_windows_titles_other_categories_and_os(self):  # #330, #331
         text, plays = self.plays("check-updates.yml")
         win = next(p for p in plays if p["name"].startswith("Pending updates on Windows"))
@@ -4012,6 +4043,13 @@ if host == "10.0.20.12":
 if host == "10.0.20.15":
     sys.stdout.write("bad command name sh (line 1 column 1)\n")
     sys.exit(1)
+if host == "10.0.20.16":   # Windows OpenSSH, PowerShell as the default shell (GitHub issue #331)
+    sys.stderr.write("sh : The term 'sh' is not recognized as the name of a cmdlet, function, script file, or "
+                     "operable program.\n    + FullyQualifiedErrorId : CommandNotFoundException\n")
+    sys.exit(1)
+if host == "10.0.20.18":   # cmd.exe
+    sys.stderr.write("'sh' is not recognized as an internal or external command,\noperable program or batch file.\n")
+    sys.exit(1)
 sys.stdout.write(replies[host])
 '''
 
@@ -4086,6 +4124,17 @@ class SshProbeTests(unittest.TestCase):  # issue 25
         self.assertEqual(net["10.0.20.11"]["ssh_probe"]["os_id"], "rocky")
         self.assertFalse(net["10.0.20.12"]["ssh_probe"]["ok"])
         self.assertNotIn("ssh_probe", net["10.0.20.13"])
+
+    def test_windows_openssh_is_named(self):  # GitHub issue #331
+        r = self.probe("10.0.20.16", "10.0.20.18", "10.0.20.15")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for ip in ("10.0.20.16", "10.0.20.18"):
+            self.assertRegex(r.stdout, ip.replace(".", r"\.") + r" .*logged in, but the shell is PowerShell/cmd "
+                             r"\(Windows OpenSSH: put it in the windows group; check-updates\.yml reads it\)")
+        self.assertRegex(r.stdout, r"10\.0\.20\.15 .*no POSIX shell: network appliance\?")   # RouterOS: as before
+        net = json.loads((self.d / "discovery/network.json").read_text())["sites"]["default"]["hosts"]
+        self.assertEqual(net["10.0.20.16"]["device_type_guess"], "windows")
+        self.assertEqual(net["10.0.20.15"]["ssh_probe"].get("os_name"), None)
 
     def test_empty_agent_says_no_key_loaded(self):  # GitHub issue #122
         env = {**self.env, "FAKE_AGENT_EMPTY": "1"}
