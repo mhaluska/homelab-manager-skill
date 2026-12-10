@@ -373,6 +373,14 @@ class SecurityAuditTests(unittest.TestCase):
         self.assertGreaterEqual(c["medium"], 4)          # guest, proxy silent, queue, config cache …
         self.assertEqual(c["high"], 1)                   # web1's wide system.run
 
+    def test_accepts_of_admin_checks_without_the_admin_token(self):  # GitHub issue #328
+        data = zbx_audit.collect(FakeClient(RO), CFG, INV, None, now=NOW, tls=fake_tls)
+        (self.d / "discovery/zabbix-audit.json").write_text(json.dumps(data))
+        out = self.audit("--no-write").stdout
+        self.assertIn("- Zabbix: in security_audit.zabbix_accept but not found any more (remove them?): "
+                      "`zabbix-gone`\n", out)
+        self.assertIn("- Zabbix: in security_audit.zabbix_accept, not checked this run (kept): `zabbix-no-mfa`", out)
+
     def test_todo_without_audit_file(self):
         (self.d / "discovery/zabbix-audit.json").unlink()
         r = self.audit("--no-write")
