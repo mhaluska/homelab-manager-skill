@@ -1329,7 +1329,8 @@ class AgentMsiTests(unittest.TestCase):
             args.line = "7.4"
             zbx_templates.cmd_agent_msi(args, {"_root": str(tmp)})
         self.assertEqual(op.call_args.args[0].full_url, "https://www.zabbix.com/download_agents")
-        self.assertIn('zabbix_agent_windows_version: "8.0.3"\n  zabbix_agent_windows_sha256: "' + "d" * 64, out.getvalue())
+        self.assertIn('zabbix_agent_windows_version: "8.0.3"\n  zabbix_agent_windows_sha256: "' + "d" * 64,
+                      out.getvalue())
         self.assertIn('zabbix_agent_windows_version: "7.4.6"', out.getvalue())
         args.line = None
         with self.assertRaises(hmlib.ConfigError):
