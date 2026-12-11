@@ -987,13 +987,19 @@ class GuardConfigTests(unittest.TestCase):
         for cmd in (f"{w} zabbix-agent set fw1 --apply", f"{w} haproxy-state fw1 --server web1 --state drain --apply",
                     f"{w} firmware check fw1 --apply", f"{w} firmware update fw1 --apply",
                     f"{w} firmware update fw1 --master-ok --apply", f"{w} package install fw1 os-zabbix8-agent --apply",
-                    f"{w} --site b firmware update fw1 --app", "python3 /p/opnsense_api.py firmware update fw1 --apply"):
+                    f"{w} --site b firmware update fw1 --app", "python3 /p/opnsense_api.py firmware update fw1 --apply",
+                    f"{w} publish fw1 --host app.example.com --to 192.0.2.10:8080 --apply",   # GitHub issue #345
+                    f"{w} publish fw1 --host app.example.com --to 192.0.2.10:443 --like web.example.com --tls-backend --ap",
+                    f"{w} unpublish fw1 --host app.example.com --apply"):
             self.assertEqual(self.d(cmd), "ask", cmd)
         r = "python3 /p/with_secrets.py opnsense-fw1-ro -- python3 /p/opnsense_api.py"
         for cmd in (f"{r} info", f"{r} audit fw1 --warn-days 30", f"{r} backup fw1 --dest /tmp/x",
                     f"{r} zabbix-agent get", f"{r} firmware status fw1", f"{w} zabbix-agent set fw1",
                     f"{w} haproxy-state fw1 --server web1 --state drain", f"{w} firmware update fw1",
-                    f"{w} package install fw1 os-haproxy", f"{w} firmware check fw1"):
+                    f"{w} package install fw1 os-haproxy", f"{w} firmware check fw1",
+                    f"{r} haproxy-sites fw1", f"{r} haproxy-sites fw1 --host app.example.com --json",
+                    f"{w} publish fw1 --host app.example.com --to 192.0.2.10:8080 --frontend https",
+                    f"{w} unpublish fw1 --host app.example.com"):
             self.assertIsNone(self.d(cmd), cmd)
 
     def test_lxc_baseline_and_group_windows_ask(self):  # GitHub issues #191, #196
@@ -1348,6 +1354,9 @@ class ReadonlyTests(unittest.TestCase):
             py("opnsense_api.py", "haproxy-state fw1 --match web --state drain"),
             py("opnsense_api.py", "package remove fw1 os-x"),   # a dry run without --apply
             py("opnsense_api.py", "package remove fw1 os-haproxy --critical-ok"),
+            py("opnsense_api.py", "haproxy-sites fw1 --host app.example.com --json"),   # GitHub issue #345
+            py("opnsense_api.py", "publish fw1 --host a.example.com --to 192.0.2.10:80 --like b.example.com --tls-backend"),
+            py("opnsense_api.py", "unpublish fw1 --host a.example.com"),
             py("routeros_api.py", "--site home info r1 --no-write"), py("routeros_api.py", "info"),
             py("routeros_api.py", "get r1 /ip/address --where interface=bridge --where disabled=false"),
             py("routeros_api.py", "plan --json"), py("routeros_api.py", "drift r1 r2 --no-write"),
@@ -1397,6 +1406,9 @@ class ReadonlyTests(unittest.TestCase):
             py("opnsense_api.py", "haproxy-state fw1 --server w --state drain --apply"),
             py("opnsense_api.py", "firmware check fw1 --apply"), py("opnsense_api.py", "package remove fw1 os-x --apply"),
             py("opnsense_api.py", "haproxy-state fw1 --match web --state drain --apply"),
+            py("opnsense_api.py", "publish fw1 --host a.example.com --to 192.0.2.10:80 --apply"),
+            py("opnsense_api.py", "unpublish fw1 --host a.example.com --apply"),
+            py("opnsense_api.py", "haproxy-sites fw1 --apply"), py("opnsense_api.py", "publish fw1 --hostx a"),
             py("opnsense_api.py", "info --site home"),   # a main-parser option after the subcommand: an error
             py("zabbix_api.py", "apply zabbix/plan.json"), py("zabbix_api.py", "probe https://zbx.example.com"),
             py("zabbix_api.py", "init-config"), py("zabbix_api.py", "propose --write"),

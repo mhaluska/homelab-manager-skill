@@ -413,8 +413,8 @@ class ZabbixPlanTests(unittest.TestCase):
         self.assertEqual({c[0] for c in changes}, {"Server", "ServerActive"})
 
 
-class CommandTests(unittest.TestCase):
-    """The write commands against a fake firewall: nothing is sent without --apply."""
+class CommandBase(unittest.TestCase):
+    """A configured firewall fw1 with both keys in the environment and a fake clock."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -460,6 +460,10 @@ class CommandTests(unittest.TestCase):
 
     def writes(self, fake):
         return [p for m, p, _ in fake.calls if m == "POST" and not p.rsplit("/", 1)[-1].startswith("search")]
+
+
+class CommandTests(CommandBase):
+    """The write commands against a fake firewall: nothing is sent without --apply."""
 
     def test_zabbix_agent_set_dry_run_and_apply(self):
         state = {"doc": zbx_doc()}
@@ -892,6 +896,303 @@ class JoinTests(unittest.TestCase):
         self.assertIn("1 audit finding(s)", rows[0]["state"])
         extra = overview.opnsense_rows({}, st, {"opnsense.json": self.doc()}, [], {})
         self.assertEqual([r["name"] for r in extra], ["fw1"])
+
+
+class FakeHap:
+    """A stateful os-haproxy settings API: search, get, add, set (frontend linkedActions), del, configtest,
+    reconfigure. Ids are u-<kind>-<n>; get_frontend answers linkedActions as OPNsense does: every action as an option,
+    the selected ones first in stored order."""
+
+    KINDS = {"server": "servers", "backend": "backends", "acl": "acls", "action": "actions", "frontend": "frontends"}
+
+    def __init__(self, configtest="Configuration file is valid", fail_add=None, set_order=None):
+        self.data = {
+            "frontends": [
+                {"uuid": "f-https", "name": "https", "enabled": "1", "mode": "http", "ssl_enabled": "1",
+                 "ssl_certificates": "r-app", "linkedActions": "a-app"},
+                {"uuid": "f-sni", "name": "sni", "enabled": "1", "mode": "ssl", "ssl_enabled": "0",
+                 "ssl_certificates": "", "linkedActions": "a-git"},
+                {"uuid": "f-old", "name": "old", "enabled": "0", "mode": "http", "linkedActions": ""}],
+            "backends": [
+                {"uuid": "b-app", "name": "bk_app", "enabled": "1", "mode": "http", "algorithm": "roundrobin",
+                 "healthCheckEnabled": "0", "linkedServers": "s-app"},
+                {"uuid": "b-git", "name": "bk_git", "enabled": "1", "mode": "tcp", "linkedServers": "s-git"},
+                {"uuid": "b-shared", "name": "bk_shared", "enabled": "1", "mode": "http", "linkedServers": "s-sh"}],
+            "servers": [
+                {"uuid": "s-app", "name": "app1", "address": "192.0.2.21", "port": "8443", "ssl": "1", "sslVerify": "0",
+                 "enabled": "1"},
+                {"uuid": "s-git", "name": "git1", "address": "192.0.2.22", "port": "443", "ssl": "0", "enabled": "1"},
+                {"uuid": "s-sh", "name": "sh1", "address": "192.0.2.23", "port": "80", "ssl": "0", "enabled": "1"}],
+            "acls": [
+                {"uuid": "l-app", "name": "app host", "expression": "hdr", "hdr": "app.example.test", "negate": "0"},
+                {"uuid": "l-git", "name": "git sni", "expression": "ssl_sni", "ssl_sni": "git.example.test"},
+                {"uuid": "l-wild", "name": "dev suffix", "expression": "hdr_end", "hdr_end": ".dev.example.test"},
+                {"uuid": "l-one", "name": "one host", "expression": "hdr", "hdr": "one.example.test"},
+                {"uuid": "l-two", "name": "two host", "expression": "hdr", "hdr": "two.example.test"},
+                {"uuid": "l-path", "name": "acme path", "expression": "path_beg", "path_beg": "/.well-known/"}],
+            "actions": [
+                {"uuid": "a-app", "name": "app", "type": "use_backend", "use_backend": "b-app", "linkedAcls": "l-app",
+                 "operator": "and", "enabled": "1"},
+                {"uuid": "a-git", "name": "git", "type": "use_backend", "use_backend": "b-git", "linkedAcls": "l-git",
+                 "operator": "and", "enabled": "1"},
+                {"uuid": "a-dev", "name": "dev", "type": "use_backend", "use_backend": "b-shared",
+                 "linkedAcls": "l-wild", "operator": "and", "enabled": "1"},
+                {"uuid": "a-both", "name": "one or two", "type": "use_backend", "use_backend": "b-shared",
+                 "linkedAcls": "l-one,l-two", "operator": "or", "enabled": "1"}]}
+        self.configtest = configtest
+        self.fail_add = fail_add          # a kind whose add fails validation
+        self.set_order = set_order        # a function that reorders what set_frontend stores (a buggy firewall)
+        self.n = 0
+        self.log = []
+
+    def routes(self):
+        r = {("POST", f"haproxy/settings/search_{k}"): (lambda b, k=k: {"rows": [dict(x) for x in self.data[k]]})
+             for k in self.KINDS.values()}
+        r.update({
+            ("GET", "haproxy/statistics/counters"): [
+                {"pxname": "bk_app", "svname": "app1", "addr": "192.0.2.21:8443", "status": "UP"}],
+            ("POST", "trust/cert/search"): {"rows": [{"descr": "app", "refid": "r-app", "commonname": "app.example.test"}]},
+            ("POST", "acmeclient/certificates/search"): {"rows": [
+                {"uuid": "c-app", "name": "app.example.test", "altNames": "", "certRefId": "r-app"},
+                {"uuid": "c-new", "name": "new.example.test", "altNames": "", "certRefId": "r-new"}]},
+            ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1</time>"
+                                                  b"</revision></opnsense>",
+            ("GET", "haproxy/service/configtest"): lambda b: {"result": self.configtest},
+            ("POST", "haproxy/service/reconfigure"): lambda b: self.logged("reconfigure", {"status": "ok"})})
+        for kind, pool in self.KINDS.items():
+            r[("POST", f"haproxy/settings/add_{kind}")] = lambda b, kind=kind, pool=pool: self.add(kind, pool, b)
+            for x in self.data[pool]:
+                self.object_routes(r, kind, pool, x["uuid"])
+        return r
+
+    def logged(self, what, ans):
+        self.log.append(what)
+        return ans
+
+    def object_routes(self, r, kind, pool, uuid):
+        r[("POST", f"haproxy/settings/del_{kind}/{uuid}")] = lambda b: self.delete(kind, pool, uuid)
+        if kind == "frontend":
+            r[("GET", f"haproxy/settings/get_frontend/{uuid}")] = lambda b: self.get_front(uuid)
+            r[("POST", f"haproxy/settings/set_frontend/{uuid}")] = lambda b: self.set_front(uuid, b)
+
+    def add(self, kind, pool, body):
+        if kind == self.fail_add:
+            return {"result": "failed", "validations": {f"{kind}.name": "bad"}}
+        self.n += 1
+        uuid = f"u-{kind}-{self.n}"
+        self.data[pool].append({"uuid": uuid, **body[kind]})
+        self.log.append(f"add {kind}")
+        self.fake.routes.update(self.extra(kind, pool, uuid))
+        return {"result": "saved", "uuid": uuid}
+
+    def extra(self, kind, pool, uuid):
+        r = {}
+        self.object_routes(r, kind, pool, uuid)
+        return r
+
+    def delete(self, kind, pool, uuid):
+        self.data[pool] = [x for x in self.data[pool] if x["uuid"] != uuid]
+        self.log.append(f"del {kind} {uuid}")
+        return {"result": "deleted"}
+
+    def front(self, uuid):
+        return next(x for x in self.data["frontends"] if x["uuid"] == uuid)
+
+    def get_front(self, uuid):
+        sel = o.csv_list(self.front(uuid)["linkedActions"])
+        rest = [x["uuid"] for x in self.data["actions"] if x["uuid"] not in sel]
+        opts = {u: {"value": u, "selected": 1} for u in sel}
+        opts.update({u: {"value": u, "selected": 0} for u in rest})
+        return {"frontend": {"linkedActions": opts}}
+
+    def set_front(self, uuid, body):
+        want = o.csv_list(body["frontend"]["linkedActions"])
+        if self.set_order:
+            want = self.set_order(want)
+        self.front(uuid)["linkedActions"] = ",".join(want)
+        self.log.append(f"set {uuid} {','.join(want)}")
+        return {"result": "saved"}
+
+
+class HaproxySiteTests(CommandBase):
+    """haproxy-sites, publish and unpublish (GitHub issue #345) against a stateful fake os-haproxy."""
+
+    def run_hap(self, hap, *argv):
+        fake = FakeFW({})
+        hap.fake = fake
+        fake.routes.update(hap.routes())
+        real = o.Client
+
+        def make(cfg, fw, cred, role):
+            return real(o.base_url(fw), cred, role, transport=fake)
+        out = io.StringIO()
+        with unittest.mock.patch.object(o, "client", make), contextlib.redirect_stdout(out):
+            a = o.parser().parse_args(list(argv))
+            rc = o.COMMANDS[(a.cmd, getattr(a, "action", None))](self.cfg, a)
+        return rc, out.getvalue(), fake
+
+    def test_sites_listing(self):
+        hap = FakeHap()
+        rc, out, fake = self.run_hap(hap, "haproxy-sites", "fw1")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("app.example.test  (exact, hdr ACL 'app host')", out)
+        self.assertIn("frontend https (http, TLS) · action 'app'", out)
+        self.assertIn("backend  bk_app (http): app1 192.0.2.21:8443 tls UP", out)
+        self.assertIn("cert     app.example.test (ACME, refid r-app)", out)
+        self.assertIn("git.example.test  (exact, ssl_sni", out)
+        self.assertIn("TLS passthrough", out)
+        self.assertIn("(one of 2 ACLs, or)", out)
+        rc, out, _ = self.run_hap(hap, "haproxy-sites", "fw1", "--host", "x.dev.example.test", "--json")
+        doc = json.loads(out)
+        self.assertEqual([(s["match"], s["host"], s["backend"]["name"]) for s in doc["sites"]],
+                         [("suffix", ".dev.example.test", "bk_shared")])
+        self.assertTrue(all(m in ("GET", "POST") and (m == "GET" or "search" in p) for m, p, _ in fake.calls))
+
+    def test_publish_plan_and_frontend_choice(self):
+        hap = FakeHap()
+        rc, out, fake = self.run_hap(hap, "publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.30:8080")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("no single frontend routes by host name", out)
+        self.assertIn("https (http, TLS), sni (ssl)", out)
+        rc, out, fake = self.run_hap(hap, "publish", "fw1", "--host", "New.Example.test.", "--to", "192.0.2.30:8080",
+                                     "--frontend", "https")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        for line in ("create server  srv_new_example_test: 192.0.2.30:8080",
+                     "create backend be_new_example_test: mode http, source, health check on",
+                     "create acl     acl_new_example_test: hdr new.example.test",
+                     "create action  act_new_example_test: use_backend be_new_example_test if acl_new_example_test",
+                     "append act_new_example_test to the end of frontend https (http, TLS) (1 action(s) before it"):
+            self.assertIn(line, out)
+        # --like takes the frontend, the ACL type and the backend/server settings of an existing site
+        rc, out, _ = self.run_hap(hap, "publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.30:8443",
+                                  "--like", "app.example.test")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("192.0.2.30:8443 tls (certificate not verified)", out)
+        self.assertIn("mode http, roundrobin, health check off", out)
+        self.assertIn("settings copied from app.example.test: backend bk_app, server app1", out)
+        rc, out, _ = self.run_hap(hap, "publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.30:443",
+                                  "--like", "git.example.test", "--tls-backend")
+        self.assertIn("acl_new_example_test: ssl_sni new.example.test", out)
+        self.assertIn("mode tcp", out)
+        self.assertIn("--tls-backend ignored", out)
+        # a suffix rule already matching it is a warning; an exact one refuses
+        rc, out, _ = self.run_hap(hap, "publish", "fw1", "--host", "x.dev.example.test", "--to", "192.0.2.30:80",
+                                  "--frontend", "https")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("warning: suffix ACL 'dev suffix'", out)
+        rc, out, _ = self.run_hap(hap, "publish", "fw1", "--host", "app.example.test", "--to", "192.0.2.30:80",
+                                  "--frontend", "https")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("already has an exact host rule: ACL 'app host'", out)
+        for bad in (["--to", "192.0.2.30"], ["--to", "192.0.2.30:0"], ["--host", "*.example.test"]):
+            args = {"--host": "n.example.test", "--to": "192.0.2.30:80"}
+            args[bad[0]] = bad[1]
+            with self.assertRaises(hmlib.ConfigError):
+                self.run_hap(hap, "publish", "fw1", *[x for kv in args.items() for x in kv], "--frontend", "https")
+
+    def test_publish_apply_keeps_order_and_is_idempotent(self):
+        hap = FakeHap()
+        hap.front("f-https")["linkedActions"] = "a-app,a-dev"
+        args = ("publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.30:8080", "--frontend", "https")
+        rc, out, fake = self.run_hap(hap, *args, "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([x for x in hap.log if not x.startswith("set")],
+                         ["add server", "add backend", "add acl", "add action", "reconfigure"])
+        self.assertEqual(hap.front("f-https")["linkedActions"], "a-app,a-dev,u-action-4")
+        self.assertIn("config backup:", out)
+        self.assertEqual(len(list(self.backups.glob("fw1-config-*.xml"))), 1)
+        self.assertIn("configtest clean", out)
+        self.assertIn("new.example.test  (exact, hdr ACL 'acl_new_example_test')", out)
+        self.assertIn("cert     new.example.test (ACME, refid r-new; NOT on this frontend", out)
+        be = next(x for x in hap.data["backends"] if x["name"] == "be_new_example_test")
+        act = next(x for x in hap.data["actions"] if x["name"] == "act_new_example_test")
+        self.assertEqual((be["linkedServers"], act["use_backend"], act["linkedAcls"]),
+                         ("u-server-1", "u-backend-2", "u-acl-3"))
+        # a second run finds everything
+        rc, out, fake = self.run_hap(hap, *args, "--apply")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("already published, nothing to do", out)
+        self.assertIn("exists server  srv_new_example_test", out)
+        # a run after a partial one creates only what is missing
+        hap.data["actions"] = [x for x in hap.data["actions"] if x["uuid"] != "u-action-4"]
+        hap.front("f-https")["linkedActions"] = "a-app,a-dev"
+        rc, out, fake = self.run_hap(hap, *args)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("exists acl     acl_new_example_test", out)
+        self.assertIn("create action  act_new_example_test", out)
+        # an object of that name with other values refuses
+        rc, out, fake = self.run_hap(hap, "publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.31:8080",
+                                     "--frontend", "https", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("server srv_new_example_test exists with other values (address: 192.0.2.30 -> 192.0.2.31)", out)
+
+    def test_publish_rollback(self):
+        # configtest not clean: everything created is deleted newest first, the frontend restored, no reconfigure
+        hap = FakeHap(configtest="[ALERT] (1) : config : parsing [/usr/local/etc/haproxy.conf:42] : unknown keyword")
+        args = ("publish", "fw1", "--host", "new.example.test", "--to", "192.0.2.30:8080", "--frontend", "https",
+                "--apply")
+        rc, out, fake = self.run_hap(hap, *args)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("configtest is not clean", out)
+        self.assertNotIn("reconfigure", hap.log)
+        self.assertEqual(hap.log[-4:], ["del action u-action-4", "del acl u-acl-3", "del backend u-backend-2",
+                                        "del server u-server-1"])
+        self.assertEqual(hap.front("f-https")["linkedActions"], "a-app")
+        self.assertIn("rolled back: frontend actions restored", out)
+        self.assertIn("nothing was reconfigured", out)
+        self.assertFalse(any(x["name"].endswith("new_example_test") for k in FakeHap.KINDS.values()
+                             for x in hap.data[k]))
+        # a failed add: only what was created before it goes
+        hap = FakeHap(fail_add="acl")
+        rc, out, fake = self.run_hap(hap, *args)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("add acl acl_new_example_test: not saved", out)
+        self.assertEqual(hap.log, ["add server", "add backend", "del backend u-backend-2", "del server u-server-1"])
+        # the frontend stores another order: read back fails, rolled back
+        hap = FakeHap(set_order=lambda w: list(reversed(w)))
+        rc, out, fake = self.run_hap(hap, *args)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("another order", out)
+        self.assertNotIn("reconfigure", hap.log)
+
+    def test_unpublish(self):
+        hap = FakeHap()
+        rc, out, fake = self.run_hap(hap, "unpublish", "fw1", "--host", "one.example.test", "--apply")
+        self.assertEqual((rc, self.writes(fake)), (1, []), out)
+        self.assertIn("action 'one or two' also tests ACL(s) 'two host'", out)
+        self.assertIn("backend 'bk_shared' is also used by 'dev'", out)
+        rc, out, fake = self.run_hap(hap, "unpublish", "fw1", "--host", "x.dev.example.test")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("suffix ACL 'dev suffix': a shared rule", out)
+        # an AND-ed path condition belongs to the site; the path ACL itself stays
+        hap.data["actions"].append({"uuid": "a-app-acme", "name": "app acme", "type": "use_backend",
+                                    "use_backend": "b-app", "linkedAcls": "l-app,l-path", "operator": "and",
+                                    "enabled": "1"})
+        hap.front("f-https")["linkedActions"] = "a-dev,a-app,a-app-acme,a-both"
+        rc, out, fake = self.run_hap(hap, "unpublish", "fw1", "--host", "app.example.test")
+        self.assertEqual((rc, self.writes(fake)), (0, []), out)
+        self.assertIn("ACME certificate 'app.example.test' stays: no other host rule needs it now", out)
+        rc, out, fake = self.run_hap(hap, "unpublish", "fw1", "--host", "app.example.test", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(hap.front("f-https")["linkedActions"], "a-dev,a-both")
+        self.assertEqual([x for x in hap.log if not x.startswith("set")],
+                         ["del action a-app", "del action a-app-acme", "del acl l-app", "del backend b-app",
+                          "del server s-app", "reconfigure"])
+        self.assertIn("l-path", [x["uuid"] for x in hap.data["acls"]])
+        # configtest not clean after the deletes: no reconfigure
+        hap = FakeHap(configtest="[ALERT] broken")
+        rc, out, fake = self.run_hap(hap, "unpublish", "fw1", "--host", "git.example.test", "--apply")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("reconfigure", hap.log)
+        self.assertIn("nothing was reconfigured", out)
+
+    def test_ro_key_never_writes(self):
+        c, fake = client(FakeHap().routes(), "ro")
+        h, unread = o.read_hap(c)
+        self.assertEqual(unread, {})
+        self.assertEqual(len(o.site_list(h)), 5)
+        with self.assertRaises(o.ApiError):
+            c.post("haproxy/settings/add_server", {})
 
 
 if __name__ == "__main__":

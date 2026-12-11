@@ -116,8 +116,9 @@ lists what still names it in public DNS and on the firewalls; `dns_api.py forget
 MX, SRV, NS, CAA and TXT values naming a removed name are listed, never changed. A name that more than three
 CNAMEs point at gets a warning: that is a shared front (HAProxy's public name, a tunnel), not a guest; name the
 guest behind it instead. On the firewalls it lists the HAProxy servers, backends and rules and the ACME
-certificate names to remove by hand (the skill doesn't change HAProxy or ACME; refresh `opnsense_api.py audit`
-first when they changed). With the user's yes: `forget … --write` removes the entries from `dns/<zone>.yaml`
+certificate names to remove (refresh `opnsense_api.py audit` first when they changed): `opnsense_api.py unpublish
+<fw> --host <name>` removes a name's HAProxy chain (references/windows-appliances.md); ACME certificates stay a manual
+step (it names the entry that no longer has a user). With the user's yes: `forget … --write` removes the entries from `dns/<zone>.yaml`
 (`absent: true` in a `managed: listed` zone, so the record goes at the provider too), then `plan` and `apply`
 each zone with its own yes (removals need `--allow-destructive`). Run `opnsense_api.py audit` and
 `dns_api.py check` afterwards: what is left shows up there.

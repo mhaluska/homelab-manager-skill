@@ -13,10 +13,17 @@ Read-only (the firewall's read-only key, secret opnsense-<fw>-ro):
     opnsense_api.py firmware status [FW ...]                 installed version and pending updates, as last checked
     opnsense_api.py get FW PATH [--max-chars N]              one GET (e.g. core/firmware/info): JSON only, secret-like
                                                              values masked, capped; refuses write-like actions (#244)
+    opnsense_api.py haproxy-sites FW [--host X] [--json]     fqdn -> ACL -> action -> backend -> servers (live state)
+                                                             -> frontend -> certificate (#345)
 
 Writes (the read-write key, secret opnsense-<fw>-rw): each only shows what it would do unless --apply is given:
     opnsense_api.py zabbix-agent set FW ... [--server S] [--server-active S] [--hostname H] [--no-psk] [--apply]
     opnsense_api.py haproxy-state FW --server NAME|ADDRESS|--match TEXT [--backend B] --state drain|ready|maint [--apply]
+    opnsense_api.py publish FW --host FQDN --to ADDR:PORT [--frontend F] [--like FQDN] [--tls-backend] [--apply]
+                                                             config backup, server -> backend -> host ACL -> action,
+                                                             appended to the frontend; configtest, then reconfigure;
+                                                             a failed step removes what the run created (#345)
+    opnsense_api.py unpublish FW --host FQDN [--apply]       the reverse; refuses objects another site uses; leaves ACME
     opnsense_api.py firmware check FW ... [--apply]          refresh the update status from the mirror
     opnsense_api.py firmware update FW [--master-ok] [--apply]   config backup, update, wait for the reboot, verify
     opnsense_api.py package install FW PKG [--apply]         a plugin (os-…) on an up-to-date base; never a removal
@@ -1809,6 +1816,719 @@ def cmd_package_remove(cfg, a) -> int:
     return 0 if verify_services(c, left) else 1
 
 
+# --------------------------------------------------------------------------- HAProxy sites (GitHub issue #345)
+
+HAP_KINDS = ("frontends", "backends", "servers", "acls", "actions")
+FQDN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+ADDR_RE = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
+# the names publish gives its objects: <prefix>_<fqdn with every character but a-z, 0-9 and - as _>. OPNsense refuses
+# dots in ACL names, so the same scheme for all four keeps them recognisable (app.example.com -> be_app_example_com)
+PUB_PREFIX = {"server": "srv", "backend": "be", "acl": "acl", "action": "act"}
+PUB_ORDER = ("server", "backend", "acl", "action")
+# what --like copies from the existing site's backend and server (raw values of the search answer)
+LIKE_BACKEND = ("mode", "algorithm", "healthCheckEnabled", "healthCheck", "persistence", "stickiness_pattern",
+                "stickiness_expire", "stickiness_size", "tuning_httpreuse", "forwardFor", "http2Enabled")
+LIKE_SERVER = ("ssl", "sslVerify", "sslCA", "sslSNI")
+CONFIGTEST_BAD = re.compile(r"\[(ALERT|FATAL)\]|\berror\b|\binvalid\b|not valid", re.I)
+
+
+def is_on(v) -> bool:
+    return str(v) == "1"
+
+
+def by_uuid(rs: list[dict]) -> dict[str, dict]:
+    return {str(r.get("uuid")): r for r in rs or [] if r.get("uuid")}
+
+
+def acl_hosts(r: dict) -> tuple[str | None, list[str]]:
+    """(match kind, values) of a host/SNI ACL; (None, []) for any other expression. Only the field named after the
+    expression counts (OPNsense keeps old values in the others)."""
+    expr = str(r.get("expression") or "")
+    kind = HOST_MATCH.get(expr)
+    if not kind:
+        return None, []
+    raw = str(r.get(expr) or "")
+    vals = [raw] if kind == "regex" else re.split(r"[\s,]+", raw)
+    vals = [v.strip() if kind == "regex" else v.strip().lower().rstrip(".") for v in vals]
+    return kind, [clean(v, 200) for v in vals if v]
+
+
+def host_matches(kind: str, value: str, host: str) -> bool:
+    if kind == "exact":
+        return host == value
+    if kind == "suffix":
+        return host.endswith(value)
+    if kind == "prefix":
+        return host.startswith(value)
+    if kind == "sub":
+        return value in host
+    try:
+        return re.search(value, host, re.I) is not None
+    except re.error:
+        return False
+
+
+def covers(names: list[str], host: str) -> bool:
+    """A certificate with these names is valid for host (exact, or a one-level wildcard)."""
+    return any(n == host or (n.startswith("*.") and host.split(".", 1)[-1] == n[2:]) for n in names)
+
+
+def front_view(f: dict | None) -> dict | None:
+    if not f:
+        return None
+    mode = str(f.get("mode") or "http")
+    return {"uuid": str(f.get("uuid") or ""), "name": clean(f.get("name"), 80) or "", "mode": mode,
+            "enabled": is_on(f.get("enabled")), "tls": mode == "http" and is_on(f.get("ssl_enabled"))}
+
+
+def site_cert(host: str | None, f: dict | None, h: dict) -> dict | None:
+    """The certificate a frontend serves for host: kind acme|trust (with linked: on the frontend or not), passthrough
+    (TLS ends on the backend), plain (no TLS), unmatched (no certificate names it), unread or unknown (a pattern)."""
+    if not f:
+        return None
+    fv = front_view(f)
+    if fv["mode"] in ("ssl", "tcp"):
+        return {"kind": "passthrough"}
+    if not fv["tls"]:
+        return {"kind": "plain"}
+    if not host:
+        return {"kind": "unknown"}
+    if h.get("acme") is None and h.get("certs") is None:
+        return {"kind": "unread"}
+    refs = set(csv_list(f.get("ssl_certificates")) + csv_list(f.get("ssl_default_certificate")))
+    cands = []
+    for e in h.get("acme") or []:
+        if covers(acme_names(e), host):
+            ref = clean(e.get("certRefId"), 40) or ""
+            cands.append({"kind": "acme", "name": clean(e.get("name"), 120) or "", "refid": ref,
+                          "acme_uuid": str(e.get("uuid") or ""), "linked": bool(ref) and ref in refs})
+    for t in h.get("certs") or []:
+        ref = clean(t.get("refid"), 40) or ""
+        cn = (clean(t.get("commonname"), 200) or "").lower()
+        if ref in refs and covers([cn], host) and not any(c["refid"] == ref for c in cands):
+            cands.append({"kind": "trust", "name": clean(t.get("descr"), 120) or cn, "refid": ref, "linked": True})
+    cands.sort(key=lambda c: not c["linked"])
+    return cands[0] if cands else {"kind": "unmatched", "count": len(refs)}
+
+
+def site_list(h: dict, host: str | None = None) -> list[dict]:
+    """fqdn -> ACL -> use_backend action -> backend -> servers (live state) -> frontend -> certificate, one record per
+    host value, action and frontend. host: only the rules that match it (exact, suffix, regex …)."""
+    be, sv, ac = by_uuid(h.get("backends")), by_uuid(h.get("servers")), by_uuid(h.get("acls"))
+    fronts_of: dict[str, list] = {}
+    for f in h.get("frontends") or []:
+        for u in csv_list(f.get("linkedActions")):
+            fronts_of.setdefault(u, []).append(f)
+    live = {(x["backend"], x["server"]): x["status"] for x in h.get("live") or []}
+    out = []
+    for a in h.get("actions") or []:
+        if a.get("type") != "use_backend":
+            continue
+        au = str(a.get("uuid") or "")
+        b = be.get(str(a.get("use_backend") or ""))
+        bname = clean(b.get("name"), 80) if b else ""
+        backend = ({"uuid": str(b.get("uuid")), "name": bname, "mode": str(b.get("mode") or ""),
+                    "enabled": is_on(b.get("enabled"))} if b
+                   else {"uuid": "", "name": clean(a.get("%use_backend") or a.get("use_backend"), 80) or "?",
+                         "missing": True})
+        servers = []
+        for su in csv_list((b or {}).get("linkedServers")):
+            s = sv.get(su)
+            if not s:
+                servers.append({"uuid": su, "name": "?", "missing": True})
+                continue
+            sname = clean(s.get("name"), 80) or ""
+            servers.append({"uuid": su, "name": sname, "address": clean(s.get("address"), 80) or "",
+                            "port": clean(s.get("port"), 10) or "", "ssl": is_on(s.get("ssl")),
+                            "enabled": is_on(s.get("enabled")), "state": live.get((bname, sname), "")})
+        links = csv_list(a.get("linkedAcls"))
+        for lu in links:
+            r = ac.get(lu)
+            if not r or is_on(r.get("negate")):
+                continue
+            kind, vals = acl_hosts(r)
+            for v in vals:
+                if host and not host_matches(kind, v, host):
+                    continue
+                for f in fronts_of.get(au) or [None]:
+                    out.append({"host": v, "match": kind,
+                                "acl": {"uuid": lu, "name": clean(r.get("name"), 80) or "",
+                                        "expression": str(r.get("expression"))},
+                                "action": {"uuid": au, "name": clean(a.get("name"), 80) or "",
+                                           "enabled": is_on(a.get("enabled")), "acls": len(links),
+                                           "operator": str(a.get("operator") or "")},
+                                "frontend": front_view(f), "backend": backend, "servers": servers,
+                                "certificate": site_cert(v if kind == "exact" else None, f, h)})
+    return sorted(out, key=lambda s: (s["host"], (s["frontend"] or {}).get("name", "")))
+
+
+def read_hap(c: Client) -> tuple[dict, dict]:
+    """The HAProxy objects (an ApiError when they can't be read) plus live state, certificates and ACME entries
+    (None and a reason in unread when not readable)."""
+    h = {k: rows(c.post(f"haproxy/settings/search_{k}", SEARCH)) for k in HAP_KINDS}
+    unread = {}
+    for key, fn in (("live", lambda: live_servers(counters(c.get("haproxy/statistics/counters")))),
+                    ("certs", lambda: rows(c.post("trust/cert/search", SEARCH))),
+                    ("acme", lambda: rows(c.post("acmeclient/certificates/search", SEARCH)))):
+        try:
+            h[key] = fn()
+        except ApiError as e:
+            h[key] = None
+            unread[key] = str(e)
+    return h, unread
+
+
+def cert_text(cert: dict | None) -> str:
+    if not cert:
+        return "-"
+    k = cert["kind"]
+    if k in ("acme", "trust"):
+        return (f"{cert['name']} ({'ACME' if k == 'acme' else 'certificate'}, refid {cert['refid'] or '-'}"
+                + (")" if cert["linked"] else "; NOT on this frontend: SNI falls back to its default)"))
+    return {"passthrough": "TLS passthrough (the backend's own certificate)", "plain": "none (plain HTTP)",
+            "unread": "not read (no access to certificates/ACME)", "unknown": "- (a pattern)",
+            "unmatched": f"none of the frontend's {cert.get('count', 0)} certificate(s) names it"}.get(k, k)
+
+
+def site_text(s: dict) -> list[str]:
+    f, b = s["frontend"], s["backend"]
+    fe = (f"{f['name']} ({f['mode']}{', TLS' if f['tls'] else ''}{'' if f['enabled'] else ', DISABLED'})" if f
+          else "none (the action is on no frontend)")
+    srv = ", ".join(f"{x['name']} " + ("(missing)" if x.get("missing") else f"{x['address']}:{x['port']}"
+                                        + (" tls" if x["ssl"] else "") + (f" {x['state']}" if x["state"] else "")
+                                        + ("" if x["enabled"] else " disabled"))
+                    for x in s["servers"]) or "no servers"
+    a = s["action"]
+    return [f"{s['host']}  ({s['match']}, {s['acl']['expression']} ACL {s['acl']['name']!r})",
+            f"  frontend {fe} · action {a['name']!r}" + ("" if a["enabled"] else " DISABLED")
+            + (f" (one of {a['acls']} ACLs, {a['operator']})" if a["acls"] > 1 else ""),
+            f"  backend  {b['name']}" + (" (missing)" if b.get("missing") else f" ({b['mode']})"
+                                         + ("" if b["enabled"] else " DISABLED")) + f": {srv}",
+            f"  cert     {cert_text(s['certificate'])}"]
+
+
+def cmd_haproxy_sites(cfg, a) -> int:
+    s = settings(cfg)
+    fw = pick(s, [a.firewall], None)[0]
+    c = client(cfg, fw, credentials(cfg, [fw], "ro")[fw["name"]], "ro")
+    host = a.host.strip().lower().rstrip(".") if a.host else None
+    try:
+        h, unread = read_hap(c)
+    except ApiError as e:
+        print(f"{fw['name']}: {e}" + (" (is os-haproxy installed?)" if e.status == 404 else ""))
+        return hmlib.UNREACHABLE
+    sites = site_list(h, host)
+    if a.json:
+        print(json.dumps({"firewall": fw["name"], "sites": sites, "unread": unread}, indent=2))
+        return 0
+    print(f"{fw['name']}: {len(sites)} HAProxy host rule(s)" + (f" matching {host}" if host else ""))
+    for x in sites:
+        print("\n".join("  " + line for line in site_text(x)))
+    for k, why in unread.items():
+        print(f"  not read: {k}: {why}")
+    return 0
+
+
+# --- publish / unpublish
+
+def pub_names(fqdn: str) -> dict[str, str]:
+    base = re.sub(r"[^a-z0-9-]", "_", fqdn)
+    return {k: f"{p}_{base}" for k, p in PUB_PREFIX.items()}
+
+
+def parse_target(text: str) -> tuple[str, str]:
+    """(address, port) of --to: ip:port, [ipv6]:port or name:port; ConfigError otherwise."""
+    t = str(text or "").strip()
+    m = re.match(r"^\[([0-9A-Fa-f:.]+)\]:(\d+)$", t) or re.match(r"^([^:\[\]]+):(\d+)$", t)
+    if not m or not ADDR_RE.match(m.group(1)) or not 0 < int(m.group(2)) < 65536:
+        raise hmlib.ConfigError(f"--to {text!r} is not ADDRESS:PORT (e.g. 192.0.2.10:8080, [2001:db8::10]:443).")
+    return m.group(1), str(int(m.group(2)))
+
+
+def fqdn_arg(text: str) -> str:
+    h = str(text or "").strip().lower().rstrip(".")
+    if not FQDN_RE.match(h):
+        raise hmlib.ConfigError(f"--host {text!r} is not a fully qualified host name (no wildcards).")
+    return h
+
+
+def frontend_label(f: dict) -> str:
+    v = front_view(f)
+    return f"{v['name']} ({v['mode']}{', TLS' if v['tls'] else ''}{'' if v['enabled'] else ', disabled'})"
+
+
+def host_frontends(h: dict) -> list[dict]:
+    """Enabled frontends that route by host: they link a use_backend action with a host/SNI ACL."""
+    ac, act = by_uuid(h.get("acls")), by_uuid(h.get("actions"))
+    out = []
+    for f in h.get("frontends") or []:
+        if not is_on(f.get("enabled")):
+            continue
+        for u in csv_list(f.get("linkedActions")):
+            a = act.get(u) or {}
+            if a.get("type") == "use_backend" and any(acl_hosts(ac.get(x) or {})[0] for x in csv_list(a.get("linkedAcls"))):
+                out.append(f)
+                break
+    return out
+
+
+def _named(rs: list[dict], name: str) -> list[dict]:
+    return [r for r in rs or [] if str(r.get("name") or "") == name]
+
+
+def publish_plan(h: dict, fqdn: str, addr: str, port: str, frontend: str | None = None, like: str | None = None,
+                 tls_backend: bool = False) -> dict:
+    """What publish would do: {refuse: [..], warn: [..], frontend: row|None, names, objects: {kind: {name, state
+    (create|exists), uuid, body}}, link: the action must be appended to the frontend}. Pure."""
+    names = pub_names(fqdn)
+    p = {"refuse": [], "warn": [], "frontend": None, "names": names, "objects": {}, "link": False, "like": ""}
+    fronts = h.get("frontends") or []
+    like_sites = []
+    if like:
+        like_sites = [s for s in site_list(h, like) if s["match"] == "exact" and s["host"] == like and s["frontend"]]
+        if frontend:
+            like_sites = [s for s in like_sites if s["frontend"]["name"] == frontend]
+        if not like_sites:
+            p["refuse"].append(f"--like {like}: no exact host rule for it" + (f" on frontend {frontend}" if frontend else "")
+                               + " (`haproxy-sites --host` lists the rules)")
+            return p
+    if frontend:
+        f = _named(fronts, frontend)
+        if len(f) != 1:
+            p["refuse"].append(f"frontend {frontend!r} " + ("is not unique" if f else "does not exist") + "; frontends: "
+                               + ", ".join(frontend_label(x) for x in fronts))
+            return p
+        f = f[0]
+    else:
+        cands = ([x for x in fronts if str(x.get("uuid")) in {s["frontend"]["uuid"] for s in like_sites}] if like
+                 else host_frontends(h))
+        if len(cands) != 1:
+            p["refuse"].append(("the --like site is on several frontends" if like else
+                                "no single frontend routes by host name" if cands else
+                                "no enabled frontend routes by host name")
+                               + ": name one with --frontend" + (" (candidates: " + ", ".join(frontend_label(x) for x in cands)
+                                                                  + ")" if cands else ""))
+            return p
+        f = cands[0]
+    p["frontend"] = f
+    fv = front_view(f)
+    if not fv["enabled"]:
+        p["warn"].append(f"frontend {fv['name']} is disabled: the site stays offline until it is enabled")
+    # existing rules for the name
+    have = site_list(h, fqdn)
+    foreign = [s for s in have if s["match"] == "exact" and s["acl"]["name"] != names["acl"]]
+    for s in foreign:
+        p["refuse"].append(f"{fqdn} already has an exact host rule: ACL {s['acl']['name']!r} -> backend "
+                           f"{s['backend']['name']} on frontend {(s['frontend'] or {}).get('name', '-')}; "
+                           f"see `haproxy-sites --host {fqdn}`, or `unpublish` it first")
+    for s in have:
+        if s["match"] != "exact":
+            same = s["frontend"] and s["frontend"]["uuid"] == fv["uuid"]
+            p["warn"].append(f"{s['match']} ACL {s['acl']['name']!r} ({s['host']}) already matches it -> backend "
+                             f"{s['backend']['name']} on frontend {(s['frontend'] or {}).get('name', '-')}"
+                             + ("; the new rule goes after it, so that rule wins unless it is moved below"
+                                if same else ""))
+    act = by_uuid(h.get("actions"))
+    for u in csv_list(f.get("linkedActions")):
+        a = act.get(u) or {}
+        if a.get("type") == "use_backend" and not csv_list(a.get("linkedAcls")) and is_on(a.get("enabled")):
+            p["warn"].append(f"action {clean(a.get('name'), 80)!r} on {fv['name']} uses a backend without a condition: "
+                             "rules after it never match")
+    # what to create
+    expr = "hdr" if fv["mode"] == "http" else "ssl_sni"
+    like_be, like_srv = {}, {}
+    if like_sites:
+        s0 = like_sites[0]
+        if s0["acl"]["expression"] in ("hdr", "ssl_sni"):
+            expr = s0["acl"]["expression"]
+        like_be = by_uuid(h.get("backends")).get(s0["backend"]["uuid"]) or {}
+        srv = [x for x in s0["servers"] if not x.get("missing")]
+        like_srv = by_uuid(h.get("servers")).get(srv[0]["uuid"]) if srv else {}
+        p["like"] = f"backend {s0['backend']['name']}" + (f", server {srv[0]['name']}" if srv else "")
+    desc = f"homelab-manager publish {fqdn}"
+    server = {"name": names["server"], "description": desc, "address": addr, "port": port, "mode": "active",
+              "type": "static", "enabled": "1", "ssl": "0", "sslVerify": "0"}
+    server.update({k: str(like_srv[k]) for k in LIKE_SERVER if k in like_srv})
+    if tls_backend:
+        if fv["mode"] != "http":
+            p["warn"].append("--tls-backend ignored: TLS passes through this frontend to the server unchanged")
+        else:
+            server["ssl"] = "1"
+    if fv["mode"] != "http":
+        server["ssl"] = "0"
+    backend = {"name": names["backend"], "description": desc, "mode": "http" if fv["mode"] == "http" else "tcp",
+               "algorithm": "source", "healthCheckEnabled": "1", "enabled": "1"}
+    backend.update({k: str(like_be[k]) for k in LIKE_BACKEND if k in like_be})
+    acl = {"name": names["acl"], "description": desc, "expression": expr, expr: fqdn}
+    if expr == "hdr":
+        acl["caseSensitive"] = "0"
+    action = {"name": names["action"], "description": desc, "testType": "if", "operator": "and", "type": "use_backend",
+              "enabled": "1"}
+    bodies = {"server": server, "backend": backend, "acl": acl, "action": action}
+    pools = {"server": "servers", "backend": "backends", "acl": "acls", "action": "actions"}
+    uu: dict[str, str] = {}
+    for kind in PUB_ORDER:
+        body = bodies[kind]
+        found = _named(h.get(pools[kind]), names[kind])
+        o = {"name": names[kind], "state": "create", "uuid": "", "body": body}
+        p["objects"][kind] = o
+        if len(found) > 1:
+            p["refuse"].append(f"{len(found)} {kind}s are named {names[kind]}: remove the extra ones by hand")
+            continue
+        if not found:
+            continue
+        r = found[0]
+        o.update(state="exists", uuid=str(r.get("uuid") or ""))
+        uu[kind] = o["uuid"]
+        want = {"server": [("address", addr), ("port", port), ("ssl", server["ssl"])],
+                "backend": [("mode", backend["mode"])],
+                "acl": [("expression", expr), (expr, fqdn)],
+                "action": [("type", "use_backend")]}[kind]
+        diff = [(k, str(r.get(k) or ""), v) for k, v in want if str(r.get(k) or "").lower() != v.lower()]
+        if kind == "backend" and uu.get("server", "-") not in csv_list(r.get("linkedServers")):
+            diff.append(("linkedServers", "without " + names["server"], "with it"))
+        if kind == "action":
+            if str(r.get("use_backend") or "") != uu.get("backend", "-"):
+                diff.append(("use_backend", clean(r.get("%use_backend") or r.get("use_backend"), 80) or "",
+                             names["backend"]))
+            if uu.get("acl", "-") not in csv_list(r.get("linkedAcls")):
+                diff.append(("linkedAcls", "without " + names["acl"], "with it"))
+        if diff:
+            p["refuse"].append(f"{kind} {names[kind]} exists with other values ("
+                               + "; ".join(f"{k}: {old or '-'} -> {new}" for k, old, new in diff)
+                               + "): `unpublish` it, or change it by hand")
+    if uu.get("action"):
+        p["link"] = uu["action"] not in csv_list(f.get("linkedActions"))
+    else:
+        p["link"] = True
+    return p
+
+
+def plan_lines(p: dict, fqdn: str, addr: str, port: str) -> list[str]:
+    f = p["frontend"]
+    out = []
+    for kind in PUB_ORDER:
+        o = p["objects"].get(kind)
+        if not o:
+            continue
+        b = o["body"]
+        if kind == "server":
+            what = f"{addr}:{port}" + (" tls" if b.get("ssl") == "1" else "") + (
+                " (certificate not verified)" if b.get("ssl") == "1" and b.get("sslVerify") != "1" else "")
+        elif kind == "backend":
+            what = (f"mode {b.get('mode')}, {b.get('algorithm')}, health check "
+                    f"{'on' if b.get('healthCheckEnabled') == '1' else 'off'} -> {p['objects']['server']['name']}")
+        elif kind == "acl":
+            what = f"{b['expression']} {fqdn}"
+        else:
+            what = f"use_backend {p['objects']['backend']['name']} if {p['objects']['acl']['name']}"
+        out.append(f"  {'create' if o['state'] == 'create' else 'exists'} {kind:<7} {o['name']}: {what}")
+    if f is not None:
+        out.append(f"  {'append' if p['link'] else 'linked'} {p['names']['action']} "
+                   f"{'to the end of' if p['link'] else 'on'} frontend {frontend_label(f)}"
+                   + (f" ({len(csv_list(f.get('linkedActions')))} action(s) before it, order kept)" if p["link"] else ""))
+    return out
+
+
+def configtest(c: Client) -> tuple[bool, str]:
+    """GET haproxy/service/configtest (it renders the config from the saved settings and runs haproxy -c): clean when
+    the output has no alert or error."""
+    text = str((c.get("haproxy/service/configtest") or {}).get("result") or "")
+    return not any(CONFIGTEST_BAD.search(x) for x in text.splitlines()), clean(text, 1500) or ""
+
+
+def saved(r, what: str, ok: str = "saved") -> None:
+    if not isinstance(r, dict) or str(r.get("result")) != ok:
+        detail = (r or {}).get("validations") if isinstance(r, dict) else None
+        raise ApiError(f"{what}: not {ok}: {clean(json.dumps(detail or r), 300)}")
+
+
+def front_actions(c: Client, uuid: str) -> list[str]:
+    return selected(((c.get(f"haproxy/settings/get_frontend/{uuid}") or {}).get("frontend") or {}).get("linkedActions"))
+
+
+def set_front_actions(c: Client, uuid: str, want: list[str], what: str) -> None:
+    """Store the frontend's linkedActions in this order and read it back."""
+    saved(c.post(f"haproxy/settings/set_frontend/{uuid}", {"frontend": {"linkedActions": ",".join(want)}}), what)
+    back = front_actions(c, uuid)
+    if back != want:
+        raise ApiError(f"{what}: read back {len(back)} action(s) in another order than the {len(want)} written")
+
+
+def config_backup(cfg: dict, c: Client, fw: dict) -> Path:
+    s = settings(cfg)
+    f, _, _ = save_backup(backup_dir(cfg, s, None), fw["name"], download_config(c), s["backup_keep"])
+    return f
+
+
+def reconfigure(c: Client) -> str:
+    r = c.post("haproxy/service/reconfigure")
+    st = str((r or {}).get("status") or (r or {}).get("result") or "?")
+    if st.lower() not in ("ok", "saved"):
+        raise ApiError(f"reconfigure answered {clean(json.dumps(r), 200)}")
+    return st
+
+
+def cmd_publish(cfg, a) -> int:
+    s = settings(cfg)
+    fw = pick(s, [a.firewall], None)[0]
+    fqdn = fqdn_arg(a.host)
+    like = fqdn_arg(a.like) if a.like else None
+    addr, port = parse_target(a.to)
+    c = client(cfg, fw, credentials(cfg, [fw], "rw")[fw["name"]], "rw")
+    try:
+        h, _ = read_hap(c)
+    except ApiError as e:
+        print(f"{fw['name']}: {e}")
+        return 1
+    p = publish_plan(h, fqdn, addr, port, a.frontend, like, a.tls_backend)
+    print(f"{fw['name']}: publish {fqdn} -> {addr}:{port}" + ("" if a.apply else " (dry run: --apply does it)"))
+    for line in plan_lines(p, fqdn, addr, port):
+        print(line)
+    if p["like"]:
+        print(f"  settings copied from {like}: {p['like']}")
+    for w in p["warn"]:
+        print(f"  warning: {w}")
+    if p["refuse"]:
+        for r in p["refuse"]:
+            print(f"  refused: {r}")
+        return 1
+    todo = [k for k in PUB_ORDER if p["objects"][k]["state"] == "create"]
+    if not todo and not p["link"]:
+        print("  already published, nothing to do")
+        return 0
+    print("  then: config backup first · configtest · reconfigure only when it is clean; a failed step removes what "
+          "this run created and reconfigures nothing")
+    if not a.apply:
+        return 0
+    f = p["frontend"]
+    fu = str(f.get("uuid"))
+    created: list[tuple[str, str, str]] = []
+    old_links = None
+    try:
+        print(f"  config backup: {config_backup(cfg, c, fw)}")
+        uu = {k: p["objects"][k]["uuid"] for k in PUB_ORDER}
+        for kind in todo:
+            body = dict(p["objects"][kind]["body"])
+            if kind == "backend":
+                body["linkedServers"] = uu["server"]
+            if kind == "action":
+                body.update(linkedAcls=uu["acl"], use_backend=uu["backend"])
+            r = c.post(f"haproxy/settings/add_{kind}", {kind: body})
+            saved(r, f"add {kind} {body['name']}")
+            if not r.get("uuid"):
+                raise ApiError(f"add {kind} {body['name']}: no uuid in the answer")
+            uu[kind] = str(r["uuid"])
+            created.append((kind, uu[kind], body["name"]))
+            print(f"  created {kind} {body['name']}")
+        if p["link"]:
+            old = front_actions(c, fu)
+            old_links = old
+            set_front_actions(c, fu, old + [uu["action"]], f"frontend {front_view(f)['name']}")
+            print(f"  appended to frontend {front_view(f)['name']} (read back: {len(old)} + 1 actions, order kept)")
+        ok, text = configtest(c)
+        if not ok:
+            raise ApiError("configtest is not clean:\n" + "\n".join("    " + x for x in text.splitlines()[:15]))
+        print("  configtest clean")
+    except ApiError as e:
+        print(f"  failed: {e}")
+        pub_rollback(c, fu, old_links, created)
+        return 1
+    try:
+        st = reconfigure(c)
+    except ApiError as e:
+        print(f"  reconfigure failed: {e}. The objects stay saved; check Services › HAProxy and its log, or "
+              f"`unpublish {fqdn}`")
+        return 1
+    print(f"  reconfigure {st}")
+    try:
+        h2, _ = read_hap(c)
+    except ApiError as e:
+        print(f"  could not read back: {e}")
+        return 1
+    now = [x for x in site_list(h2, fqdn) if x["match"] == "exact" and (x["frontend"] or {}).get("uuid") == fu]
+    for x in now:
+        print("\n".join("  " + line for line in site_text(x)))
+    if not now:
+        print("  read back: the rule is not on the frontend")
+        return 1
+    print("  next: public DNS for the name, and a certificate (ACME) by hand unless the frontend has one for it")
+    return 0
+
+
+def pub_rollback(c: Client, front_uuid: str, old_links: list[str] | None, created: list[tuple[str, str, str]]) -> None:
+    """Undo a failed publish: the frontend's actions back to what they were, then delete what this run created,
+    newest first. Nothing is reconfigured, so the running HAProxy never saw any of it."""
+    left = []
+    if old_links is not None:
+        try:
+            set_front_actions(c, front_uuid, old_links, "restore frontend")
+            print(f"  rolled back: frontend actions restored ({len(old_links)}, order as before)")
+        except ApiError as e:
+            left.append(f"the frontend's actions ({e})")
+    for kind, uuid, name in reversed(created):
+        try:
+            saved(c.post(f"haproxy/settings/del_{kind}/{uuid}"), f"delete {kind} {name}", "deleted")
+            print(f"  rolled back: deleted {kind} {name}")
+        except ApiError as e:
+            left.append(f"{kind} {name} ({e})")
+    if left:
+        print("  NOT rolled back, fix by hand in Services › HAProxy: " + "; ".join(left))
+    print("  nothing was reconfigured: the running HAProxy is unchanged")
+
+
+def unpublish_plan(h: dict, fqdn: str) -> dict:
+    """The chain of exact host rules for fqdn: {refuse, shared: [..], fronts: [(row, [action uuids])], actions, acls,
+    backends, servers (rows), acme: [(entry, still used by)]}. Refuses objects another site still uses. Pure."""
+    p = {"refuse": [], "shared": [], "fronts": [], "actions": [], "acls": [], "backends": [], "servers": [],
+         "acme": [], "warn": []}
+    acls = [r for r in h.get("acls") or [] if not is_on(r.get("negate"))
+            and acl_hosts(r)[0] == "exact" and fqdn in acl_hosts(r)[1]]
+    wider = [x for x in site_list(h, fqdn) if x["match"] != "exact"]
+    if not acls:
+        p["refuse"].append(f"no exact host rule for {fqdn}" + (
+            " (it is matched by " + ", ".join(f"{x['match']} ACL {x['acl']['name']!r}" for x in wider)
+            + ": a shared rule, not removed here)" if wider else ""))
+        return p
+    mine_acl = {str(r["uuid"]) for r in acls}
+    for r in acls:
+        other = [v for v in acl_hosts(r)[1] if v != fqdn]
+        if other:
+            p["shared"].append(f"ACL {clean(r.get('name'), 80)!r} also matches {', '.join(other[:5])}")
+    actions = [x for x in h.get("actions") or [] if set(csv_list(x.get("linkedAcls"))) & mine_acl]
+    mine_act = {str(x["uuid"]) for x in actions}
+    an = {str(x.get("uuid")): clean(x.get("name"), 80) for x in h.get("actions") or []}
+    acl_by = by_uuid(h.get("acls"))
+    for x in actions:
+        # another ACL makes the action shared when it is OR-ed in, or names other hosts; an AND-ed condition such as
+        # an ACME challenge path only narrows this site's rule (that ACL itself stays)
+        other = [u for u in csv_list(x.get("linkedAcls")) if u not in mine_acl
+                 and (str(x.get("operator") or "and") == "or" or acl_hosts(acl_by.get(u) or {})[0])]
+        if other:
+            names_ = {str(r.get("uuid")): clean(r.get("name"), 80) for r in h.get("acls") or []}
+            p["shared"].append(f"action {clean(x.get('name'), 80)!r} also tests ACL(s) "
+                               + ", ".join(repr(names_.get(u, u)) for u in other[:5]))
+    for b in h.get("backends") or []:
+        users = [u for u in csv_list(b.get("linkedActions")) if u in mine_act]
+        if users:
+            p["shared"].append(f"backend {clean(b.get('name'), 80)!r} links action(s) "
+                               + ", ".join(repr(an.get(u)) for u in users) + " in its own rules")
+    be = by_uuid(h.get("backends"))
+    bes = []
+    for x in actions:
+        u = str(x.get("use_backend") or "")
+        if x.get("type") == "use_backend" and u in be and u not in bes:
+            bes.append(u)
+    for u in bes:
+        users = [repr(an.get(str(x.get("uuid")))) for x in h.get("actions") or []
+                 if str(x.get("uuid")) not in mine_act and str(x.get("use_backend") or "") == u]
+        users += [f"frontend {clean(f.get('name'), 80)!r} (default backend)" for f in h.get("frontends") or []
+                  if str(f.get("defaultBackend") or "") == u]
+        if users:
+            p["shared"].append(f"backend {clean(be[u].get('name'), 80)!r} is also used by " + ", ".join(users[:5]))
+    sv = by_uuid(h.get("servers"))
+    svs = []
+    for u in bes:
+        for s_ in csv_list(be[u].get("linkedServers")):
+            if s_ in sv and s_ not in svs:
+                svs.append(s_)
+    for s_ in svs:
+        users = [repr(clean(b.get("name"), 80)) for b in h.get("backends") or []
+                 if str(b.get("uuid")) not in bes and s_ in csv_list(b.get("linkedServers"))]
+        if users:
+            p["shared"].append(f"server {clean(sv[s_].get('name'), 80)!r} is also in backend(s) " + ", ".join(users[:5]))
+    for f in h.get("frontends") or []:
+        ours = [u for u in csv_list(f.get("linkedActions")) if u in mine_act]
+        if ours:
+            p["fronts"].append((f, ours))
+    p.update(actions=actions, acls=acls, backends=[be[u] for u in bes], servers=[sv[u] for u in svs])
+    if p["shared"]:
+        p["refuse"].append("objects another site still uses (remove them from it by hand, or keep them): "
+                           + "; ".join(p["shared"]))
+    # ACME entries naming the host: still needed by another exact host rule?
+    rest = {x["host"] for x in site_list(h) if x["match"] == "exact" and x["acl"]["uuid"] not in mine_acl}
+    for e in h.get("acme") or []:
+        names_ = acme_names(e)
+        if covers(names_, fqdn):
+            p["acme"].append((e, sorted(n for n in rest if covers(names_, n))))
+    return p
+
+
+def cmd_unpublish(cfg, a) -> int:
+    s = settings(cfg)
+    fw = pick(s, [a.firewall], None)[0]
+    fqdn = fqdn_arg(a.host)
+    c = client(cfg, fw, credentials(cfg, [fw], "rw")[fw["name"]], "rw")
+    try:
+        h, _ = read_hap(c)
+    except ApiError as e:
+        print(f"{fw['name']}: {e}")
+        return 1
+    p = unpublish_plan(h, fqdn)
+    print(f"{fw['name']}: unpublish {fqdn}" + ("" if a.apply else " (dry run: --apply does it)"))
+    for f, ours in p["fronts"]:
+        print(f"  unlink   {len(ours)} action(s) from frontend {frontend_label(f)} (the others keep their order)")
+    for kind, rs in (("action", p["actions"]), ("acl", p["acls"]), ("backend", p["backends"]), ("server", p["servers"])):
+        for r in rs:
+            extra = {"action": lambda r: str(r.get("type") or ""),
+                     "acl": lambda r: f"{r.get('expression')} {', '.join(acl_hosts(r)[1][:3])}",
+                     "backend": lambda r: str(r.get("mode") or ""),
+                     "server": lambda r: f"{clean(r.get('address'), 80)}:{clean(r.get('port'), 10)}"}[kind](r)
+            print(f"  delete   {kind:<7} {clean(r.get('name'), 80)!r}: {extra}")
+    for e, still in p["acme"]:
+        print(f"  ACME certificate {clean(e.get('name'), 120)!r} stays: "
+              + (f"it also covers {', '.join(still[:5])}" if still else
+                 "no other host rule needs it now: remove it by hand (Services › ACME Client › Certificates) and its "
+                 "certificate from the frontend"))
+    if p["refuse"]:
+        for r in p["refuse"]:
+            print(f"  refused: {r}")
+        return 1
+    print("  then: config backup first · configtest · reconfigure only when it is clean")
+    if not a.apply:
+        return 0
+    done: list[str] = []
+    restore: list[tuple[str, list[str]]] = []
+    try:
+        print(f"  config backup: {config_backup(cfg, c, fw)}")
+        for f, ours in p["fronts"]:
+            fu = str(f.get("uuid"))
+            old = front_actions(c, fu)
+            restore.append((fu, old))
+            set_front_actions(c, fu, [u for u in old if u not in ours], f"frontend {front_view(f)['name']}")
+            print(f"  unlinked from frontend {front_view(f)['name']}")
+        for kind, rs in (("action", p["actions"]), ("acl", p["acls"]), ("backend", p["backends"]),
+                         ("server", p["servers"])):
+            for r in rs:
+                saved(c.post(f"haproxy/settings/del_{kind}/{r['uuid']}"), f"delete {kind} {clean(r.get('name'), 80)}",
+                      "deleted")
+                done.append(f"{kind} {clean(r.get('name'), 80)}")
+                print(f"  deleted {kind} {clean(r.get('name'), 80)}")
+        ok, text = configtest(c)
+        if not ok:
+            raise ApiError("configtest is not clean:\n" + "\n".join("    " + x for x in text.splitlines()[:15]))
+        print("  configtest clean")
+    except ApiError as e:
+        print(f"  failed: {e}")
+        if not done:
+            for fu, old in restore:
+                try:
+                    set_front_actions(c, fu, old, "restore frontend")
+                    print("  rolled back: frontend actions restored")
+                except ApiError as e2:
+                    print(f"  NOT rolled back: frontend actions ({e2})")
+        else:
+            print(f"  already deleted: {', '.join(done)}; the config backup above has them")
+        print("  nothing was reconfigured: the running HAProxy is unchanged")
+        return 1
+    try:
+        print(f"  reconfigure {reconfigure(c)}")
+    except ApiError as e:
+        print(f"  reconfigure failed: {e}")
+        return 1
+    return 0
+
+
 # --------------------------------------------------------------------------- CLI
 
 def parser() -> argparse.ArgumentParser:
@@ -1856,6 +2576,22 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--backend")
     p.add_argument("--state", required=True, choices=STATES)
     p.add_argument("--apply", action="store_true")
+    p = sp("haproxy-sites", help="read-only: host name -> ACL -> action -> backend -> servers -> frontend -> cert")
+    p.add_argument("firewall")
+    p.add_argument("--host", help="only the rules that match this name (exact, suffix, regex …)")
+    p.add_argument("--json", action="store_true")
+    p = sp("publish", help="publish a site on HAProxy: server, backend, host ACL, action, appended to a frontend")
+    p.add_argument("firewall")
+    p.add_argument("--host", required=True, help="the public name (fqdn)")
+    p.add_argument("--to", required=True, help="ADDRESS:PORT of the service")
+    p.add_argument("--frontend", help="frontend name (default: that of --like, or the only one routing by host)")
+    p.add_argument("--like", help="copy the backend and server settings of this published name")
+    p.add_argument("--tls-backend", action="store_true", help="HAProxy talks TLS to the server (not verified)")
+    p.add_argument("--apply", action="store_true")
+    p = sp("unpublish", help="remove a site's host rule chain from HAProxy (refuses shared objects)")
+    p.add_argument("firewall")
+    p.add_argument("--host", required=True)
+    p.add_argument("--apply", action="store_true")
     p = sp("firmware", help="firmware status, check, update")
     fs = p.add_subparsers(dest="action", required=True)
     f = fs.add_parser("status", allow_abbrev=False)
@@ -1886,6 +2622,8 @@ COMMANDS = {("info", None): cmd_info, ("audit", None): cmd_audit, ("backup", Non
             ("rules", None): cmd_rules,
             ("zabbix-agent", "get"): cmd_zabbix_get, ("zabbix-agent", "set"): cmd_zabbix_set,
             ("haproxy-state", None): cmd_haproxy_state, ("firmware", "status"): cmd_firmware_status,
+            ("haproxy-sites", None): cmd_haproxy_sites, ("publish", None): cmd_publish,
+            ("unpublish", None): cmd_unpublish,
             ("firmware", "check"): cmd_firmware_check, ("firmware", "update"): cmd_firmware_update,
             ("package", "install"): cmd_package_install, ("package", "remove"): cmd_package_remove}
 
