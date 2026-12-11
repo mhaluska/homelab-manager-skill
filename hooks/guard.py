@@ -123,8 +123,8 @@ RULES: list[tuple[re.Pattern, str, str]] = [
     # --- OPNsense (opnsense_api.py, GitHub issue #235): every write needs --apply; `--ap…` (an abbreviation the
     # script refuses anyway) asks too
     (re.compile(r"opnsense_api\.py\b[^\n;&|]*\s--ap\w*"), ASK,
-     "Changes an OPNsense firewall through its API (Zabbix agent settings, HAProxy server state, a firmware update "
-     "with a reboot, or a plugin install)."),
+     "Changes an OPNsense firewall through its API (Zabbix agent settings, HAProxy server state, publishing or "
+     "removing a site on HAProxy, a firmware update with a reboot, or a plugin install)."),
     # --- launchd (the scheduled read-only check, GitHub issue #150) ----------------------
     (re.compile(r"scheduled_check\.py\b[^\n;&|]*\s(install|uninstall)\b"), ASK,
      "Installs or removes a LaunchAgent that runs the homelab check on a schedule (persistent; user's yes)."),
@@ -1722,6 +1722,11 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                        writes=_APPLY, pos=True)}),
         "haproxy-state": Cmd(opts={"--server": V, "--match": V, "--backend": V, "--state": V}, writes=_APPLY,
                              pos=True),
+        # GitHub issue #345: the listing uses the read-only key; publish/unpublish only plan without --apply
+        "haproxy-sites": Cmd(opts={"--host": V, "--json": F}, pos=True),
+        "publish": Cmd(opts={"--host": V, "--to": V, "--frontend": V, "--like": V, "--tls-backend": F}, writes=_APPLY,
+                       pos=True),
+        "unpublish": Cmd(opts={"--host": V}, writes=_APPLY, pos=True),
         "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
                              "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
         "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True),
