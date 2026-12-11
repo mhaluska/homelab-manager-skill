@@ -12,7 +12,7 @@ variables, examples, the audit findings it fixes and its risky operations):
 | Class | Role | What | Risky |
 |---|---|---|---|
 | users | [hm_users](../assets/repo-template/ansible/roles/hm_users/README.md) | users, groups, sudo rules, `authorized_keys`, root SSH policy | sudo, key removal |
-| packages | [hm_packages](../assets/repo-template/ansible/roles/hm_packages/README.md) | packages present/absent/pinned, repositories and keys | removal |
+| packages | [hm_packages](../assets/repo-template/ansible/roles/hm_packages/README.md) | packages present/absent/pinned, repositories and keys, bootstrap packages (`epel-release`), package manager settings (`fastestmirror`) | removal |
 | services | [hm_services](../assets/repo-template/ansible/roles/hm_services/README.md) | services, systemd units and timers, cron | |
 | time | [hm_time](../assets/repo-template/ansible/roles/hm_time/README.md) | NTP servers (chrony), timezone | |
 | resolver | [hm_resolver](../assets/repo-template/ansible/roles/hm_resolver/README.md) | DNS resolver, search domains, hosts file | |
@@ -47,6 +47,9 @@ group's list in its host_vars (some roles add an `_extra` variable for that, see
 comes in parts: `config.yml` adds every `hm_<var>__<part>` list to `hm_<var>` (after its own value, parts in name
 order, duplicates dropped), so `hm_packages_present__base` in `group_vars/rocky9.yml` and
 `hm_packages_present__backup` in `group_vars/backup.yml` both apply to a host in both groups.
+A mapping such as `hm_packages_manager_options` has no parts and is replaced as a whole (later wins), so set
+it in one group (EL hosts: `fastestmirror: "True"` in `os_redhat`) and put `epel-release` in
+`hm_packages_bootstrap` of an EL-only group, since `os_redhat` covers Fedora too.
 Secrets (backup repository passwords) never go in the data: the role reads the environment variable
 `with_secrets.py` fills (`hm_backup_password_env`), and the run goes under `with_secrets.py <names> --`.
 

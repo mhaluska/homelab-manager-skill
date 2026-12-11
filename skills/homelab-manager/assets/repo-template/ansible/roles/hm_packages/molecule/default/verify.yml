@@ -16,9 +16,40 @@
         path: /etc/apt/sources.list.d/hm-example.sources
       register: hm_packages_verify_repo
 
+    - name: Package manager settings (EL)
+      ansible.builtin.slurp:
+        src: /etc/dnf/dnf.conf
+      register: hm_packages_verify_dnf
+      when: ansible_facts.os_family == 'RedHat'
+
+    - name: Package manager settings (apt drop-in)
+      ansible.builtin.slurp:
+        src: /etc/apt/apt.conf.d/90hm-packages
+      register: hm_packages_verify_apt
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Expected settings (EL)
+      ansible.builtin.assert:
+        that:
+          - "'fastestmirror=True' in dnf_lines"
+          - "'max_parallel_downloads=5' in dnf_lines"
+          - dnf_lines | select('match', 'deltarpm') | list | length == 0
+      vars:
+        dnf_lines: "{{ (hm_packages_verify_dnf.content | b64decode).splitlines() }}"
+      when: ansible_facts.os_family == 'RedHat'
+
+    - name: Expected settings (Debian/Ubuntu)
+      ansible.builtin.assert:
+        that:
+          - "'Acquire::Retries \"3\";' in (hm_packages_verify_apt.content | b64decode).splitlines()"
+      when: ansible_facts.os_family == 'Debian'
+
     - name: Expected state
       ansible.builtin.assert:
         that:
+          - ansible_facts.os_family != 'RedHat' or 'screen' in ansible_facts.packages
+          - ansible_facts.os_family != 'RedHat' or 'epel-release' in ansible_facts.packages
+          - ansible_facts.os_family != 'Debian' or 'ca-certificates' in ansible_facts.packages
           - not hm_packages_verify_repo.stat.exists
           - "'tree' in ansible_facts.packages"
           - "'jq' in ansible_facts.packages"

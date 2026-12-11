@@ -12,6 +12,23 @@
         name: nano
         state: present
 
+    # the image ships EPEL: without it the check run must tolerate screen (from EPEL) not being found
+    - name: No EPEL yet (hm_packages_bootstrap installs it)
+      ansible.builtin.package:
+        name: epel-release
+        state: absent
+      when: ansible_facts.os_family == 'RedHat'
+
+    - name: A dnf setting to remove
+      community.general.ini_file:
+        path: /etc/dnf/dnf.conf
+        section: main
+        option: deltarpm
+        value: "1"
+        no_extra_spaces: true
+        mode: "0644"
+      when: ansible_facts.os_family == 'RedHat'
+
     - name: A repository to remove (disabled, so it doesn't break apt update)
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/hm-example.sources

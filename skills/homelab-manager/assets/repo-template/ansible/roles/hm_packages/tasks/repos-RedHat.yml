@@ -25,4 +25,4 @@
 
 - name: Repositories changed
   ansible.builtin.set_fact:
-    hm_packages_repos_changed: "{{ hm_packages_keys is changed or hm_packages_sources is changed }}"
+    hm_packages_repos_changed: "{{ hm_packages_repos_changed | default(false) | bool or hm_packages_keys is changed or hm_packages_sources is changed }}"
