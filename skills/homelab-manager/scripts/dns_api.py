@@ -1662,7 +1662,8 @@ def forget_lines(fp: dict) -> list[str]:
             L.append(f"  {e['name']} {e['type']}: {what} ({e['why']})")
     L += fp["other"] + fp.get("kept", [])
     if fp["firewall"]:
-        L.append("On the firewalls (OPNsense web UI; the skill doesn't change HAProxy or ACME):")
+        L.append("On the firewalls (`opnsense_api.py unpublish FW --host NAME` removes a name's HAProxy rules, "
+                 "backends and servers; ACME certificates by hand in the web UI):")
         L += [f"  {x}" for x in fp["firewall"]]
     return L
 
