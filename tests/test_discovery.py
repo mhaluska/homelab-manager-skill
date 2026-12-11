@@ -2823,6 +2823,79 @@ Operation aborted by the user.
         self.assertIn("hm_autoremove_skip: \"{{ hm_skip_why | default('', true) }}\"", pb)
         self.assertNotIn("hm_autoremove_skip | default('') |", pb)
 
+    @unittest.skipUnless(shutil.which("ansible-playbook") and shutil.which("yq"), "needs ansible-playbook and yq")
+    def test_patch_linux_compose_containers(self):  # GitHub issue #342
+        pb = SCRIPTS.parent / "assets/repo-template/ansible/playbooks/patch-linux.yml"
+        text = pb.read_text()
+        up = text[text.index("    - name: Start their Compose projects again"):]
+        self.assertNotIn("check_mode", up[:up.index("\n\n")])           # skipped in --check
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "bin").mkdir()
+        (d / "app").mkdir()
+        tasks = subprocess.run(["yq", 'explode(.) | .[2].post_tasks | map(select(.name | test("ontainer|ompose|^Result$")))',
+                                str(pb)], capture_output=True, text=True, check=True).stdout
+        (d / "tasks.yml").write_text(tasks)
+        # a fake Docker: `ps` lists the state file, `inspect` gives compose labels, `compose up` starts web and db
+        (d / "bin/docker").write_text(textwrap.dedent("""\
+            #!/bin/bash
+            case "$1" in
+              ps) cat "$FAKE/state" ;;
+              inspect)
+                if [[ "$3" == *compose* ]]; then
+                  case "$4" in
+                    web|db) echo "shop|$FAKE/app|$FAKE/app/compose.yaml" ;;
+                    old) echo "old|$FAKE/gone|$FAKE/gone/compose.yaml" ;;
+                    *) echo "<no value>|<no value>|<no value>" ;;
+                  esac
+                else echo "exited (0) "; fi ;;
+              compose)
+                [ "$2" = version ] && exit 0
+                echo "docker $*" >> "$FAKE/compose.log"
+                printf 'web\\ndb\\n' >> "$FAKE/state" ;;
+            esac
+            """))
+        (d / "bin/systemctl").write_text("#!/bin/sh\nexit 0\n")
+        for f in ("docker", "systemctl"):
+            (d / "bin" / f).chmod(0o755)
+        (d / "run.yml").write_text(textwrap.dedent("""\
+            - hosts: localhost
+              gather_facts: false
+              vars:
+                containers_before: {stdout_lines: [docker web, docker db, docker solo, docker old]}
+                container_retries: 0
+                needs_reboot: false
+                restart_pending: []
+                snapshot: false
+                snap: {}
+              tasks:
+                - ansible.builtin.include_tasks: tasks.yml
+            """))
+        env = dict(os.environ, FAKE=str(d), PATH=f"{d / 'bin'}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_INVENTORY_UNPARSED_WARNING="false")
+
+        def run(*extra):
+            (d / "state").write_text("")
+            (d / "compose.log").unlink(missing_ok=True)
+            out = subprocess.run(["ansible-playbook", "run.yml", *extra], cwd=d, env=env, capture_output=True,
+                                 text=True, timeout=300)
+            return out.stdout + out.stderr, (d / "compose.log").read_text() if (d / "compose.log").exists() else ""
+
+        out, log = run()                                                 # default: nothing started, the fix named
+        self.assertEqual(log, "")
+        self.assertIn(f"docker web: exited (0), Compose project shop in {d}/app", out)
+        self.assertIn(f"cd {d}/app && docker compose -p shop up -d", out)
+        self.assertIn("set `restart: unless-stopped` in the compose file; or rerun with -e patch_compose_up=true", out)
+        self.assertIn("docker solo: exited (0)", out)
+        self.assertIn("A container without a restart policy doesn't come back after a reboot", out)
+        out, log = run("-e", "patch_compose_up=true")
+        self.assertEqual(log, f"docker compose --project-directory {d}/app -f {d}/app/compose.yaml -p shop up -d --no-build\n")
+        self.assertNotIn("docker web:", out)                             # started again
+        self.assertIn(f"docker compose up failed: old in {d}/gone (its directory {d}/gone no longer exists)", out)
+        self.assertNotIn("-e patch_compose_up=true", out)
+        out, log = run("-e", "patch_compose_up=true", "-e", '{"containers_before": {"stdout_lines": ["docker web"]}}')
+        self.assertIn("compose projects started: shop", out)
+
     def test_patch_linux_reboot_reasons_stale_services_and_slow_hosts(self):  # GitHub issues #198, #199
         pb = (SCRIPTS.parent / "assets/repo-template/ansible/playbooks/patch-linux.yml").read_text()
         self.assertLess(pb.index("- name: Restart services still running replaced code"),

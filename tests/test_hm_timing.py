@@ -82,6 +82,35 @@ class TimingTest(unittest.TestCase):
         t.task_end("a", "never-started", "x", 500)
         self.assertEqual(t.summary(), [])
 
+    def test_hosts_never_started_after_a_failure(self):  # GitHub issue #342
+        t = hm_timing.Timings()
+        t.play_start("Order the hosts", 0)                  # no batches: no targets
+        for h in ("a", "b", "c", "d"):
+            run(t, h, "df", 0, 1)
+        t.play_start("Patch Linux hosts", 1, ["c", "a", "b", "d"])
+        run(t, "c", "upd", 1, 50)
+        t.play_start("Patch Linux hosts", 50, ["c", "a", "b", "d"])
+        run(t, "a", "upd", 50, 60)                          # fails here: b and d never start
+        self.assertEqual(t.not_started(), ["b", "d"])
+        self.assertEqual(hm_timing.not_started_line(["b", "d"]),
+                         "The run stopped at the first failure; never started: b, d. Once it is fixed, run them "
+                         "with --limit b,d")
+        t2 = hm_timing.Timings()
+        t2.play_start("Patch Linux hosts", 0, ["a", "b"])  # failed before any host ran a task of the play
+        self.assertEqual(t2.not_started(), [])
+
+    def test_batched_hosts_only_for_serial_plays(self):
+        class Inv:
+            def get_hosts(self, pattern, order=None, ignore_restrictions=False):
+                assert ignore_restrictions and pattern == "hm_patch_order"
+                return [types.SimpleNamespace(get_name=lambda n=n: n) for n in ("x", "y")]
+        vm = types.SimpleNamespace(_inventory=Inv())
+        play = types.SimpleNamespace(serial=[1], hosts="hm_patch_order", order=None, _variable_manager=vm)
+        self.assertEqual(hm_timing._batched_hosts(play), ["x", "y"])
+        play.serial = []
+        self.assertIsNone(hm_timing._batched_hosts(play))
+        self.assertIsNone(hm_timing._batched_hosts(types.SimpleNamespace(serial=[1])))   # never breaks the run
+
     def test_steps_of_the_same_name_add_up(self):
         t = hm_timing.Timings()
         t.play_start("p", 0)
