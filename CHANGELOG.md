@@ -2,10 +2,18 @@
 
 ## Unreleased
 
-Patching tells you how to bring back Docker Compose projects that stayed down after the reboot, and `hm_packages`
-can set package-manager options and install bootstrap packages first.
+Publish and remove sites on an OPNsense HAProxy, bring back Docker Compose projects that stayed down after a patch
+reboot, and set package-manager options in `hm_packages`.
 
 ### New
+- **See where HAProxy sends each public name.** `opnsense_api.py haproxy-sites <fw> [--host NAME]` lists each host
+  rule with its backend, servers (with live state), frontend and the certificate served for it, with the
+  read-only key. ([#345](https://github.com/mhaluska/homelab-manager-skill/issues/345))
+- **Publish and remove a site on HAProxy.** `opnsense_api.py publish <fw> --host <fqdn> --to <address:port>` plans
+  the server, backend, host rule and action; with `--apply` it saves config.xml, adds them, and reloads HAProxy
+  only after a clean config test, undoing what it created if a step fails. `unpublish` removes a name's chain and
+  refuses anything another site still uses. ACME certificates stay a manual step for now.
+  ([#345](https://github.com/mhaluska/homelab-manager-skill/issues/345))
 - **Package-manager settings and bootstrap packages in `hm_packages`.** `hm_packages_manager_options` sets single
   options in dnf.conf, zypp.conf, pacman.conf or an apt drop-in (for example `fastestmirror: "True"` for EL hosts
   stuck on a slow mirror). `hm_packages_bootstrap` installs packages such as `epel-release` before the
