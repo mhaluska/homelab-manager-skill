@@ -292,6 +292,13 @@ class GuardInfraTests(unittest.TestCase):
         self.assertIsNone(decision(ros + " --check", self.d))
         self.assertEqual(decision(ros + " -e homelab_read_only=false", self.d), "ask")
         self.assertIsNone(decision("ansible-playbook playbooks/patch-linux.yml -e target=linux --check --diff", self.d))
+        # GitHub issue #342: patch_compose_up=true runs `docker compose up -d` after patching; the run still asks
+        self.assertEqual(decision("ansible-playbook playbooks/patch-linux.yml -e target=linux -e patch_compose_up=true",
+                                  self.d), "ask")
+        self.assertEqual(decision("ansible-playbook playbooks/patch-linux.yml -e 'target=linux patch_compose_up=true' "
+                                  "-e reboot=if_required", self.d), "ask")
+        self.assertNotIn("patch_compose_up", guard.CHECK_MODE_EXTRA_VARS)   # never a read-only extra var
+        self.assertFalse(guard.extra_vars_ok(["target=linux patch_compose_up=true"], "reads", set()))
         self.assertEqual(decision("ansible-playbook playbooks/patch-proxmox-node.yml -e proxmox_patch_node=pve1", self.d), "ask")
         self.assertEqual(decision("ansible-playbook playbooks/patch-proxmox-node.yml -e proxmox_patch_node=pve1 "
                                   "-e allow_reboot=true", self.d), "ask")
