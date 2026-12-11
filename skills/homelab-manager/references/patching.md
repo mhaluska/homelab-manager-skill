@@ -160,6 +160,8 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    line per host: batch, start-end, busy (its own tasks) and idle (waiting for the rest of its batch), and its
    slowest steps. A host whose long update or reboot left its batch idle is the one to patch in its own run, or
    to fix (`pre_reboot_command`, a slow service); report the run's total and such hosts.
+   An EL host whose update step takes minutes for a few packages usually got a slow mirror first: set
+   `hm_packages_manager_options: {fastestmirror: "True"}` for EL hosts (`config.yml`, class `packages`).
 8. Snapshots: once the hosts are verified, offer to remove them — they grow with every write and slow the
    guest's storage: `pve_snapshot.py list <guests>`, then `pve_snapshot.py delete <guests> --name prepatch-YYYYMMDD`
    (the user's yes; the guard asks). A failed update: `pve_snapshot.py rollback <guest> --name …` (the user's yes;
