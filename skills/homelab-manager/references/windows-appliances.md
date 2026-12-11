@@ -530,6 +530,12 @@ with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw
   `get fw1 core/firmware/info`), instead of a scratch script with the secret. JSON only, values of secret-like keys
   (password, PSK, token, private key …) masked, capped at `--max-chars` (default 20000). It refuses write-like actions
   (`set`, `reconfigure`, `restart` …), the config.xml download and the never-called endpoints, in any spelling.
+- `haproxy-sites <fw> [--host NAME] [--json]`: what HAProxy publishes, one entry per host rule: the name and how the
+  ACL matches it (exact `hdr`/`ssl_sni`, suffix, prefix, regex …) → the action → the backend and its servers
+  (address:port, TLS, live state) → the frontend (mode, TLS) → the certificate the frontend serves for it (the ACME
+  entry or certificate by name and refid; "NOT on this frontend" when the ACME entry exists but the frontend lacks
+  it; passthrough for SNI frontends). `--host` keeps the rules that match a name, wildcards and patterns included.
+  Use it before `publish`/`unpublish` and to answer "where does this name go?".
 
 Writes use the write key and only show what they would do; `--apply` does it (the guard asks; the user's yes first):
 - `zabbix-agent set <fw>`: the os-zabbix*-agent plugin's Server, ServerActive, Hostname (`zabbix_host`, else the
@@ -542,6 +548,32 @@ Writes use the write key and only show what they would do; `--apply` does it (th
   HAProxy reload sets every server back to its configured state. `--match TEXT` instead takes every server whose
   name or address contains the text: it lists them all first and `--apply` sets all of them; it refuses a drain or
   maint that would leave a backend with no server outside DRAIN/MAINT (use `--server` for a deliberate one).
+- `publish <fw> --host <fqdn> --to <address:port> [--frontend F] [--like <fqdn>] [--tls-backend]`: publishes a
+  service on HAProxy. It creates four objects named after the name, dots and anything but letters, digits and `-`
+  as `_` (OPNsense refuses dots in ACL names): server `srv_<n>`, backend `be_<n>` (source hash, health check on),
+  ACL `acl_<n>` (`hdr` on an HTTP frontend, `ssl_sni` on an SSL/TCP one) and action `act_<n>` (use_backend), and
+  appends the action at the end of the frontend's actions, keeping their order. The frontend is `--frontend`, else
+  that of `--like`, else the only enabled frontend that routes by host name; with several it refuses and lists them.
+  `--like` also copies the existing site's ACL type and its backend (mode, balancing, health check, persistence) and
+  server TLS settings. `--tls-backend`: HAProxy talks TLS to the server (certificate not verified; ignored on an SSL
+  passthrough frontend). It refuses when an exact host rule for the name exists (see `haproxy-sites`, or `unpublish`
+  it first) and warns when a suffix or pattern rule already matches it (on the same frontend that rule comes first
+  and wins). A re-run plans only what is missing and refuses an object of its name that holds other values.
+  `--apply`: config.xml backup, server → backend → ACL → action, the action appended to the frontend and the
+  order read back, then `configtest`; HAProxy is reconfigured only when the test is clean. If any step fails, the
+  objects this run created are deleted newest first, the frontend's actions restored and nothing is reconfigured.
+  Public DNS and the certificate stay separate steps: an ACME certificate for the name is added by hand for now
+  (`haproxy-sites` shows whether the frontend has one).
+- `unpublish <fw> --host <fqdn>`: the reverse for every exact host rule of the name (any names, not only those
+  `publish` gave): the actions leave their frontends (the others keep their order, read back), then the actions, the
+  ACLs, the backends and the servers are deleted. It refuses, and lists them, when another site still uses one: an
+  ACL that names other hosts too, an action OR-ing in another ACL or testing another host, a backend another action
+  or a frontend default uses, a server in another backend (an AND-ed condition such as an ACME challenge path belongs
+  to the site; that ACL itself stays). Names only matched by a suffix or pattern rule are not removed. ACME is left
+  alone: it says which certificate entry no other host rule needs any more, to remove by hand. Same backup,
+  `configtest` and reconfigure as `publish`; a failure before the deletions restores the frontends.
+  Both use the write key with the Services: HAProxy privilege it already has (plus Configuration History for the
+  backup); no new privilege.
 - `firmware check <fw>`: asks the mirror for updates (a POST, so the write key) and shows the fresh status.
 - `firmware update <fw>`: minor updates only (a major release is done in the web UI). First a Proxmox snapshot when
   `pve_vm` is set (`pve_snapshot.py`, references/proxmox.md) and, in a CARP pair, the backup node; it refuses the
