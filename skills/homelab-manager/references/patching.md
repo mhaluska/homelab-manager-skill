@@ -126,7 +126,18 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    for services that start slower (FreeIPA takes 1–2 minutes); a unit that ends `failed` fails at once.
    Docker/Podman containers that ran before must run again; Docker containers that stay down get one restart
    of containerd and then Docker (needed after a containerd upgrade), else the host fails with each
-   container's state and error.
+   container's state and error. A Compose container (its `com.docker.compose.project*` labels) without a
+   restart policy doesn't come back after a reboot: the failure names its project and directory and the fix,
+   `cd <dir> && docker compose up -d` now (with `-f`/`-p` when the project uses other files or another name),
+   `restart: unless-stopped` in the compose file for the next reboot, or `-e patch_compose_up=true`. That
+   opt-in (default off; host/group var or `-e`, with the user's yes) runs
+   `docker compose --project-directory <dir> -f <file>… -p <project> up -d --no-build` once per project of the
+   containers still down, then checks them again; the result line says `compose projects started: …`. Off by
+   default because `up -d` also recreates containers whose compose file or image changed since they were
+   started, which is more than putting back what ran. Compose v2 only (`docker compose`); a missing plugin or a
+   project directory that no longer exists is named in the failure. Not run in `--check`.
+   The run stops at the first failure, so later batches never start: the end of the run (the `hm_timing`
+   callback) lists those hosts; once the cause is fixed, run them with the same command and `--limit <hosts>`.
    Slow shutdowns: the reboot gets `reboot_timeout` seconds for shutdown and boot together (host/group var,
    default 900). A host past it fails the run, and the rest of its batch loses its checks. Single-node
    Kubernetes (k0s, k3s, microk8s) is the known case: pods keep `/var/lib/<k8s>` busy, and systemd waits for them
