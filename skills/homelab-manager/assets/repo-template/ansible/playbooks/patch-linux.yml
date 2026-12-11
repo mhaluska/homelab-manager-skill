@@ -3,7 +3,7 @@
 #   ansible-playbook playbooks/patch-linux.yml -e target=<group|host> [-e security_only=true]
 #       [-e reboot=never|if_required|always] [-e restart_services=true] [-e reboot_on_stale_services=true]
 #       [-e snapshot=true -e hm_scripts=$HM/scripts [-e snapshot_missing=skip]] [-e autoremove=false] [-e purge=true]
-#       [-e clean_cache=true] [-e patch_min_free_mb=500]
+#       [-e clean_cache=true] [-e patch_min_free_mb=500] [-e patch_compose_up=true]
 #       [-e pre_hook=… -e post_hook=… -e health_check=…] [-e order=vip_holder_last -e vip=<ip>]
 #       [-e zabbix=true -e hm_scripts=$HM/scripts]   (under `with_secrets.py zabbix-rw -- ansible-playbook …`)
 #
@@ -75,6 +75,13 @@
 # The failure names SSSD sockets that fail because sssd.conf still lists their responder (GitHub issue #142).
 # Containers (Docker, Podman) that ran before must run again; Docker containers that are down get one
 # restart of containerd and then Docker (an upgraded containerd needs it), else the host fails.
+# Compose containers (GitHub issue #342): the failure names the project, its directory and the fix (cd <dir> &&
+# docker compose up -d, or restart: unless-stopped in the compose file). patch_compose_up=true (host/group var or
+# -e; off by default: `up -d` also recreates containers whose compose file or image changed) runs
+# `docker compose up -d --no-build` once per project of the containers still down (Compose v2; not in --check)
+# and the result line names the projects it started.
+# A failed run stops at the first failure; the end of the run (callback_plugins/hm_timing.py) lists the target
+# hosts that were never started, to rerun them with --limit once it is fixed.
 # Packages listed in `patch_exclude` (set it in the group's group_vars, e.g. kubelet/kubeadm/kubectl
 # for Kubernetes nodes) are never upgraded: dnf exclude on RHEL, apt hold on Debian.
 # Not a play var on purpose — play vars would override group_vars.
@@ -639,7 +646,7 @@
     # An update can stop containers without failing a unit, e.g. containerd upgraded after dockerd restarted
     # ("shim was started through the deprecated API"): GitHub issue #50. Containers get time to come back.
     - name: Containers that ran before run again
-      ansible.builtin.shell: |
+      ansible.builtin.shell: &hm_ps_cmd |
         for e in docker podman; do
           command -v "$e" >/dev/null 2>&1 || continue
           "$e" ps --format '{{ '{{' }}.Names{{ '}}' }}' 2>/dev/null | sed "s/^/$e /"
@@ -654,53 +661,151 @@
       failed_when: false
       when: containers_before.stdout_lines | length > 0
 
+    - name: Containers still down
+      ansible.builtin.set_fact:
+        hm_down: "{{ containers_before.stdout_lines | difference(containers_after.stdout_lines | default([])) }}"
+
     - name: Docker containers down — restart containerd, then Docker (once)
       ansible.builtin.shell: |
         systemctl restart containerd
         systemctl restart docker
       register: hm_docker_restarted
-      when: >-
-        containers_before.stdout_lines | difference(containers_after.stdout_lines | default([]))
-        | select('match', 'docker ') | list | length > 0
+      when: hm_down | select('match', 'docker ') | list | length > 0
 
     - name: Containers after restarting Docker
-      ansible.builtin.shell: |
-        for e in docker podman; do
-          command -v "$e" >/dev/null 2>&1 || continue
-          "$e" ps --format '{{ '{{' }}.Names{{ '}}' }}' 2>/dev/null | sed "s/^/$e /"
-        done
-        true
+      ansible.builtin.shell: *hm_ps_cmd
       changed_when: false
       check_mode: false
       register: containers_after_restart
-      until: containers_before.stdout_lines | difference(containers_after_restart.stdout_lines) | length == 0
+      until: hm_down | difference(containers_after_restart.stdout_lines) | length == 0
       retries: "{{ container_retries | default(10) }}"
       delay: 6
       failed_when: false
       when: hm_docker_restarted is changed
 
+    - name: Containers still down after restarting Docker
+      ansible.builtin.set_fact:
+        hm_down: "{{ hm_down | difference(containers_after_restart.stdout_lines) }}"
+      when: hm_docker_restarted is changed
+
+    # GitHub issue #342: a Compose container without a restart policy doesn't come back after a reboot. Its labels
+    # name the project, its directory and its compose files (the same labels docker-containers.yml reads).
+    - name: Compose project of each Docker container still down (labels)
+      ansible.builtin.shell: >-
+        docker inspect -f {{ hm_compose_fmt | quote }} {{ item | regex_replace('^docker ', '') | quote }}
+      loop: "{{ hm_down | select('match', 'docker ') | list }}"
+      register: hm_compose_labels
+      changed_when: false
+      failed_when: false
+      vars:
+        hm_compose_fmt: !unsafe >-
+          {{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels
+          "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}
+
+    # container → {project, dir, files, fix}; fix: the command that starts the project again by hand (-f and -p
+    # only when the files or the project name are not the ones `docker compose up -d` in that directory picks)
+    - name: Compose projects of the containers still down
+      ansible.builtin.set_fact:
+        hm_compose: >-
+          {%- set out = {} -%}
+          {%- for r in hm_compose_labels.results | default([]) if r.stdout is defined -%}
+            {%- set f = ((r.stdout | trim | replace('<no value>', '')) ~ '||').split('|') -%}
+            {%- if f[1] | length > 0 -%}
+              {%- set files = f[2].split(',') | map('trim') | select | list -%}
+              {%- set defaults = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']
+                                 | map('regex_replace', '^', f[1] ~ '/') | list -%}
+              {%- set own = f[1] | basename | lower | regex_replace('[^a-z0-9_-]', '') -%}
+              {%- set fix = 'cd ' ~ f[1] | quote ~ ' && docker compose'
+                  ~ ('' if files | length <= 1 and (files | first | default(defaults[0])) in defaults
+                     else files | map('quote') | map('regex_replace', '^', ' -f ') | join(''))
+                  ~ ('' if f[0] in ['', own] else ' -p ' ~ f[0] | quote) ~ ' up -d' -%}
+              {%- set _ = out.update({r.item: {'project': f[0] or own, 'name': f[0], 'dir': f[1], 'files': files,
+                                               'fix': fix}}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      when: hm_compose_labels.results is defined
+
+    - name: One entry per Compose project (several of its containers can be down)
+      ansible.builtin.set_fact:
+        hm_compose_projects: >-
+          {%- set out = {} -%}
+          {%- for c in (hm_compose | default({})).values() -%}
+            {%- set _ = out.setdefault(c.dir ~ '|' ~ c.name, c) -%}
+          {%- endfor -%}
+          {{ out.values() | list }}
+
+    # patch_compose_up=true (opt-in: `up -d` also recreates containers whose compose file or image changed since
+    # they were started). Not in --check: the shell task is skipped there.
+    - name: Start their Compose projects again (patch_compose_up=true; docker compose up -d --no-build)
+      ansible.builtin.shell: |
+        d={{ item.dir | quote }}
+        if ! docker compose version >/dev/null 2>&1; then
+          echo "docker compose (Compose v2) is not installed"; exit 3
+        fi
+        if [ ! -d "$d" ]; then echo "its directory $d no longer exists"; exit 4; fi
+        docker compose --project-directory "$d"{% for f in item.files %} -f {{ f | quote }}{% endfor %}{{
+          (' -p ' ~ item.name | quote) if item.name else '' }} up -d --no-build 2>&1
+      loop: "{{ hm_compose_projects }}"
+      loop_control:
+        label: "{{ item.project }} ({{ item.dir }})"
+      register: hm_compose_up
+      changed_when: hm_compose_up.rc | default(1) == 0
+      failed_when: false
+      when: patch_compose_up | default(false) | bool and hm_compose_projects | length > 0
+
+    - name: Containers after starting their Compose projects
+      ansible.builtin.shell: *hm_ps_cmd
+      changed_when: false
+      check_mode: false
+      register: containers_after_compose
+      until: hm_down | difference(containers_after_compose.stdout_lines) | length == 0
+      retries: "{{ container_retries | default(10) }}"
+      delay: 6
+      failed_when: false
+      when: hm_compose_up is changed
+
+    - name: Containers still down after starting their Compose projects
+      ansible.builtin.set_fact:
+        hm_down: "{{ hm_down | difference(containers_after_compose.stdout_lines) }}"
+      when: hm_compose_up is changed
+
     - name: Why the containers stopped
       ansible.builtin.shell: >-
         {{ item.split(' ')[0] }} inspect -f '{{ '{{' }}.State.Status{{ '}}' }} ({{ '{{' }}.State.ExitCode{{ '}}' }})
         {{ '{{' }}.State.Error{{ '}}' }}' {{ item.split(' ')[1] | quote }}
-      loop: "{{ hm_stopped }}"
+      loop: "{{ hm_down }}"
       register: hm_stopped_why
       changed_when: false
       failed_when: false
-      vars:
-        hm_stopped: >-
-          {{ containers_before.stdout_lines | difference(
-               (containers_after_restart if hm_docker_restarted is changed else containers_after).stdout_lines
-               | default([])) }}
 
     - name: No containers stopped
       ansible.builtin.assert:
         that: hm_stopped_why.results | default([]) | length == 0
         fail_msg: >-
           Containers that ran before patching don't run now{{ ' (also after restarting containerd and Docker)'
-          if hm_docker_restarted is changed else '' }}: {% for r in hm_stopped_why.results %}{{ r.item }}: {{
-          r.stdout | default('') | trim or 'gone' }}{{ '; ' if not loop.last }}{% endfor %}.
-          A container without a restart policy doesn't come back after a reboot: start it, or give it one.
+          if hm_docker_restarted is changed else '' }}{{ ' (also after docker compose up)'
+          if hm_compose_up is changed else '' }}: {% for r in hm_stopped_why.results %}{{ r.item }}: {{
+          r.stdout | default('') | trim or 'gone' }}{{ (', Compose project ' ~ hm_compose[r.item].project ~ ' in '
+          ~ hm_compose[r.item].dir) if r.item in hm_compose | default({}) else '' }}{{ '; ' if not loop.last }}{%
+          endfor %}.{{ (' docker compose up failed: ' ~ hm_up_failed | join('; ') ~ '.') if hm_up_failed else '' }}
+          {% if hm_down_compose | length > 0 %}Start the Compose projects again: {{ hm_down_compose | map(attribute='fix')
+          | unique | join('; ') }}. To have them come back after the next reboot, set `restart: unless-stopped` in
+          the compose file{{ '' if patch_compose_up | default(false) | bool else
+          '; or rerun with -e patch_compose_up=true, which starts them after patching' }}.{% endif %}{%
+          if hm_stopped_why.results | rejectattr('item', 'in', hm_compose | default({})) | list | length > 0 %}
+          A container without a restart policy doesn't come back after a reboot: start it, or give it one.{% endif %}
+      vars:
+        hm_down_compose: >-
+          {{ hm_stopped_why.results | default([]) | map(attribute='item') | select('in', hm_compose | default({}))
+             | map('extract', hm_compose | default({})) | list }}
+        hm_up_failed: >-
+          {%- set out = [] -%}
+          {%- for r in hm_compose_up.results | default([]) if r.rc is defined and r.rc != 0 -%}
+            {%- set _ = out.append(r.item.project ~ ' in ' ~ r.item.dir ~ ' (' ~ (r.stdout_lines | default([])
+                                   | select | list | last | default('exit ' ~ r.rc)) ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
 
     # Compared by unit name; failed_units_ignore (group_vars), in LXC guests lxc_failed_units_ignore and
     # -e failed_units_accept don't count (GitHub issues #51, #142)
@@ -744,11 +849,15 @@
               if hm_autoremove_skip | default('', true) | length > 0 else '' }}{{ (', no snapshot: ' ~ hm_snapshot_skip)
               if snapshot | bool and hm_snapshot_skip | default('') | length > 0 else '' }}{{ (', snapshot ' ~ snapshot_name)
               if snap is changed else '' }}{{ ', containerd and docker restarted (containers were down)'
-              if hm_docker_restarted is changed else '' }}{{ ', was stopped after its reboot and started through the Proxmox API'
+              if hm_docker_restarted is changed else '' }}{{ (', compose projects started: ' ~ hm_compose_started | join(', '))
+              if hm_compose_started else '' }}{{ ', was stopped after its reboot and started through the Proxmox API'
               if rebooted.started_by_api | default(false) | bool else '' }}{{ (', known container failures: '
               ~ hm_known | join('; ')) if hm_known else '' }}"
       vars:
         hm_tab: "\t"   # inside {{ }} Ansible keeps the backslash of '\t' (GitHub issue #262)
+        hm_compose_started: >-
+          {{ hm_compose_up.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0)
+             | map(attribute='item') | map(attribute='project') | list }}
         hm_known: >-
           {%- set out = [] -%}
           {%- for l in hm_lxc_known.stdout_lines | default([]) | select -%}
