@@ -23,5 +23,19 @@ hm_packages_pinned: []
 #     state: present
 hm_packages_repos: []
 
+# Package manager settings, applied first (so every download of this run uses them); other keys and the rest of
+# the file stay as they are, and a value of null removes the key:
+#   EL/Fedora: [main] of /etc/dnf/dnf.conf     Suse: [main] of /etc/zypp/zypp.conf
+#   Arch: [options] of /etc/pacman.conf ("" writes a bare flag such as Color)
+#   Debian/Ubuntu: `Key "value";` lines in /etc/apt/apt.conf.d/90hm-packages (removed when no key is left)
+#   Alpine: not supported (skipped with a note)
+#   {fastestmirror: "True", max_parallel_downloads: 10}          # EL
+#   {"Acquire::Retries": 3}                                       # Debian/Ubuntu
+hm_packages_manager_options: {}
+
+# Packages installed before the repositories and the other lists, in their own step: packages that bring a
+# repository the other lists need (EL: epel-release, which Fedora doesn't have: set it in an EL-only group).
+hm_packages_bootstrap: []
+
 # Debian/Ubuntu: refresh the package lists when they are older than this (seconds) before installing.
 hm_packages_cache_valid_time: 3600

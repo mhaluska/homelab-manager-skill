@@ -15,10 +15,13 @@
         - default.yml
       paths: ["{{ role_path }}/vars"]
 
-- name: Repositories
-  ansible.builtin.include_tasks: "repos-{{ hm_packages_os_family }}.yml"
-  when: hm_packages_repos | length > 0
+# first, so the downloads of this run (bootstrap packages included) already use them
+- name: Package manager settings
+  ansible.builtin.include_tasks: manager-options.yml
+  # Debian/Ubuntu always: the drop-in goes away once the options are removed from the data
+  when: hm_packages_manager_options | length > 0 or hm_packages_os_family == 'Debian'
 
+# before the bootstrap packages: apt can't install from an empty or stale package list
 - name: Package lists (Debian/Ubuntu)
   ansible.builtin.apt:
     update_cache: true
@@ -26,7 +29,33 @@
   changed_when: false   # a refresh is not a change of the host's configuration
   when:
     - hm_packages_os_family == 'Debian'
-    - (hm_packages_present + hm_packages_pinned) | length > 0
+    - (hm_packages_bootstrap + hm_packages_present + hm_packages_pinned) | length > 0
+
+- name: Packages installed first (packages that bring a repository, e.g. epel-release)
+  ansible.builtin.package:
+    name: "{{ hm_packages_bootstrap }}"
+    state: present
+  register: hm_packages_bootstrap_install
+  when: hm_packages_bootstrap | length > 0
+
+# in check mode the repository such a package brings doesn't exist yet: installing its packages is allowed to fail
+- name: A bootstrap package was added
+  ansible.builtin.set_fact:
+    hm_packages_repos_changed: true
+  when: hm_packages_bootstrap_install is changed
+
+- name: Package lists after a bootstrap package (Debian/Ubuntu)
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+  when:
+    - hm_packages_os_family == 'Debian'
+    - hm_packages_bootstrap_install is changed
+    - not ansible_check_mode
+
+- name: Repositories
+  ansible.builtin.include_tasks: "repos-{{ hm_packages_os_family }}.yml"
+  when: hm_packages_repos | length > 0
 
 - name: Packages installed
   ansible.builtin.package:
