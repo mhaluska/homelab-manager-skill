@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.88.0 — 2026-12-11
 
 Publish and remove sites on an OPNsense HAProxy, bring back Docker Compose projects that stayed down after a patch
 reboot, and set package-manager options in `hm_packages`.
