@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+Patching tells you how to bring back Docker Compose projects that stayed down after the reboot, and `hm_packages`
+can set package-manager options and install bootstrap packages first.
+
+### New
+- **Package-manager settings and bootstrap packages in `hm_packages`.** `hm_packages_manager_options` sets single
+  options in dnf.conf, zypp.conf, pacman.conf or an apt drop-in (for example `fastestmirror: "True"` for EL hosts
+  stuck on a slow mirror). `hm_packages_bootstrap` installs packages such as `epel-release` before the
+  repositories and the other package lists. Both are empty by default, so nothing changes until you set them.
+  ([#344](https://github.com/mhaluska/homelab-manager-skill/issues/344), [#343](https://github.com/mhaluska/homelab-manager-skill/issues/343))
+
+### Improved
+- **Patching names the Compose project of a container that didn't come back.** When a Docker Compose container
+  is still down after the reboot, `patch-linux.yml` names its project and directory and gives the command that
+  starts it (`cd <dir> && docker compose up -d`). Opt in with `-e patch_compose_up=true` (or a host/group var) to
+  have the run start those projects itself; the Result line names each one it started.
+  ([#342](https://github.com/mhaluska/homelab-manager-skill/issues/342))
+- **A failed patch run lists the hosts it never reached.** Patching still stops at the first failure. The end of
+  the run now names the hosts of later batches, so you can patch them with `--limit` once the cause is fixed.
+  ([#342](https://github.com/mhaluska/homelab-manager-skill/issues/342))
+
+### Fixed
+- **Check mode no longer fails on packages from a repository added in the same run.** The repository step of
+  `hm_packages` forgot a repository change found earlier in the run, on every OS family.
+  ([#344](https://github.com/mhaluska/homelab-manager-skill/issues/344))
+
 ## 0.87.1 — 2026-12-10
 
 Fixes for the Zabbix agent upgrade path, the Zabbix report's old-agent count, the router audit's view of the
