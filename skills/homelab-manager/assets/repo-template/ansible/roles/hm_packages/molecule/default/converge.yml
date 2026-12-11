@@ -2,7 +2,7 @@
   hosts: all
   become: true
   vars:
-    hm_packages_present: [tree, jq]
+    hm_packages_present: "{{ ['tree', 'jq'] + (['screen'] if ansible_facts.os_family == 'RedHat' else []) }}"
     hm_packages_absent: [nano]
     hm_packages_repos: "{{ [hm_packages_sample_repo[ansible_facts.os_family]] if ansible_facts.os_family in hm_packages_sample_repo else [] }}"
     hm_packages_sample_repo:
@@ -14,6 +14,19 @@
         name: example
         baseurl: https://repo.example.com/el
         state: absent
+    # EL: epel-release first, screen comes from EPEL (in check mode its absence is tolerated)
+    hm_packages_bootstrap: "{{ hm_packages_sample_bootstrap[ansible_facts.os_family] | default([]) }}"
+    hm_packages_sample_bootstrap:
+      Debian: [ca-certificates]
+      RedHat: [epel-release]
+    hm_packages_manager_options: "{{ hm_packages_sample_options[ansible_facts.os_family] | default({}) }}"
+    hm_packages_sample_options:
+      Debian:
+        "Acquire::Retries": 3
+      RedHat:
+        fastestmirror: "True"
+        max_parallel_downloads: 5
+        deltarpm: null      # set in prepare.yml, removed here
     # pin what is installed already (the version is read in pre_tasks)
     hm_packages_pinned: "{{ [{'name': 'jq', 'version': hm_packages_jq_version}] if hm_packages_jq_version else [] }}"
   pre_tasks:
