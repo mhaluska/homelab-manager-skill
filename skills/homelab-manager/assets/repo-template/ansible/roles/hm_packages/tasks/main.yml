@@ -41,8 +41,8 @@
 # in check mode the repository such a package brings doesn't exist yet: installing its packages is allowed to fail
 - name: A bootstrap package was added
   ansible.builtin.set_fact:
-    hm_packages_repos_changed: true
-  when: hm_packages_bootstrap_install is changed
+    hm_packages_repos_changed: "{{ hm_packages_bootstrap_install is changed }}"
+  when: hm_packages_bootstrap | length > 0
 
 - name: Package lists after a bootstrap package (Debian/Ubuntu)
   ansible.builtin.apt:

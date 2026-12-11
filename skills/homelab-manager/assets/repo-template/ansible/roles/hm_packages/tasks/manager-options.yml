@@ -1,24 +1,24 @@
 # hm_packages_manager_options: one key each in the package manager's own config file (vars/<family>.yml names it)
 - name: Package manager settings (keys in the package manager's config file)
   community.general.ini_file:
-    path: "{{ hm_packages_manager_conf.path }}"
-    section: "{{ hm_packages_manager_conf.section }}"
+    path: "{{ hm_packages_os_manager_conf.path }}"
+    section: "{{ hm_packages_os_manager_conf.section }}"
     option: "{{ item.key }}"
     # null removes the key; "" writes a bare flag (pacman.conf: Color)
     value: "{{ omit if item.value is none or item.value == '' else item.value }}"
-    allow_no_value: "{{ item.value == '' }}"
+    allow_no_value: true      # also finds a bare flag to remove
     state: "{{ 'absent' if item.value is none else 'present' }}"
     no_extra_spaces: true
     mode: "0644"
   loop: "{{ hm_packages_manager_options | dict2items }}"
   loop_control:
     label: "{{ item.key }}{{ ' (removed)' if item.value is none else '=' ~ item.value }}"
-  when: hm_packages_manager_conf is defined
+  when: hm_packages_os_manager_conf is defined
 
 # Debian/Ubuntu: apt reads its settings from drop-ins; this one belongs to the role (90hm-packages)
 - name: Package manager settings (apt drop-in)
   ansible.builtin.copy:
-    dest: "{{ hm_packages_manager_dropin }}"
+    dest: "{{ hm_packages_os_manager_dropin }}"
     owner: root
     group: root
     mode: "0644"
@@ -28,15 +28,15 @@
       {{ option.key }} "{{ option.value | string | lower if option.value is boolean else option.value }}";
       {% endfor %}
   when:
-    - hm_packages_manager_dropin is defined
+    - hm_packages_os_manager_dropin is defined
     - hm_packages_manager_options | dict2items | rejectattr('value', 'none') | list | length > 0
 
 - name: Package manager settings removed (apt drop-in)
   ansible.builtin.file:
-    path: "{{ hm_packages_manager_dropin }}"
+    path: "{{ hm_packages_os_manager_dropin }}"
     state: absent
   when:
-    - hm_packages_manager_dropin is defined
+    - hm_packages_os_manager_dropin is defined
     - hm_packages_manager_options | dict2items | rejectattr('value', 'none') | list | length == 0
 
 - name: Package manager settings are not supported here
@@ -44,4 +44,4 @@
     msg: >-
       hm_packages: {{ inventory_hostname }} ({{ ansible_facts.os_family | default('unknown OS') }}) has no
       package manager settings file the role manages; hm_packages_manager_options is skipped
-  when: hm_packages_manager_conf is not defined and hm_packages_manager_dropin is not defined
+  when: hm_packages_os_manager_conf is not defined and hm_packages_os_manager_dropin is not defined
