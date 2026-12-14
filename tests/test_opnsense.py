@@ -1195,5 +1195,155 @@ class HaproxySiteTests(CommandBase):
             c.post("haproxy/settings/add_server", {})
 
 
+class SnapshotFirstTests(CommandBase):
+    """GitHub issue #349: --apply of `firmware update` and `package remove` snapshots a pve_vm firewall first."""
+
+    UPDATE = ("firmware", "update", "fw1", "--apply")
+    REMOVE = ("package", "remove", "fw1", "os-telegraf", "--apply")
+
+    def setUp(self):
+        super().setUp()
+        self.fw = self.cfg["appliances"]["opnsense"]["firewalls"][0]
+        self.fw["pve_vm"] = "fw1-vm"
+        self.events = []
+        self.guests = [{"vmid": 101, "name": "fw1-vm", "node": "pve1", "type": "qemu"}]
+        self.fail_connect = None
+        self.problems = []
+        self.sites = []
+        self.patches = [unittest.mock.patch.object(o.pve_snapshot, "connect", self.connect),
+                        unittest.mock.patch.object(o.pve_snapshot, "find_guests", self.find_guests),
+                        unittest.mock.patch.object(o.pve_snapshot, "apply", self.apply)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        super().tearDown()
+
+    def connect(self, cfg, site, write):
+        self.sites.append((site, write))
+        if self.fail_connect:
+            raise self.fail_connect
+        return object()
+
+    def find_guests(self, pve, wanted, hint=""):
+        if wanted != ["fw1-vm"]:
+            raise SystemExit(f"No VM or container {wanted[0]!r} in the cluster. {hint}")
+        return self.guests
+
+    def apply(self, pve, action, guests, name, description="", **kw):
+        self.snap = (action, name, description, self.backups.glob("fw1-config-*.xml") and
+                     len(list(self.backups.glob("fw1-config-*.xml"))))
+        self.events.append("snapshot")
+        return self.problems
+
+    def update_routes(self):
+        return lambda: {  # noqa: E731
+            ("GET", "core/firmware/status"): Seq(fw_status("update", 3), fw_status("update", 3), fw_status()),
+            ("GET", "diagnostics/interface/get_vip_status"): {"rows": []},
+            ("POST", "core/firmware/check"): {"status": "ok"},
+            ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1"
+                                                  b"700000000.5</time></revision></opnsense>\n",
+            ("GET", "diagnostics/system/system_time"): {"boottime": "boot A"},
+            ("POST", "core/firmware/update"): {"status": "ok"},
+            ("GET", "core/firmware/upgradestatus"): {"status": "done"},
+            ("GET", "core/firmware/info"): {"plugin": []}}
+
+    def remove_routes(self):
+        pl = {"plugin": [{"name": "os-telegraf", "installed": "1"}]}
+        return lambda: {  # noqa: E731
+            ("GET", "core/firmware/info"): Seq(pl, {"plugin": []}),
+            ("GET", o.PF_INFO): Seq(pf_info_267(500), pf_info_267(500)),
+            ("GET", "core/backup/download/this"): b"<?xml version=\"1.0\"?>\n<opnsense><revision><time>1"
+                                                  b"700000000.5</time></revision></opnsense>\n",
+            ("POST", "core/firmware/remove/os-telegraf"): {"status": "ok"},
+            ("GET", "core/firmware/upgradestatus"): {"status": "done", "log": "removed\n***DONE***"}}
+
+    def run_both(self):
+        yield "update", self.update_routes(), self.UPDATE
+        yield "remove", self.remove_routes(), self.REMOVE
+
+    def test_snapshot_is_made_before_the_backup_and_the_change(self):
+        for what, routes, argv in self.run_both():
+            self.events.clear()
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual(rc, 0, out)
+            self.assertRegex(out, r"  snapshot: prepatch-\d{8}-\d{4} created \(fw1-vm\)")
+            self.assertLess(out.index("snapshot:"), out.index("config backup:"), what)
+            self.assertEqual(self.snap[0], "create")
+            self.assertTrue(self.snap[1].startswith("prepatch-"))
+            self.assertEqual(self.sites[-1], (None, True))                  # default site, the write token
+
+    def test_snapshot_comes_before_any_backup_file(self):
+        for what, routes, argv in self.run_both():
+            for f in list(self.backups.glob("*")) if self.backups.exists() else []:
+                f.unlink()
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(self.snap[3] or 0, 0, what)    # no config backup existed when the snapshot was made
+
+    def test_a_snapshot_that_cannot_be_made_stops_before_any_change(self):
+        cases = [("secret", hmlib.ConfigError("Keychain item 'homelab/proxmox-rw' not readable"), [], self.guests),
+                 ("pve", SystemExit("Proxmox API error 500"), [], self.guests),
+                 ("problems", None, ["101 fw1-vm: create failed — storage"], self.guests)]
+        for what, err, problems, guests in cases:
+            for kind, routes, argv in self.run_both():
+                self.fail_connect, self.problems, self.guests = err, problems, guests
+                rc, out, fake = self.run_cmd(routes, *argv)
+                self.assertEqual(rc, 1, f"{what} {kind}: {out}")
+                self.assertIn("snapshot of fw1-vm failed", out)
+                self.assertIn("proxmox-rw", out)
+                self.assertIn("--no-snapshot", out)
+                self.assertEqual(self.writes(fake), [] if kind == "remove" else ["core/firmware/check"], out)
+                self.assertFalse([c for c in fake.calls if "backup/download" in c[1]])
+                self.assertFalse(self.backups.exists() and list(self.backups.glob("*.xml")))
+
+    def test_guest_not_found_names_the_site_and_stops(self):
+        self.fw["pve_vm"] = "ghost"
+        for kind, routes, argv in self.run_both():
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("No VM or container 'ghost'", out)
+            self.assertNotIn("core/firmware/update", self.writes(fake))
+            self.assertFalse(self.backups.exists() and list(self.backups.glob("*.xml")))
+
+    def test_the_firewalls_own_site_is_used(self):
+        self.cfg["sites"] = [{"name": "home"}, {"name": "lab", "proxmox": {"endpoint": "https://pve.lab.example.test:8006"}}]
+        self.cfg["appliances"]["opnsense"]["firewalls"][0]["site"] = "lab"
+        self.fw["site"] = "lab"
+        for kind, routes, argv in self.run_both():
+            self.sites.clear()
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(self.sites, [("lab", True)], kind)
+
+    def test_no_snapshot_skips_it_visibly(self):
+        for kind, routes, argv in self.run_both():
+            self.events.clear()
+            self.fail_connect = SystemExit("must not be called")
+            rc, out, fake = self.run_cmd(routes, *argv, "--no-snapshot")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("snapshot: skipped (--no-snapshot)", out)
+            self.assertEqual(self.events, [])
+
+    def test_without_pve_vm_apply_says_no_snapshot_was_taken(self):
+        self.fw["pve_vm"] = ""
+        for kind, routes, argv in self.run_both():
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("snapshot: none (pve_vm not set; a VM needs a snapshot by hand)", out)
+            self.assertEqual(self.events, [])
+
+    def test_the_plan_mentions_the_secret_and_the_skip_flag(self):
+        for argv in (("firmware", "update", "fw1"), ("package", "remove", "fw1", "os-telegraf")):
+            routes = self.update_routes() if argv[0] == "firmware" else self.remove_routes()
+            rc, out, fake = self.run_cmd(routes, *argv)
+            self.assertEqual((rc, self.writes(fake), self.events), (0, [], []), out)
+            self.assertIn("Proxmox snapshot of fw1-vm first", out)
+            self.assertIn("proxmox-rw", out)
+            self.assertIn("--no-snapshot", out)
+
+
 if __name__ == "__main__":
     unittest.main()

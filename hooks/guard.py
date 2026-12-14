@@ -1728,9 +1728,10 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                        pos=True),
         "unpublish": Cmd(opts={"--host": V}, writes=_APPLY, pos=True),
         "firmware": Cmd(sub={"status": Cmd(pos=True), "check": Cmd(writes=_APPLY, pos=True),
-                             "update": Cmd(opts={"--master-ok": F}, writes=_APPLY, pos=True)}),
+                             "update": Cmd(opts={"--master-ok": F, "--no-snapshot": F}, writes=_APPLY, pos=True)}),
         "package": Cmd(sub={"install": Cmd(writes=_APPLY, pos=True),
-                            "remove": Cmd(opts={"--critical-ok": F}, writes=_APPLY, pos=True)}),   # else a dry run
+                            "remove": Cmd(opts={"--critical-ok": F, "--no-snapshot": F}, writes=_APPLY,
+                                          pos=True)}),   # else a dry run; GitHub issue #349 (snapshot first)
         "get": Cmd(opts={"--max-chars": V}, pos=True),   # the read-only key, masked output
         "rules": Cmd(opts={"--no-write": F}, pos=True)}),   # GitHub issues #243, #244
     "overview.py": Cmd(opts={"--out": O, "--check": F, "--no-ansible": F}),
