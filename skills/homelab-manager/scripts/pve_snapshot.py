@@ -167,6 +167,14 @@ def infer_site(cfg: dict, guests: list[str], managed: dict | None = None) -> str
     return hmlib.infer_site(cfg, guests, managed, "pve_snapshot")
 
 
+def connect(cfg: dict, site: str | None, write: bool) -> PVE:
+    """The Proxmox client of a site (None: the default site) with its read-only token, or with the provisioning
+    token when write. Raises hmlib.ConfigError (no Proxmox block, secret not defined or not readable)."""
+    px = hmlib.proxmox_site(cfg, site)
+    secret = hmlib.proxmox_token_name(px, "provisioning" if write else "read_only")
+    return PVE(hmlib.pick_endpoint(px), hmlib.read_secret(cfg, secret), hmlib.proxmox_ssl_context(cfg, px))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=["list", "check", "create", "delete", "rollback", "restore", "prune"])
@@ -194,10 +202,7 @@ def main() -> int:
     try:
         cfg = hmlib.load_config()
         site = a.site if a.site else infer_site(cfg, a.guests)
-        px = hmlib.proxmox_site(cfg, site)
-        secret = hmlib.proxmox_token_name(px, "read_only" if a.action in ("list", "check") or a.dry_run
-                                          else "provisioning")
-        pve = PVE(hmlib.pick_endpoint(px), hmlib.read_secret(cfg, secret), hmlib.proxmox_ssl_context(cfg, px))
+        pve = connect(cfg, site, not (a.action in ("list", "check") or a.dry_run))
     except hmlib.ConfigError as e:
         print(f"pve_snapshot: {e}", file=sys.stderr)
         return 3

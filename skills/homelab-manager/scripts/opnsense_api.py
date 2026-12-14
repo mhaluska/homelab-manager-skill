@@ -25,9 +25,12 @@ Writes (the read-write key, secret opnsense-<fw>-rw): each only shows what it wo
                                                              a failed step removes what the run created (#345)
     opnsense_api.py unpublish FW --host FQDN [--apply]       the reverse; refuses objects another site uses; leaves ACME
     opnsense_api.py firmware check FW ... [--apply]          refresh the update status from the mirror
-    opnsense_api.py firmware update FW [--master-ok] [--apply]   config backup, update, wait for the reboot, verify
+    opnsense_api.py firmware update FW [--master-ok] [--no-snapshot] [--apply]
+                                                             Proxmox snapshot (pve_vm; needs proxmox-rw), config backup,
+                                                             update, wait for the reboot, verify (#349)
     opnsense_api.py package install FW PKG [--apply]         a plugin (os-…) on an up-to-date base; never a removal
-    opnsense_api.py package remove FW PKG [--critical-ok] [--apply]   DESTRUCTIVE: config backup, remove, verify;
+    opnsense_api.py package remove FW PKG [--critical-ok] [--no-snapshot] [--apply]
+                                                             DESTRUCTIVE: snapshot, config backup, remove, verify;
                                                              refuses os-haproxy on a HAProxy box and the Zabbix agent of
                                                              a Zabbix host without --critical-ok (#243)
 
@@ -62,6 +65,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hmlib  # noqa: E402
 from hmlib import clean  # noqa: E402
+import pve_snapshot  # noqa: E402
 
 DISCOVERY = "opnsense"            # discovery/opnsense.json
 WARN_DAYS = 21                    # an ACME certificate with fewer days left is a finding
@@ -1576,6 +1580,44 @@ def is_master(rec_carp: list[dict]) -> bool:
     return any(str(x.get("status")).upper() == "MASTER" for x in rec_carp or [])
 
 
+def snapshot_plan(fw: dict) -> str:
+    if fw.get("pve_vm"):
+        return (f"Proxmox snapshot of {fw['pve_vm']} first (--apply needs the proxmox-rw secret: `with_secrets.py "
+                f"{fw['rw']} proxmox-rw -- …`; --no-snapshot skips it) · ")
+    return "no pve_vm: a VM needs a snapshot by hand first (--apply says so) · "
+
+
+def snapshot_first(cfg: dict, fw: dict, a) -> bool:
+    """The Proxmox snapshot an --apply of a firmware update or a plugin removal takes before it changes anything
+    (GitHub issue #349). False (after saying why) when the firewall has pve_vm and none could be made: the caller
+    stops before the config backup. --no-snapshot is the deliberate skip; without pve_vm there is nothing to take."""
+    if a.no_snapshot:
+        print("  snapshot: skipped (--no-snapshot)")
+        return True
+    vm = fw.get("pve_vm")
+    if not vm:
+        print("  snapshot: none (pve_vm not set; a VM needs a snapshot by hand)")
+        return True
+    site = fw["_site"]["name"] or None
+    name = pve_snapshot.default_name() + dt.datetime.now().strftime("-%H%M")   # a new one even on a second run today
+    try:
+        pve = pve_snapshot.connect(cfg, site, True)
+        guests = pve_snapshot.find_guests(pve, [vm], hmlib.site_hint(cfg, site))
+        problems = pve_snapshot.apply(pve, "create", guests, name, f"homelab-manager: before {a.cmd} {a.action} "
+                                                                    f"on {fw['name']}")
+        if problems:
+            raise SystemExit("; ".join(problems))
+    except (hmlib.ConfigError, SystemExit) as e:
+        print(f"  snapshot of {vm} failed: {e}")
+        print("  nothing was changed. Fix it (the Proxmox write secret must be defined and readable: run under "
+              f"`with_secrets.py {fw['rw']} proxmox-rw -- …`; the guest {vm!r} must be on the Proxmox of site "
+              f"{site or 'default'!r}: `pve_snapshot.py check {vm}" + (f" --site {site}" if site else "")
+              + "`), or take the snapshot by hand and pass --no-snapshot")
+        return False
+    print(f"  snapshot: {name} created ({vm})")
+    return True
+
+
 def cmd_firmware_update(cfg, a) -> int:
     s = settings(cfg)
     fw = pick(s, [a.firewall], None)[0]
@@ -1597,9 +1639,7 @@ def cmd_firmware_update(cfg, a) -> int:
               "mode) and pass --master-ok")
         return 1
     if not a.apply:
-        print("  plan: " + (f"Proxmox snapshot first (`pve_snapshot.py create {fw['pve_vm']}`) · " if fw.get("pve_vm")
-                            else "a snapshot first if it is a VM · ")
-              + "config backup · `firmware check` · update · wait for the reboot · verify (version, update status, "
+        print("  plan: " + snapshot_plan(fw) + "config backup · `firmware check` · update · wait for the reboot · verify (version, update status, "
               "services). Dry run: --apply does it (the firewall reboots by itself within a minute of the update).")
         return 0
     try:
@@ -1608,6 +1648,8 @@ def cmd_firmware_update(cfg, a) -> int:
             print(f"  nothing to update after a fresh check ({st['state']}: {st['message']})")
             return 0 if st["state"] == "current" else 1
         before = st["version"]
+        if not snapshot_first(cfg, fw, a):
+            return 1
         data = download_config(c)
         f, _, _ = save_backup(backup_dir(cfg, s, None), fw["name"], data, s["backup_keep"])
         print(f"  config backup: {f}")
@@ -1790,11 +1832,11 @@ def cmd_package_remove(cfg, a) -> int:
     if why:
         print(f"  critical, removed on purpose (--critical-ok): {why}")
     if not a.apply:
-        print("  plan: " + (f"Proxmox snapshot first (`pve_snapshot.py create {fw['pve_vm']}`) · " if fw.get("pve_vm")
-                            else "a snapshot first if it is a VM · ")
-              + "config backup · remove · wait for the job · verify it is gone and the other plugins' services run. "
+        print("  plan: " + snapshot_plan(fw) + "config backup · remove · wait for the job · verify it is gone and the other plugins' services run. "
               "Dry run: --apply does it")
         return 0
+    if not snapshot_first(cfg, fw, a):
+        return 1
     try:
         data = download_config(c)
         f, _, _ = save_backup(backup_dir(cfg, s, None), fw["name"], data, s["backup_keep"])
@@ -2602,6 +2644,7 @@ def parser() -> argparse.ArgumentParser:
     f = fs.add_parser("update", allow_abbrev=False)
     f.add_argument("firewall")
     f.add_argument("--master-ok", action="store_true", help="this CARP MASTER has been failed over on purpose")
+    f.add_argument("--no-snapshot", action="store_true", help="skip the Proxmox snapshot of a pve_vm firewall")
     f.add_argument("--apply", action="store_true")
     p = sp("package", help="install or remove a plugin")
     ps = p.add_subparsers(dest="action", required=True)
@@ -2614,6 +2657,7 @@ def parser() -> argparse.ArgumentParser:
     i.add_argument("package")
     i.add_argument("--critical-ok", action="store_true",
                    help="the user wants a plugin the firewall's role depends on removed (os-haproxy, the Zabbix agent)")
+    i.add_argument("--no-snapshot", action="store_true", help="skip the Proxmox snapshot of a pve_vm firewall")
     i.add_argument("--apply", action="store_true")
     return ap
 

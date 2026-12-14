@@ -990,7 +990,13 @@ class GuardConfigTests(unittest.TestCase):
                     f"{w} --site b firmware update fw1 --app", "python3 /p/opnsense_api.py firmware update fw1 --apply",
                     f"{w} publish fw1 --host app.example.com --to 192.0.2.10:8080 --apply",   # GitHub issue #345
                     f"{w} publish fw1 --host app.example.com --to 192.0.2.10:443 --like web.example.com --tls-backend --ap",
-                    f"{w} unpublish fw1 --host app.example.com --apply"):
+                    f"{w} unpublish fw1 --host app.example.com --apply",
+                    f"{w} firmware update fw1 --no-snapshot --apply",   # GitHub issue #349
+                    f"{w} package remove fw1 os-x --no-snapshot --apply",
+                    "python3 /p/with_secrets.py opnsense-fw1-rw proxmox-rw -- python3 /p/opnsense_api.py "
+                    "firmware update fw1 --apply",
+                    "python3 /p/with_secrets.py opnsense-fw1-rw proxmox-rw -- python3 /p/opnsense_api.py "
+                    "package remove fw1 os-x --apply"):
             self.assertEqual(self.d(cmd), "ask", cmd)
         r = "python3 /p/with_secrets.py opnsense-fw1-ro -- python3 /p/opnsense_api.py"
         for cmd in (f"{r} info", f"{r} audit fw1 --warn-days 30", f"{r} backup fw1 --dest /tmp/x",
@@ -1354,6 +1360,8 @@ class ReadonlyTests(unittest.TestCase):
             py("opnsense_api.py", "haproxy-state fw1 --match web --state drain"),
             py("opnsense_api.py", "package remove fw1 os-x"),   # a dry run without --apply
             py("opnsense_api.py", "package remove fw1 os-haproxy --critical-ok"),
+            py("opnsense_api.py", "firmware update fw1 --no-snapshot"),   # dry runs, GitHub issue #349
+            py("opnsense_api.py", "package remove fw1 os-x --no-snapshot"),
             py("opnsense_api.py", "haproxy-sites fw1 --host app.example.com --json"),   # GitHub issue #345
             py("opnsense_api.py", "publish fw1 --host a.example.com --to 192.0.2.10:80 --like b.example.com --tls-backend"),
             py("opnsense_api.py", "unpublish fw1 --host a.example.com"),
