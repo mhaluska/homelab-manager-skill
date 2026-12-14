@@ -237,7 +237,7 @@ Scripts (all in `$HM/scripts/`):
 | `config_set.py 'path=value' 'list+=item' [--delete path] [--dry-run]` | edit homelab.yaml keeping comments and layout; `sites[name].…`, `network.vlans[id].…` pick a list entry | `homelab.yaml` |
 | `issues.py add\|list\|show\|report\|resolve\|fixed\|tested\|compact` | note problems with / ideas for this skill; report them (sanitised) to the plugin repo | `skill_issues.md` |
 | `tofu_init.py [--site N] [--print]`; `tofu_state_copy.py [--site N] [--list]` | `tofu init` with the state backend from homelab.yaml (local, S3, GitLab http); a local copy of a remote state after every apply | `.terraform/`; `copies/` by the local state |
-| `zabbix_api.py discover\|problems\|plan\|apply\|maintenance\|gate\|ack\|report\|export\|templates\|audit …`; reads `get\|groups\|history\|trends\|events\|alerts\|auditlog` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
+| `zabbix_api.py discover\|problems\|plan\|apply\|maintenance list\|start\|stop\|prune\|gate\|ack\|report\|export\|templates\|audit …`; reads `get\|groups\|history\|trends\|events\|alerts\|auditlog` | Zabbix as data: read, plan, apply exactly the plan (references/monitoring.md) | `discovery/zabbix*.json`, `zabbix/` |
 | `config_plan.py [-l H] [--tags C] [--parity]` / `--status`; `cm_migrate.py rudder read\|map\|dropins\|parity\|handover\|exclude\|decommission` | Linux desired state: check-mode plan, compliance; migrate from Rudder (references/config-management.md) | `discovery/compliance.json` |
 
 ## 10. Delegating to subagents (cheaper models)

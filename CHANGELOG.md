@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Firewall firmware updates now really take the Proxmox snapshot they announce, and ended Zabbix maintenance windows
+can be cleaned up.
+
+### New
+- **Clean up finished maintenance windows.** `zabbix_api.py maintenance prune` lists the ended windows the skill
+  opened (older than a day by default, `--older-than 0` for all of them); `--apply` deletes them. Other people's
+  and running windows are never touched. ([#348](https://github.com/mhaluska/homelab-manager-skill/issues/348))
+
+### Fixed
+- **`firmware update --apply` and `package remove --apply` now take the Proxmox snapshot first.** On a firewall
+  with `pve_vm` they snapshot the guest (on the firewall's own site) and print it; if that fails they stop before
+  any change, and `--no-snapshot` skips it on purpose. Before, the snapshot appeared only in the plan and the
+  update ran without a rollback point. ([#349](https://github.com/mhaluska/homelab-manager-skill/issues/349))
+
 ## 0.88.0 — 2026-12-11
 
 Publish and remove sites on an OPNsense HAProxy, bring back Docker Compose projects that stayed down after a patch
