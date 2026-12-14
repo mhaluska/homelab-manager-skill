@@ -968,12 +968,12 @@ class GuardConfigTests(unittest.TestCase):
     def test_zabbix_writes_and_downloads_ask(self):  # GitHub issues #168-#174
         w = "python3 /p/with_secrets.py zabbix-rw -- python3 /p/zabbix_api.py"
         for cmd in (f"{w} apply zabbix/plan.json", f"{w} maintenance start --hosts web01 --hours 2",
-                    f"{w} maintenance stop --name x", f"{w} ack web01 --message fixed --close",
+                    f"{w} maintenance stop --name x", f"{w} maintenance prune --older-than 0 --apply", f"{w} ack web01 --message fixed --close",
                     f"{w} template-import zabbix/templates/a.yaml", "python3 /p/zabbix_api.py template-fetch 'Linux'",
                     "python3 /p/zabbix_api.py templates --upstream"):
             self.assertEqual(self.d(cmd), "ask", cmd)
         r = "python3 /p/with_secrets.py zabbix-ro -- python3 /p/zabbix_api.py"
-        for cmd in (f"{r} discover", f"{r} plan", f"{r} problems --min high", f"{r} maintenance list",
+        for cmd in (f"{r} discover", f"{r} plan", f"{r} problems --min high", f"{r} maintenance list", f"{r} maintenance prune", f"{r} maintenance prune --older-than 3",
                     f"{r} plan --admin --rotate-psk",   # only a plan: apply is what asks (GitHub issue #230)
                     f"{r} templates", f"{w} template-import zabbix/templates/a.yaml --compare", f"{r} export",
                     f"{r} check", "python3 /p/zabbix_api.py probe https://zabbix.example",
@@ -1336,7 +1336,8 @@ class ReadonlyTests(unittest.TestCase):
             py("zabbix_api.py", "plan --admin"), py("zabbix_api.py", "plan --admin --out zabbix/plan.json"),
             py("zabbix_api.py", "init-config --dry-run --with-tags"), py("zabbix_api.py", "export"),
             py("zabbix_api.py", "report --no-write"), py("zabbix_api.py", "propose --host a b"),
-            py("zabbix_api.py", "maintenance list"), py("zabbix_api.py", "gate --phase pre --hosts a b --min high"),
+            py("zabbix_api.py", "maintenance list"), py("zabbix_api.py", "maintenance prune --older-than 2"),
+            py("zabbix_api.py", "gate --phase pre --hosts a b --min high"),
             py("zabbix_api.py", "audit"), py("zabbix_api.py", "templates"),
             py("zabbix_api.py", "template-import t.yaml --compare"),
             py("zabbix_api.py", "get host.get"), py("zabbix_api.py", "get host.get --params '{\"limit\": 5}' --admin"),
@@ -1428,7 +1429,8 @@ class ReadonlyTests(unittest.TestCase):
             py("cm_migrate.py", "rudder decommission --host a --undo"),
             py("scheduled_check.py", "run --config-check"), py("scheduled_check.py", "run --config-check --enforce"),
             py("scheduled_check.py", "install --time 06:00 --config-check"),
-            py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance --name x stop"),
+            py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance prune --apply"),
+            py("zabbix_api.py", "maintenance prune --bogus"), py("zabbix_api.py", "maintenance prune --app"), py("zabbix_api.py", "maintenance --name x stop"),
             py("zabbix_api.py", "ack a --message m"), py("zabbix_api.py", "templates --upstream"),
             py("zabbix_api.py", "template-fetch x"), py("zabbix_api.py", "template-import t.yaml"),
             py("zabbix_api.py", "template-import t.yaml --allow-removals"),

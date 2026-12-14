@@ -9,6 +9,7 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -847,7 +848,8 @@ class OpsTests(unittest.TestCase):
     def args(self, **kw):
         import argparse
         base = {"action": "start", "hosts": [], "groups": [], "guests_of": None, "hours": None, "name": None, "phase": "pre",
-                "min": None, "since": None, "settle": 0, "host": None, "message": "", "commit": None, "close": False}
+                "min": None, "since": None, "settle": 0, "host": None, "message": "", "commit": None, "close": False,
+                "older_than": None, "apply": False}
         return argparse.Namespace(**{**base, **kw})
 
     def problem(self, eventid, hostid, severity="4", manual_close="0", clock=1000, acked="0"):
@@ -867,6 +869,47 @@ class OpsTests(unittest.TestCase):
         self.assertLessEqual(params["active_till"] - params["active_since"], 2 * 3600 + 60)
         with self.assertRaises(hmlib.ConfigError):
             zbx_ops.cmd_maintenance(self.args(hosts=["web1"], hours=48), CFG)
+
+    def test_prune_removes_only_ended_windows_the_skill_opened(self):   # GitHub issue #348
+        now = int(time.time())
+        mine = "Opened by homelab-manager for a patch run; ends by itself."
+
+        def win(i, name, since, till, desc=mine):
+            return {"maintenanceid": i, "name": name, "description": desc, "active_since": str(since),
+                    "active_till": str(till), "hosts": [{"hostid": "10001"}]}
+        self.c.data["maintenance"] = [
+            win("1", "homelab-manager patch old", now - 9 * 86400, now - 8 * 86400),
+            win("2", "homelab-manager patch hours ago", now - 7200, now - 3600),
+            win("3", "homelab-manager patch running", now - 60, now + 3600),
+            win("4", "homelab-manager patch planned", now + 3600, now + 7200),
+            win("5", "Backup night", now - 9 * 86400, now - 8 * 86400, ""),
+            win("6", "homelab-manager odd", now - 9 * 86400, now - 8 * 86400, "Someone else's note")]
+        roles = []
+        zbxlib.connect = lambda cfg, role="ro", env=None: roles.append(role) or self.c   # tearDown restores it
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(action="prune", older_than=None), CFG)
+        self.assertEqual((self.c.writes, roles), ([], ["ro"]))             # a preview writes nothing, ro token
+        self.assertIn("homelab-manager patch old: ended", out.getvalue())
+        self.assertIn("1 ended window(s) would be deleted; 5 other", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(action="prune", older_than=None, apply=True), CFG)
+        self.assertEqual(self.c.writes, [("maintenance.delete", ["1"])])   # default 1 day: not the one ended hours ago
+        self.assertEqual(roles, ["ro", "rw"])
+        self.assertIn("Deleted 1 ended window(s)", out.getvalue())
+        self.c.writes.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            zbx_ops.cmd_maintenance(self.args(action="prune", older_than=0, apply=True), CFG)
+        self.assertEqual(self.c.writes, [("maintenance.delete", ["1", "2"])])   # 0: every ended window of ours
+
+    def test_prune_with_nothing_to_prune(self):   # GitHub issue #348
+        now = int(time.time())
+        self.c.data["maintenance"] = [{"maintenanceid": "3", "name": "homelab-manager patch running",
+                                       "description": "Opened by homelab-manager", "active_since": str(now - 60),
+                                       "active_till": str(now + 3600), "hosts": []}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            zbx_ops.cmd_maintenance(self.args(action="prune", older_than=0, apply=True), CFG)
+        self.assertEqual(self.c.writes, [])
+        self.assertIn("No ended maintenance window to prune", out.getvalue())
 
     def test_group_windows_cover_subgroups_and_refuse_empty(self):  # GitHub issue #196
         self.c.data["hostgroup"] = [
