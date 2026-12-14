@@ -457,7 +457,7 @@ appliances:
 ```
 `name` is lowercase and names the secrets; `address` must be a name or address the web UI certificate lists (TLS is
 always verified; there is no switch to turn that off); `site` defaults to the site of the address; `ro`/`rw` rename
-the secrets; `pve_vm` marks a virtual firewall (snapshot before a firmware update). `check_env.py` validates the
+the secrets; `pve_vm` marks a virtual firewall (the guest `firmware update --apply` and `package remove --apply` snapshot first, on the firewall's own site's Proxmox). `check_env.py` validates the
 block, checks both secrets are defined and does a TLS handshake with each firewall.
 
 Two API users per firewall (System › Access › Users, each with an API key; its file holds `key=` and `secret=`):
@@ -575,8 +575,13 @@ Writes use the write key and only show what they would do; `--apply` does it (th
   Both use the write key with the Services: HAProxy privilege it already has (plus Configuration History for the
   backup); no new privilege.
 - `firmware check <fw>`: asks the mirror for updates (a POST, so the write key) and shows the fresh status.
-- `firmware update <fw>`: minor updates only (a major release is done in the web UI). First a Proxmox snapshot when
-  `pve_vm` is set (`pve_snapshot.py`, references/proxmox.md) and, in a CARP pair, the backup node; it refuses the
+- `firmware update <fw>`: minor updates only (a major release is done in the web UI). `--apply` first takes a
+  Proxmox snapshot (`prepatch-<date>-<time>`) when `pve_vm` is set, on the firewall's own site, and prints
+  `snapshot: <name> created`; run it as `with_secrets.py opnsense-<fw>-rw proxmox-rw -- …` (the proxmox-rw token
+  writes the snapshot). If it cannot be made (secret missing or locked, guest not found, Proxmox error) it stops
+  before the config backup and the update (exit 1) and says why; `--no-snapshot` is the deliberate skip (e.g. a
+  snapshot taken by hand) and is printed. Without `pve_vm` it prints `snapshot: none` and goes on: a VM then needs a
+  snapshot by hand (`pve_snapshot.py`, references/proxmox.md). In a CARP pair, update the backup node first; it refuses the
   CARP MASTER unless `--master-ok` (fail it over first). It checks again, saves config.xml, starts the update, polls
   the job (HTTP 404/5xx while the web server restarts is normal), waits for the reboot (the boot time changes),
   checks again and verifies the plugins' services. Afterwards compare `uname -r` with `freebsd-version -k` over SSH,
@@ -585,8 +590,8 @@ Writes use the write key and only show what they would do; `--apply` does it (th
   first), installed in place and never removed first; one that replaces another (os-zabbix7-agent →
   os-zabbix8-agent) installs over it. It waits for the job, starts the plugin's service and verifies; check the
   plugin's settings afterwards.
-- `package remove <fw> <os-plugin>`: destructive, so say so in the plan. A Proxmox snapshot first when `pve_vm` is
-  set, then config.xml is saved, the plugin removed, the job awaited, and it checks the plugin is gone and the other
+- `package remove <fw> <os-plugin>`: destructive, so say so in the plan. `--apply` takes the same Proxmox snapshot
+  first when `pve_vm` is set (same `proxmox-rw` secret, same stop on failure, same `--no-snapshot`), then config.xml is saved, the plugin removed, the job awaited, and it checks the plugin is gone and the other
   plugins' services run (its settings normally stay in config.xml). It refuses, unless `--critical-ok` after the
   user's explicit yes, `os-haproxy` on a firewall whose role is `haproxy`, `firewall+haproxy` or `unknown`, and the
   Zabbix agent plugin of a firewall that is a Zabbix host (discovery/zabbix.json, else `zabbix_host` set): remove
