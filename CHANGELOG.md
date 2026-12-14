@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.88.1 — 2026-12-14
 
 Firewall firmware updates now really take the Proxmox snapshot they announce, and ended Zabbix maintenance windows
 can be cleaned up.
