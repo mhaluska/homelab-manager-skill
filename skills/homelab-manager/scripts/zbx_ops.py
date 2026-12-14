@@ -3,13 +3,16 @@
     zabbix_api.py maintenance list
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N]  (rw)
     zabbix_api.py maintenance stop --name N                                                 (rw token)
+    zabbix_api.py maintenance prune [--older-than DAYS] [--apply]                           (preview: ro; --apply: rw)
     zabbix_api.py gate --phase pre|post --hosts H… [--min high] [--since EPOCH] [--settle 600]  (ro token)
     zabbix_api.py ack <host> --message M [--commit REF] [--close] [--min warning]           (rw token)
 
 Hosts are inventory names or zabbix/config.yaml `hosts:` keys, as `plan` manages them (GitHub issue #294); only
 managed Zabbix hosts (matched, in scope) are touched, the rest is listed with the reason and skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
 zabbix.maintenance_hours, at most 24 h): a failed run can't leave alerts muted. Others' windows are only listed.
---name takes the name with or without that prefix, as `list` shows it (GitHub issue #207).
+`maintenance prune` removes ended windows the skill opened (prefix and "Opened by homelab-manager" description) that
+ended more than --older-than days ago (default 1, 0 = every ended one); without --apply it only lists them (GitHub
+issue #348). --name takes the name with or without that prefix, as `list` shows it (GitHub issue #207).
 --groups G…: a window on host groups (own groups, managed_scope.host_groups), each with every group under it, so it
 mutes every host there, inventory-matched or not; refused when it would cover no host. --guests-of a standalone
 node adds its site's zabbix.site_groups (GitHub issue #196).
@@ -25,6 +28,7 @@ import zbxlib
 
 PREFIX = zbxlib.MAINTENANCE_PREFIX
 MAX_HOURS = 24
+OPENED_BY = "Opened by homelab-manager"
 
 
 GONE = ("absent", "decommissioned")
@@ -140,6 +144,39 @@ def unmatched_zabbix_hosts(c: zbxlib.Client, names: list[str], covered: set[str]
                        & want))
 
 
+def prune_maintenance(a, cfg) -> int:
+    """Delete ended windows the skill opened (name prefix and description), older than --older-than days (#348)."""
+    days = getattr(a, "older_than", None)
+    days = 1.0 if days is None else float(days)
+    if days < 0:
+        raise hmlib.ConfigError("--older-than must be 0 or more days")
+    apply = bool(getattr(a, "apply", False))
+    c = zbxlib.connect(cfg, "rw" if apply else "ro")
+    rows = c.call("maintenance.get", {"output": ["maintenanceid", "name", "description", "active_since", "active_till"],
+                                      "selectHosts": ["hostid"], "search": {"name": PREFIX},
+                                      "startSearch": True}) or []
+    cutoff = time.time() - days * 86400
+    ours = [r for r in rows if str(r.get("name") or "").startswith(PREFIX)
+            and str(r.get("description") or "").startswith(OPENED_BY)]
+    old = [r for r in ours if 0 < int(r.get("active_till") or 0) <= cutoff]
+    left = len(rows) - len(old)
+    for r in old:
+        print(f"  {hmlib.clean(r['name'], 80)}: ended "
+              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(int(r['active_till'])))}, "
+              f"{len(r.get('hosts') or [])} host(s)")
+    if not old:
+        print(f"No ended maintenance window to prune (older than {days:g} day(s), opened by homelab-manager); "
+              f"{left} other window(s) left alone.")
+        return 0
+    if not apply:
+        print(f"{len(old)} ended window(s) would be deleted; {left} other window(s) left alone. "
+              "Run again with --apply to delete them.")
+        return 0
+    c.call("maintenance.delete", [r["maintenanceid"] for r in old])
+    print(f"Deleted {len(old)} ended window(s); {left} other window(s) left alone.")
+    return 0
+
+
 def cmd_maintenance(a, cfg) -> int:
     z = zbxlib.settings(cfg)
     if a.action == "list":
@@ -156,6 +193,8 @@ def cmd_maintenance(a, cfg) -> int:
                   + (f", groups {', '.join(g['name'] for g in r.get('hostgroups') or [])}" if r.get("hostgroups") else ""))
         print(f"{len(rows)} maintenance window(s); * = opened by homelab-manager")
         return 0
+    if a.action == "prune":
+        return prune_maintenance(a, cfg)
     c = zbxlib.connect(cfg, "rw")
     # --name as `list` shows it (with the prefix) or without it: never a doubled prefix (GitHub issue #207)
     base = (a.name or "").strip()
@@ -300,11 +339,14 @@ def cmd_ack(a, cfg) -> int:
 
 def add_parsers(sub):
     p = sub.add_parser("maintenance")
-    p.add_argument("action", choices=["list", "start", "stop"])
+    p.add_argument("action", choices=["list", "start", "stop", "prune"])
     p.add_argument("--hosts", nargs="*")
     p.add_argument("--guests-of")
     p.add_argument("--groups", nargs="*", help="host groups (and every group under each) in managed_scope.host_groups")
     p.add_argument("--hours", type=float)
+    p.add_argument("--older-than", type=float, help="prune: only windows that ended more than this many days ago "
+                                                    "(default 1; 0 = every ended window)")
+    p.add_argument("--apply", action="store_true", help="prune: delete (default: only list)")
     p.add_argument("--name", help="the window's name; `homelab-manager ` is added unless it starts with it, so the "
                                   "name as `list` shows it works too")
     p = sub.add_parser("gate")

@@ -45,6 +45,7 @@ it at the end (an agent already there is only reported). New hosts get their nam
 | `agent-msi [--line 8.0]` | no token: the newest Windows Agent 2 MSI of the agent line and its SHA-256 from zabbix.com/download_agents, to confirm and pin ("Agent 2", Windows) |
 | `propose [--host H…] [--write]` | `zabbix/config.yaml` drafts for inventory hosts not in Zabbix, from the host's own Ansible-group peers (or `{}` when profiles describe it); `--write` adds them, comments kept |
 | `maintenance list` | windows, `*` = opened by the skill |
+| `maintenance prune [--older-than DAYS] [--apply]` | lists the ended windows the skill opened (name `homelab-manager …` and its "Opened by homelab-manager" description) that ended more than DAYS ago (default 1, `0` = every ended one); `--apply` deletes them (rw token, the guard asks). Active, planned and other people's windows are never touched |
 
 ### Read commands
 
@@ -237,6 +238,8 @@ guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.j
    severity started; then the window closes either way, so a broken host alerts.
 By hand: `maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours N] --name N` / `stop --name N`,
 `gate --phase pre|post --hosts H…`. Windows other people opened are listed, never changed.
+A run that stops before its cleanup step leaves its ended window in Zabbix (it no longer mutes anything):
+`maintenance prune` shows them, `maintenance prune --apply` deletes them.
 Host windows cover only managed hosts (an inventory host or a zabbix/config.yaml `hosts:` entry, matched as `plan`
 matches them; the rest is listed with the reason). A Zabbix host neither knows yet (a Windows VM not onboarded)
 stays unmuted; `--guests-of` names such hosts with a warning. A **group window**
