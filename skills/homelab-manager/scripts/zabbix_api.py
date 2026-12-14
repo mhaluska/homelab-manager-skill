@@ -26,6 +26,7 @@ dashboards, maps and reports; the plan names the token per object kind):
                        [--rotate-psk]                       # write agent PSKs again (Zabbix never returns them)
     zabbix_api.py apply zabbix/plan.json                    # exactly that plan, refused if the server changed since
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
+                     | prune [--older-than DAYS] [--apply]
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix
     zabbix_api.py template-import <file.yaml> [--compare] [--admin]  # rollback copy, then import (--compare: diff only;
                                                             # --admin: only for a template group the server lacks;

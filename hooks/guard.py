@@ -114,6 +114,8 @@ RULES: list[tuple[re.Pattern, str, str]] = [
      "Applies a Zabbix plan: changes hosts, templates or other monitoring objects on the Zabbix server."),
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\smaintenance\s+(start|stop)\b"), ASK,
      "Opens or closes a Zabbix maintenance window (problems on those hosts stop alerting while it is open)."),
+    (re.compile(r"zabbix_api\.py\b[^\n;&|]*\smaintenance\s+prune\b[^\n;&|]*\s--apply\b"), ASK,
+     "Deletes ended Zabbix maintenance windows the skill opened (GitHub issue #348)."),
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\sack\b"), ASK,
      "Acknowledges (and may close) Zabbix problems on a host."),
     (re.compile(r"zabbix_api\.py\b(?![^\n;&|]*--compare)[^\n;&|]*\stemplate-import\b"), ASK,
@@ -1644,7 +1646,7 @@ _PVE_SNAP = {"--older-than": V, "--prefix": V, "--dry-run": F, "--name": V, "--d
              "--no-start": F, "--site": V}
 _LXD_SNAP = {"--name": V, "--older-than": V, "--prefix": V, "--dry-run": F, "--json": F}
 _DRY = {"need": ("--dry-run",)}
-_MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V}
+_MAINTENANCE = {"--hosts": M, "--guests-of": V, "--groups": M, "--hours": V, "--name": V, "--older-than": V}
 _APPLY = {"--apply": F}
 _ZBX_QUERY = {"--since": V, "--limit": V, "--admin": F, "--json": F}
 _ZBX_SERIES = {"--from": V, "--to": V, "--limit": V, "--admin": F, "--json": F}
@@ -1805,7 +1807,8 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "export": Cmd(opts={"--no-write": F, "--objects": V, "--all": F, "--admin": F}),   # into zabbix/export/
         "report": Cmd(opts={"--no-write": F}),
         "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
-        "maintenance": _choices(_MAINTENANCE, {"list": {}}, write=("start", "stop")),
+        "maintenance": _choices(_MAINTENANCE, {"list": {}, "prune": {}},   # prune only lists without --apply (#348)
+                              write=("start", "stop"), writes=_APPLY),
         "gate": Cmd(opts={"--phase": V, "--hosts": M, "--min": V, "--since": V, "--settle": V}),
         "ack": WRITE,
         "audit": Cmd(opts={"--no-write": F}),
