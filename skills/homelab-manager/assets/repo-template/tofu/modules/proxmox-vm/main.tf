@@ -8,6 +8,10 @@ resource "proxmox_virtual_environment_vm" "this" {
   started     = var.started
   on_boot     = var.on_boot
   protection  = var.protection
+  # Never stop or reboot a running VM by itself: a change that needs the VM off (e.g. a disk resize on a disk
+  # without aio in its Proxmox config, bpg/terraform-provider-proxmox#2858) fails instead, one that needs a later
+  # reboot stays pending with a warning (references/proxmox.md "Change size").
+  reboot_after_update = false
 
   clone {
     vm_id     = var.template_vm_id

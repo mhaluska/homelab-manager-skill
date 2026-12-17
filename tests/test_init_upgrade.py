@@ -393,6 +393,14 @@ class RootAnsibleCfgTests(unittest.TestCase):
         self.assertEqual((self.d / "ansible.cfg").read_text(), "[defaults]\ninventory = mine\n")
 
 
+class ProxmoxVmRebootTests(unittest.TestCase):
+    """The proxmox-vm module never stops or reboots a running VM by itself (GitHub issue #350)."""
+
+    def test_module_sets_reboot_after_update_false(self):
+        main = (SCRIPTS.parent / "assets/repo-template/tofu/modules/proxmox-vm/main.tf").read_text()
+        self.assertRegex(main, r"(?m)^  reboot_after_update = false$")
+
+
 class UpgradeTests(unittest.TestCase):
     """Repos set up before 0.6.0 tracked homelab problems in ISSUES.md; --sync-managed migrates them."""
 
