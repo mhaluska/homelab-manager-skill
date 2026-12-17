@@ -154,6 +154,9 @@ apply drops it from the state.
 - SSH timeout: build IP wrong/taken, bridge wrong, a missing VLAN tag (`templates.build_network.vlan` on a
   VLAN-aware bridge whose untagged traffic goes elsewhere), or image default user mismatch. ISO builds: the
   installer couldn't fetch its preseed/kickstart (ports 8100–8199 on the Mac) or the mirror (`build_network.dns`).
+- "failed to download ISO with all the provided URLs" (Packer) or an x509 "not trusted" error (tofu) while
+  `proxmox:tls` is OK: the CA is in `ca_cert` but not trusted in the macOS keychain, which Go tools use. Run
+  `check_env.py` and give the user its `proxmox:tls:go` command; `PACKER_LOG=1` shows the real cause.
 - `403`: provisioning token lacks `VM.Clone`/`Datastore.AllocateSpace` on the storage — granted to
   both the token and its user (privilege separation).
 - Cloud-init didn't run: base lacks a cloud-init drive — `cloud-image-base` adds one; a base
