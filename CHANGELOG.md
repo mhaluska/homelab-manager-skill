@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+Growing a VM disk no longer stops the VM, Debian 12 templates build again from the ISO, and new VMs get your admin
+login user in Ansible. A few setup traps are fixed too.
+
+### New
+- **Debian 12 ISO template.** `packer/debian-iso` ships `distros/debian12.pkrvars.hcl` with the last bookworm
+  netinst ISO (12.15.0), which gets security support until mid-2028. ([#354](https://github.com/mhaluska/homelab-manager-skill/issues/354))
+
+### Improved
+- **`check_env.py` spots a Proxmox CA that Packer and OpenTofu don't trust.** On macOS they ignore
+  `proxmox.ca_cert` and trust only the keychain, so a private CA could pass `proxmox:tls` and still fail builds
+  ("failed to download ISO") or tofu runs with x509 errors. `check_env.py` now asks macOS too and, per host, prints
+  the `security add-trusted-cert` command for you to run. ([#353](https://github.com/mhaluska/homelab-manager-skill/issues/353))
+- **Help when an ISO build times out waiting for SSH.** The templates guide shows how to read the installer's
+  screen, log and shell for the real error, such as a failed GRUB install. ([#354](https://github.com/mhaluska/homelab-manager-skill/issues/354))
+
+### Fixed
+- **OpenTofu no longer stops a running VM to grow its disk.** Because of a provider bug, a disk resize shut the VM
+  down, resized and started it again. The VM module now sets `reboot_after_update = false`, so such an apply fails
+  instead, and `references/proxmox.md` "Change size" shows how to grow a disk online and the one-time step after
+  which `tofu apply` does it online too. ([#350](https://github.com/mhaluska/homelab-manager-skill/issues/350))
+- **Hosts without their own login user log in as your admin user.** `group_vars/all.yml` now reads
+  `defaults.admin_user` from homelab.yaml, so `ansible -m ping` to a new VM no longer uses your Mac's user name.
+  A login user set for a group, a site or a host still wins. ([#355](https://github.com/mhaluska/homelab-manager-skill/issues/355))
+- **Debian 12 builds from the ISO no longer stop at the boot loader.** The installer adds systemd-resolved after
+  GRUB, so package downloads keep working, and no longer removes cloud-init along with the DHCP client. Debian 13
+  builds are unchanged. ([#354](https://github.com/mhaluska/homelab-manager-skill/issues/354))
+- **Proxmox in a one-site repo gets its OpenTofu environment.** With only your default site named, turning on
+  Proxmox created no environment, so `tofu_init.py` had nowhere to run. `--add-components proxmox` now creates it;
+  with several sites `init_repo.py --add-site <default site>` does, and `--sync-managed` lists it when it is
+  missing. ([#351](https://github.com/mhaluska/homelab-manager-skill/issues/351))
+- **An older plugin version no longer writes into a repo a newer one upgraded.** Every `init_repo.py` mode and
+  `config_set.py` now refuse before writing anything, and the guard stops such a command and tells you to start a
+  new session, which loads the newest version. ([#352](https://github.com/mhaluska/homelab-manager-skill/issues/352))
+- **`verify_tls: false` now reaches Packer.** The Proxmox Packer plugin ignored the environment flag
+  `with_secrets.py` set; the setting is now passed as the templates' `insecure_skip_tls_verify` variable.
+- **A plain `rm` no longer asks for permission because of Claude Code's `rm` stand-in.** Claude Code can put its
+  own stand-in for `rm` first on PATH; the guard took it for a script of yours that it couldn't check.
+
+### Upgrading
+- `init_repo.py --sync-managed` updates unchanged copies of the VM module, `group_vars/all.yml` and the Debian
+  preseed. For edited copies it suggests the change, with your yes. Before the `all.yml` change, check which hosts
+  switch to `defaults.admin_user` (appliances, BMCs) and set their own `ansible_user` where needed. The one-time
+  `aio=io_uring` step for VMs whose disks OpenTofu will grow needs a power cycle: your call, in your maintenance
+  window. ([#350](https://github.com/mhaluska/homelab-manager-skill/issues/350), [#355](https://github.com/mhaluska/homelab-manager-skill/issues/355))
+
 ## 0.88.1 — 2026-12-14
 
 Firewall firmware updates now really take the Proxmox snapshot they announce, and ended Zabbix maintenance windows
