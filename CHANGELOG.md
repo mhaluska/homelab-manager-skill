@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.88.2 — 2026-12-17
 
 Growing a VM disk no longer stops the VM, Debian 12 templates build again from the ISO, and new VMs get your admin
 login user in Ansible. A few setup traps are fixed too.
