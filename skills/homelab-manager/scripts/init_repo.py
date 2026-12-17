@@ -29,11 +29,13 @@
 - `git init -b main` if needed; core.hooksPath → scripts/git-hooks (blocks committing secrets).
 - A new repo: registers this plugin's marketplace in .claude/settings.json when its Git remote is known.
 - --add-components: only the files of the newly enabled components (and their homelab.yaml sections, from the
-  template with its comments, when missing); never the default OpenTofu environment in a repo with per-site ones.
+  template with its comments, when missing); the default OpenTofu environment goes to
+  tofu/environments/<opentofu.environment>, never in a repo with per-site ones (sites besides the default).
 - --add-site: the site's OpenTofu environment tofu/environments/<name> (proxmox component) and a site.tf in it
-  and in the default environment that refuses another site's token; group_vars/site_<name>.yml (ansible). For the
-  default site only group_vars/site_<name>.yml (it uses the top-level settings and environment). It points out
-  a default site that isn't explicit yet.
+  and in the default environment that refuses another site's token; group_vars/site_<name>.yml (ansible). The
+  default site uses the top-level settings and tofu/environments/<opentofu.environment>: that environment when
+  it is missing (GitHub issue #351), its site.tf when there are other sites, and group_vars/site_<name>.yml. It
+  points out a default site that isn't explicit yet.
 - --name-default-site: makes the existing site explicit (setup, or before a second site): sites[0] gets the
   name and ranges proposed from authorized_ranges and VLAN CIDRs; VLANs without a site get it; hosts.yml gets
   site_<name> with every inventory host in no site group, plus group_vars/site_<name>.yml.
@@ -285,18 +287,65 @@ def missing_includes(target: Path, texts: dict[str, str] | None = None) -> list[
 
 def missing_templates(target: Path, skip: set[str]) -> list[str]:
     """Template files of the enabled components the repo lacks and nothing adds (listed, never added): not the
-    files upgrade notes offer, nor the default OpenTofu environment of a repo with per-site ones."""
+    files upgrade notes offer. The default OpenTofu environment is tofu/environments/<opentofu.environment>; a
+    missing one is a single entry naming the command that scaffolds it (GitHub issue #351)."""
     comps = current_components(target) or list(COMPONENTS)
     opt_in = {n["when"]["file_missing"] for n in upgrade_notes.all_notes() if "file_missing" in (n.get("when") or {})}
-    no_env = multi_site(target)
+    cfg = _raw_config(target)
+    env = env_rel(cfg)
     out = []
     for p in template_files():
         rel = p.relative_to(TEMPLATE).as_posix()
-        if (wanted(rel, comps) and not (target / rel).exists()
-                and rel not in opt_in and rel not in skip and rel not in NEVER_REPLACE
-                and not (no_env and rel.startswith(DEFAULT_ENV)) and not any(rel.startswith(m) for m in MANAGED)):
-            out.append(rel)
+        dst = repo_rel(rel, env)
+        if (wanted(rel, comps) and not (target / dst).exists()
+                and rel not in opt_in and dst not in skip and rel not in NEVER_REPLACE
+                and not any(rel.startswith(m) for m in MANAGED)):
+            if rel.startswith(DEFAULT_ENV) and not (target / env).is_dir():
+                entry = f"{env} (the default OpenTofu environment: {default_env_command(cfg)})"
+                if entry not in out:
+                    out.append(entry)
+                continue
+            out.append(dst)
     return out
+
+
+def _raw_config(target: Path) -> dict:
+    """homelab.yaml as yq reads it ({} without one or when unreadable); no checks, no plugin version refusal."""
+    cfg = target / "homelab.yaml"
+    if not cfg.is_file():
+        return {}
+    r = subprocess.run([hmlib.yq_bin(), "-o=json", ".", str(cfg)], capture_output=True, text=True,
+                       timeout=hmlib.YQ_TIMEOUT)
+    try:
+        doc = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+    except ValueError:
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def env_rel(cfg: dict) -> str:
+    """The default OpenTofu environment's directory (opentofu.environment), with a trailing /."""
+    return f"tofu/environments/{hmlib.default_env(cfg)}/"
+
+
+def repo_rel(rel: str, env: str) -> str:
+    """Where a template file goes in the repo: the template's default environment (homelab) is the repo's
+    opentofu.environment; every other file keeps its path."""
+    return env + rel[len(DEFAULT_ENV):] if rel.startswith(DEFAULT_ENV) else rel
+
+
+def default_site_name(cfg: dict) -> str:
+    raw = cfg.get("sites")
+    first = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], dict) else {}
+    return str(first.get("name") or "")
+
+
+def default_env_command(cfg: dict) -> str:
+    """The command that scaffolds the default OpenTofu environment."""
+    name = default_site_name(cfg)
+    return (f"init_repo.py --add-site {name} scaffolds it" if name else
+            f"copy {TEMPLATE / DEFAULT_ENV} to it, or name the default site (init_repo.py --name-default-site NAME) "
+            "and run init_repo.py --add-site NAME")
 
 
 def root_ansible_cfg(text: str) -> str:
@@ -823,16 +872,22 @@ def add_site(target: Path, name: str, dry_run: bool) -> int:
         return 3
     comps = current_components(target)
     files: dict[str, str] = {}
-    if "proxmox" in comps and not st["default"]:   # the default site uses the top-level settings and environment
+    src = TEMPLATE / "tofu" / "environments" / "homelab"
+    tpl_env = {f.name: f.read_text() for f in sorted(src.iterdir()) if f.is_file() and f.name != ".DS_Store"}
+    several = len(hmlib.sites(cfg)) > 1
+    if "proxmox" in comps and not st["default"]:
         env = f"tofu/environments/{hmlib.tofu_env(cfg, name)}"
-        src = TEMPLATE / "tofu" / "environments" / "homelab"
-        for f in sorted(src.iterdir()):
-            if f.is_file() and f.name != ".DS_Store":
-                files[f"{env}/{f.name}"] = f.read_text()
+        files.update({f"{env}/{n}": body for n, body in tpl_env.items()})
         files[f"{env}/site.tf"] = SITE_TF.format(name=name)
         default_env = target / "tofu" / "environments" / hmlib.default_env(cfg)
         if default_env.is_dir():
             files[f"{default_env.relative_to(target).as_posix()}/site.tf"] = SITE_TF.format(name=hmlib.site(cfg)["name"])
+    elif "proxmox" in comps:   # the default site: top-level settings, tofu/environments/<opentofu.environment> (#351)
+        env = f"tofu/environments/{hmlib.default_env(cfg)}"
+        if not (target / env).is_dir():
+            files.update({f"{env}/{n}": body for n, body in tpl_env.items()})
+        if several:
+            files[f"{env}/site.tf"] = SITE_TF.format(name=name)
     if "ansible" in comps:
         files[f"ansible/inventory/managed/group_vars/site_{name}.yml"] = SITE_GROUP_VARS.format(name=name)
     created = [rel for rel in files if not (target / rel).exists()]
@@ -848,6 +903,9 @@ def add_site(target: Path, name: str, dry_run: bool) -> int:
         print(f"Next: fill `defaults` in tofu/environments/{env}/homelab.auto.tfvars from sites[{name}].proxmox, then "
               f"`tofu_init.py --site {name}`; run plans with the site's token "
               f"({hmlib.proxmox_token_name(st['proxmox'], 'provisioning')}).")
+    elif "proxmox" in comps and any(rel.endswith("/homelab.auto.tfvars") for rel in created):
+        print(f"Next: fill `defaults` in tofu/environments/{hmlib.default_env(cfg)}/homelab.auto.tfvars, then "
+              "`tofu_init.py`.")
     gaps = hmlib.default_site_gaps(cfg, target)
     if gaps and not st["default"]:
         default = hmlib.site(cfg)["name"]
@@ -1111,17 +1169,16 @@ def add_sections(target: Path, keys: list[str]) -> None:
     hmlib.atomic_write(cfg, new)
 
 
-def multi_site(target: Path) -> bool:
-    """The repo has per-site OpenTofu environments (or sites:): the default environment is not scaffolded."""
-    envs = target / "tofu" / "environments"
-    if envs.is_dir() and any(d.is_dir() and d.name != "homelab" for d in envs.iterdir()):
+def multi_site(target: Path, cfg: dict | None = None) -> bool:
+    """The repo has per-site OpenTofu environments: a site besides the default one in sites:, or an environment
+    directory other than the default one (opentofu.environment). Only the default site listed (as
+    --name-default-site leaves it) is still one site (GitHub issue #351)."""
+    cfg = _raw_config(target) if cfg is None else cfg
+    raw = cfg.get("sites")
+    if isinstance(raw, list) and len(raw) > 1:
         return True
-    cfg = target / "homelab.yaml"
-    if not cfg.is_file():
-        return False
-    r = subprocess.run([hmlib.yq_bin(), '.sites // [] | length', str(cfg)], capture_output=True, text=True,
-                       timeout=hmlib.YQ_TIMEOUT)
-    return r.stdout.strip() not in ("", "0")
+    envs, default = target / "tofu" / "environments", hmlib.default_env(cfg)
+    return envs.is_dir() and any(d.is_dir() and d.name != default for d in envs.iterdir())
 
 
 def git(*args, cwd=None):
@@ -1251,7 +1308,9 @@ def main():
     # Adding components to a repo: only the files of the newly enabled ones (GitHub issue #177). Missing files of
     # components already on are --sync-managed's to list; the files upgrade notes offer stay opt-in there.
     only_new = bool(a.add_components and existing)
-    no_default_env = multi_site(target)
+    cfg = _raw_config(target)
+    env = env_rel(cfg)
+    no_default_env = multi_site(target, cfg)
     sections = missing_sections(target, added) if only_new else []
 
     created, kept, merged, skipped_env = [], [], [], False
@@ -1262,9 +1321,10 @@ def main():
             continue
         if only_new and wanted(rel, existing) and rel != ".claude/settings.json":
             continue
-        if no_default_env and rel.startswith(DEFAULT_ENV) and not (target / DEFAULT_ENV).is_dir():
+        if no_default_env and rel.startswith(DEFAULT_ENV) and not (target / env).is_dir():
             skipped_env = True
             continue
+        rel = repo_rel(rel, env)   # opentofu.environment: never a stray homelab/ next to it (GitHub issue #351)
         dst = target / rel
         if dst.exists():
             if rel == ".claude/settings.json":
@@ -1308,8 +1368,8 @@ def main():
         print(f"{'Would add' if a.dry_run else 'Added'} the template's homelab.yaml section(s) {', '.join(sections)} "
               "(fill in the values with config_set.py)")
     if skipped_env:
-        print(f"Left out the default OpenTofu environment {DEFAULT_ENV}: this repo has per-site environments "
-              "(init_repo.py --add-site NAME scaffolds one)")
+        print(f"Left out the default OpenTofu environment {env}: this repo has per-site environments "
+              f"({default_env_command(cfg)})")
     if merged:
         print(f"{'Would merge' if a.dry_run else 'Merged'} template permission rules into: {', '.join(merged)}")
     if kept:
