@@ -1396,7 +1396,30 @@ class PluginVersionGuardTests(unittest.TestCase):  # GitHub issue #111
         r = run("issues.py", "list", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("warning: issues.py is from homelab-manager", r.stderr)
+        self.assertIn("start a new session", r.stderr)
 
+    def snapshot(self):
+        root = Path(self.d)
+        return {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*")
+                if f.is_file() and ".git" not in f.relative_to(root).parts}
+
+    def test_init_repo_refuses_every_writing_mode(self):   # GitHub issue #352: --add-components wrote old templates
+        self.assertEqual(run("config_set.py", "upgrades.reviewed=99.0.0", cwd=self.d).returncode, 0)
+        before = self.snapshot()
+        modes = [["--add-components", "monitoring"], ["--components", "proxmox,ansible,discovery,monitoring"],
+                 ["--sync-managed"], ["--add-site", "home"], ["--name-default-site", "home"]]
+        for mode in modes:
+            for dry in ([], ["--dry-run"]):
+                r = run("init_repo.py", self.d, *mode, *dry, cwd=self.d)
+                self.assertEqual(r.returncode, 3, (mode, dry, r.stdout, r.stderr))
+                self.assertNotIn("Traceback", r.stderr, (mode, dry))
+                self.assertNotIn("Add it first", r.stderr, (mode, dry))
+                self.assertIn("init_repo.py is from homelab-manager", r.stderr, (mode, dry))
+                self.assertIn("was upgraded to 99.0.0", r.stderr, (mode, dry))
+                self.assertIn("Nothing was written.", r.stderr, (mode, dry))
+                self.assertEqual(r.stdout, "", (mode, dry))
+                self.assertEqual(self.snapshot(), before, (mode, dry))
+        self.assertEqual(run("init_repo.py", "--list-components", cwd=self.d).returncode, 0)
 
 class MissingYqTests(unittest.TestCase):  # GitHub issue #119: no yq → a clean error before anything is written
     def setUp(self):

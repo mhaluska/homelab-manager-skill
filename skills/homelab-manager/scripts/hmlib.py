@@ -104,9 +104,9 @@ def plugin_version_check(cfg: dict, script: str, mine: str | None = None) -> tup
     if not a or not b or a >= b:
         return "ok", ""
     msg = (f"{script or 'this script'} is from homelab-manager {mine}, but this repository was upgraded to {reviewed} "
-           f"(upgrades.reviewed in {CONFIG_NAME}). Run the {reviewed} (or newer) version's script: the plugin cache "
-           f"keeps old versions, so call it by the current version's path. If the plugin was downgraded on purpose, "
-           f"set upgrades.reviewed={mine} with config_set.py.")
+           f"(upgrades.reviewed in {CONFIG_NAME}). This session loaded the older plugin version: start a new session "
+           f"(it loads the newest one), or call the {reviewed} (or newer) version's script by its path in the plugin "
+           f"cache. If the plugin was downgraded on purpose, set upgrades.reviewed={mine} with config_set.py.")
     return ("warn" if script in WARN_ONLY_SCRIPTS else "refuse"), msg
 
 

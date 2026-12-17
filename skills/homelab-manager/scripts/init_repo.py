@@ -8,6 +8,8 @@
     init_repo.py [TARGET_DIR] --add-site NAME [--dry-run]       # scaffold a site listed in homelab.yaml sites:
     init_repo.py [TARGET_DIR] --name-default-site NAME [--steps ranges,vlans,group] [--dry-run]
 
+- Refuses every mode but --list-components, dry runs included, when this plugin version is older than the repo's
+  upgrades.reviewed (GitHub issue #352).
 - TARGET_DIR: modes on an existing repo (--add-components, --sync-managed, --add-site, --name-default-site)
   default to the repo this directory is in (walking up to homelab.yaml) and refuse without one; a new repo goes
   into this directory, never inside an existing repo (GitHub issue #164).
@@ -864,6 +866,10 @@ def add_site(target: Path, name: str, dry_run: bool) -> int:
     import hmlib
     try:
         cfg = hmlib.load_config(target)
+    except hmlib.ConfigError as e:   # a plugin version refusal or unreadable YAML: no site to add (GitHub issue #352)
+        print(f"init_repo: {e} Nothing was written.", file=sys.stderr)
+        return 3
+    try:
         st = hmlib.site(cfg, name)
     except hmlib.ConfigError as e:
         print(f"init_repo: {e}", file=sys.stderr)
@@ -1181,6 +1187,16 @@ def multi_site(target: Path, cfg: dict | None = None) -> bool:
     return envs.is_dir() and any(d.is_dir() and d.name != default for d in envs.iterdir())
 
 
+def version_refusal(target: Path) -> str | None:
+    """The plugin version check (upgrades.reviewed) for every mode on a repo that has homelab.yaml, dry runs included:
+    an older init_repo.py must not scaffold the old templates into a repo a newer version upgraded (GitHub issue
+    #352). The message, or None when this version may work on it."""
+    if not (target / "homelab.yaml").is_file():
+        return None
+    level, msg = hmlib.plugin_version_check(_raw_config(target), "init_repo.py")
+    return msg if level == "refuse" else None
+
+
 def git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
 
@@ -1290,6 +1306,10 @@ def main():
                                                     or a.add_components))
     if target is None:
         return 2
+    refusal = version_refusal(target)
+    if refusal:
+        print(f"init_repo: {refusal} Nothing was written.", file=sys.stderr)
+        return 3
     if a.sync_managed:
         return sync_managed(target, a.dry_run)
     if a.add_site:
