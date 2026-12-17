@@ -1064,7 +1064,8 @@ class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68
         shutil.move(self.d / "tofu/environments/homelab", self.d / "tofu/environments/home")   # per-site only
         out = self.sync("--dry-run").stdout
         self.assertNotIn("patch-proxmox-node.yml", out.partition("doesn't have")[2])
-        self.assertNotIn("tofu/environments/homelab", out)
+        self.assertNotIn("tofu/environments/homelab/main.tf", out)   # the missing default environment: one entry (#351)
+        self.assertIn("tofu/environments/homelab/ (the default OpenTofu environment", out)
         (self.d / "keep.yml").rename(self.d / "ansible/playbooks/patch-proxmox-node.yml")
         out = self.sync("--dry-run").stdout
         self.assertIn(f"would add {rel} (ansible/playbooks/patch-proxmox-node.yml includes it, the repo lacks it)", out)
