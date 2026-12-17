@@ -1,4 +1,8 @@
 # No secrets here. SSH uses the agent of the management Mac.
+# The admin user (homelab.yaml defaults.admin_user), read from the file at every run: hosts with no ansible_user of
+# their own or from a group log in as that user. A site with another admin user sets ansible_user in
+# group_vars/site_<name>.yml; group and host values win over this one.
+homelab_admin_user: "{{ (lookup('ansible.builtin.file', inventory_dir ~ '/../../../homelab.yaml', errors='ignore') | default('', true) | from_yaml or {}).get('defaults', {}).get('admin_user') | default(omit, true) }}"
 ansible_user: "{{ homelab_admin_user | default(omit) }}"
 health_services: []        # services that must be active after changes, e.g. [sshd, zabbix-agent2]
 failed_units_ignore: []    # failed units patch-linux.yml must not count as new, e.g. ones that fail on every boot
