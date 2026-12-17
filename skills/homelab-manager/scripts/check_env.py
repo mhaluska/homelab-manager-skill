@@ -398,15 +398,32 @@ def _check_endpoints(cfg, px):
         return _check_tls(cfg, px)
     rows = []
     for i, ep in enumerate(eps, 1):
-        r = _check_tls(cfg, {**px, "endpoint": ep})[0]
-        rows.append({**r, "check": f"{r['check']}#{i}"})
+        rows += [{**r, "check": f"{r['check']}#{i}", "_ep": i - 1} for r in _check_tls(cfg, {**px, "endpoint": ep})]
     if any(r["ok"] for r in rows):
-        for i, r in enumerate(rows):
+        for r in rows:
+            i = r["_ep"]
             if r["ok"] is False and r["detail"].startswith("cannot connect"):
                 r["ok"] = None
                 r["detail"] += (" — the first endpoint is down: scripts use the next one that answers" if i == 0
                                 else " — a fallback endpoint is down")
-    return rows
+    return [{k: v for k, v in r.items() if k != "_ep"} for r in rows]
+
+
+def _check_go_trust(check: str, host: str, port: int, ca: str | None) -> list[dict]:
+    """Packer and OpenTofu (Go) verify the Proxmox certificate only through the macOS trust settings: they cannot
+    read ca_cert, and Go ignores SSL_CERT_FILE on macOS (GitHub issue #353). With ca_cert set, ask macOS the same
+    question Go does; a CA trusted only through ca_cert passes the Python check and fails in Packer and tofu."""
+    if sys.platform != "darwin" or not ca:
+        return []
+    rc, _, _ = run(["/usr/bin/security", "verify-cert", f"https://{host}:{port}"], timeout=15)
+    if rc in (0, 124, 127):   # trusted, or no answer (timeout, no security tool): nothing to say
+        return []
+    keychain = "~/Library/Keychains/login.keychain-db"
+    return [{"check": f"{check}:go", "ok": None,
+             "detail": f"macOS does not trust {host}:{port}: Python uses ca_cert, but Packer and OpenTofu (Go) trust "
+                       "only the macOS keychain, so builds fail (\"failed to download ISO\", x509 errors). Trust the CA "
+                       "for SSL to this host (macOS asks for your password, so run it yourself): security "
+                       f"add-trusted-cert -r trustRoot -p ssl -s {shlex.quote(host)} -k {keychain} {shlex.quote(ca)}"}]
 
 
 def _check_tls(cfg, px):
@@ -431,7 +448,8 @@ def _check_tls(cfg, px):
     err = _handshake(host, port, ctx)
     if err is None:
         return [{"check": check, "ok": True,
-                 "detail": f"{host}:{port} certificate verified ({'ca_cert ' + ca if ca else 'default CA bundle'})"}]
+                 "detail": f"{host}:{port} certificate verified ({'ca_cert ' + ca if ca else 'default CA bundle'})"}
+                ] + _check_go_trust(check, host, port, ca)
     if not isinstance(err, ssl.SSLCertVerificationError):
         return [{"check": check, "ok": False, "detail": f"cannot connect to {host}:{port} ({err})"}]
     if getattr(err, "verify_code", None) == 62:

@@ -20,7 +20,11 @@ never values). Run it after setup, after macOS updates, and whenever a secret re
   role is granted to the user `homelab@pve` **and** the token (effective rights = intersection).
 - TLS: Python scripts use OpenSSL's CA bundle, not the macOS keychain. A private CA trusted in the
   keychain must still be exported (`security find-certificate -a -c "<CA>" -p <keychain> > file.pem`)
-  and set as `proxmox.ca_cert`; `check_env.py` detects this and prints the exact command.
+  and set as `proxmox.ca_cert`; `check_env.py` detects this and prints the exact command. The reverse holds for
+  Packer and OpenTofu: Go reads only the macOS trust settings (not `ca_cert`, not `SSL_CERT_FILE`), so a private CA
+  needs both `ca_cert` (Python) and keychain trust for SSL (`security add-trusted-cert -r trustRoot -p ssl -s <host>
+  -k ~/Library/Keychains/login.keychain-db <ca.pem>`, the user's step: macOS asks for their password).
+  `check_env.py` checks this with `security verify-cert` and prints the command per host (`proxmox:tls:go`).
 - CA certificates in the repo go under `ca/` (e.g. `ca/home-root.pem`, `ca/routeros/<host>.pem`; `ca_cert` paths
   are relative to the repo root) and are committed: `.gitignore` keeps `*.pem` out everywhere else (`!ca/**/*.pem`),
   and the pre-commit hook lets a file under `ca/` through only when its staged copy holds nothing but PEM

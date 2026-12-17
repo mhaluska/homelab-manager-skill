@@ -158,6 +158,9 @@ apply drops it from the state.
   screen. Look at the console (screendump, "Stopping or watching a build"): "GRUB installation failed" or
   "Failed to run preseeded command" (late_command). Alt+F4 shows the installer log (`sendkey alt-f4` in
   `qm monitor`), Alt+F2 a shell, e.g. `ls -l /target/etc/resolv.conf` for a dangling resolver link.
+- "failed to download ISO with all the provided URLs" (Packer) or an x509 "not trusted" error (tofu) while
+  `proxmox:tls` is OK: the CA is in `ca_cert` but not trusted in the macOS keychain, which Go tools use. Run
+  `check_env.py` and give the user its `proxmox:tls:go` command; `PACKER_LOG=1` shows the real cause.
 - `403`: provisioning token lacks `VM.Clone`/`Datastore.AllocateSpace` on the storage — granted to
   both the token and its user (privilege separation).
 - Cloud-init didn't run: base lacks a cloud-init drive — `cloud-image-base` adds one; a base
