@@ -92,11 +92,11 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
 
 ## ISO builds (LVM)
 
-`packer/debian-iso` (netinst + preseed) and `packer/rocky-iso` (boot ISO + kickstart; `distros/rocky9`,
-`rocky10`) install from the ISO onto LVM: VG `debian`/`rhel`, LV `root` and LV `swap` at exact sizes. Clones grow
-the partition and the PV to their disk; the root LV keeps its size (`lvextend -r` when needed). Packer can't
-set the tablet device: VMs get theirs from OpenTofu (`tablet_device`). Same steps as above, no base and no
-`base_vm_id`, with these `templates` keys:
+`packer/debian-iso` (netinst + preseed; `distros/debian12`, `debian13`) and `packer/rocky-iso` (boot ISO +
+kickstart; `distros/rocky9`, `rocky10`) install from the ISO onto LVM: VG `debian`/`rhel`, LV `root` and LV
+`swap` at exact sizes. Clones grow the partition and the PV to their disk; the root LV keeps its size
+(`lvextend -r` when needed). Packer can't set the tablet device: VMs get theirs from OpenTofu (`tablet_device`).
+Same steps as above, no base and no `base_vm_id`, with these `templates` keys:
 
 - `lvm`: `disk_gib` (25), `root_gib` (10), `swap_gib` (2), `fs` (ext4 on Debian, xfs on Rocky). VM entries
   from the template need a disk of at least `disk_gib` (the drift report flags a smaller one).
@@ -154,6 +154,10 @@ apply drops it from the state.
 - SSH timeout: build IP wrong/taken, bridge wrong, a missing VLAN tag (`templates.build_network.vlan` on a
   VLAN-aware bridge whose untagged traffic goes elsewhere), or image default user mismatch. ISO builds: the
   installer couldn't fetch its preseed/kickstart (ports 8100–8199 on the Mac) or the mirror (`build_network.dns`).
+- ISO build ends in "Timeout waiting for SSH" but the network is fine: the installer may have stopped at an error
+  screen. Look at the console (screendump, "Stopping or watching a build"): "GRUB installation failed" or
+  "Failed to run preseeded command" (late_command). Alt+F4 shows the installer log (`sendkey alt-f4` in
+  `qm monitor`), Alt+F2 a shell, e.g. `ls -l /target/etc/resolv.conf` for a dangling resolver link.
 - `403`: provisioning token lacks `VM.Clone`/`Datastore.AllocateSpace` on the storage — granted to
   both the token and its user (privilege separation).
 - Cloud-init didn't run: base lacks a cloud-init drive — `cloud-image-base` adds one; a base
