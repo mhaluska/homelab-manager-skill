@@ -27,7 +27,8 @@ All lifecycle changes go through OpenTofu (`tofu/environments/<env>/homelab.auto
    (`with_secrets.py proxmox-rw $STATE -- tofu apply plan.tfplan`).
 4. Verify: guest agent reports an IP (refresh snapshot with `--details` or `tofu refresh`
    output), SSH as the user Ansible will use: the `ansible_user` of the host's groups in the inventory
-   (`group_vars/linux.yml`, e.g. `root` with the template's keys), else `defaults.admin_user`. The admin user's
+   (`group_vars/linux.yml`, e.g. `root` with the template's keys), else `defaults.admin_user` (`group_vars/all.yml`
+   reads it from homelab.yaml). The admin user's
    `ssh_public_keys` may be other systems' keys the Mac's agent doesn't hold, so `Permission denied` as that
    user alone says nothing about the VM. Then cloud-init finished (`cloud-init status --wait`).
 5. `tofu_to_inventory.py`, then `ansible <name> -m ansible.builtin.ping` (user, key and jump host exactly as
@@ -395,6 +396,10 @@ config_set.py 'sites+={name: offsite, label: Rented server, ranges: [192.0.2.0/2
   `group_vars/site_<name>.yml` (`init_repo.py --add-site` writes it with `ansible_group_priority: 10`, so site
   settings win over OS groups on purpose). `check_env.py` and the drift report flag hosts in two site groups and
   groups with no site in homelab.yaml.
+- Login user: `group_vars/all.yml` reads `defaults.admin_user` from homelab.yaml at every run, so a host with no
+  `ansible_user` of its own or from a group logs in as that user. A site whose guests have another admin user
+  sets `ansible_user: <user>` in `group_vars/site_<name>.yml`. With its priority 10 that also wins over other
+  groups' `ansible_user` (e.g. `linux.yml: root`) for the site's hosts; host_vars still win.
 - Read-only: `proxmox_inventory.py --site offsite` → its part of `discovery/proxmox.json` (`--all-sites` reads
   each and carries on past an unreachable one); `proxmox_to_inventory.py --site offsite` drafts into `site_offsite`.
   The drift report covers every site (VMIDs are shown as `<site>/<vmid>`: they repeat across sites).
