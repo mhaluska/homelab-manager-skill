@@ -1659,6 +1659,50 @@ base_images = {
         self.assertEqual(ce.check_proxmox_tls({"proxmox": {"endpoint": "https://x", "verify_tls": False}})[0]["ok"], None)
         self.assertEqual(ce.check_proxmox_tls({}), [])
 
+    def test_go_trust_warns_when_macos_does_not_trust_ca_cert(self):  # GitHub issue #353
+        from unittest import mock
+        ce = self.check_env
+        ca = "/home cfg/ca.pem"
+        cfg = {"proxmox": {"endpoint": "https://pve.example:8006", "ca_cert": ca}}
+
+        def tls(cfg, platform="darwin", rc=1, exc=None):
+            calls = []
+
+            def fake_run(cmd, **kw):
+                calls.append(cmd)
+                if exc:
+                    raise exc
+                return subprocess.CompletedProcess(cmd, rc, "Cert Verify Result: CSSMERR_TP_NOT_TRUSTED\n", "")
+            with mock.patch.object(ce, "_handshake", return_value=None), \
+                    mock.patch.object(ce.hmlib, "proxmox_ssl_context", return_value=None), \
+                    mock.patch.object(ce.sys, "platform", platform), \
+                    mock.patch.object(ce.subprocess, "run", side_effect=fake_run):
+                return ce.check_proxmox_tls(cfg), calls
+
+        rows, calls = tls(cfg)
+        self.assertEqual([r["check"] for r in rows], ["proxmox:tls", "proxmox:tls:go"])
+        self.assertEqual([r["ok"] for r in rows], [True, None])
+        self.assertEqual(calls, [["/usr/bin/security", "verify-cert", "https://pve.example:8006"]])
+        self.assertIn("Packer and OpenTofu", rows[1]["detail"])
+        cmd = rows[1]["detail"].split("security add-trusted-cert", 1)[1]
+        self.assertIn("-r trustRoot -p ssl -s pve.example", cmd)
+        self.assertEqual(shlex.split(cmd)[-1], ca)                       # the path with a space stays one word
+        self.assertEqual(len(tls(cfg, rc=0)[0]), 1)                      # trusted by macOS: no extra row
+        for exc in (FileNotFoundError("security"), subprocess.TimeoutExpired("security", 15)):
+            rows, calls = tls(cfg, exc=exc)
+            self.assertEqual((len(rows), rows[0]["ok"], len(calls)), (1, True, 1))
+        rows, calls = tls(cfg, platform="linux")
+        self.assertEqual((len(rows), calls), (1, []))
+        rows, calls = tls({"proxmox": {"endpoint": "https://pve.example:8006"}})
+        self.assertEqual((len(rows), calls), (1, []))                    # no ca_cert: Go uses the same trust
+        multi = {"proxmox": {"endpoint": ["https://pve1.example:8006", "https://pve2.example:8006"], "ca_cert": ca}}
+        rows, calls = tls(multi)
+        self.assertEqual([r["check"] for r in rows],
+                         ["proxmox:tls#1", "proxmox:tls:go#1", "proxmox:tls#2", "proxmox:tls:go#2"])
+        self.assertIn("-s pve1.example", rows[1]["detail"])
+        self.assertIn("-s pve2.example", rows[3]["detail"])
+        self.assertEqual(len(calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
