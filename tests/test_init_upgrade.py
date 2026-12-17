@@ -95,14 +95,72 @@ class InitComponentsTests(unittest.TestCase):
         r = run("init_repo.py", self.d, "--add-components", "proxmox", "--dry-run", cwd=self.d)
         self.assertIn("Would create 0 file(s)", r.stdout)
 
-    def test_add_proxmox_to_a_multi_site_repo_skips_the_default_environment(self):
+    def test_add_proxmox_to_a_multi_site_repo_skips_the_default_environment(self):   # GitHub issue #351
         run("init_repo.py", self.d, "--components", "ansible", cwd=self.d)
-        run("config_set.py", "sites+={name: home}", cwd=self.d)
+        r = run("config_set.py", "sites+={name: home}", "sites+={name: offsite}", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
         r = run("init_repo.py", self.d, "--add-components", "proxmox", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(Path(self.d, "tofu/environments/homelab").exists())
         self.assertTrue(Path(self.d, "tofu/modules/proxmox-vm/main.tf").exists())
-        self.assertIn("--add-site NAME", r.stdout)
+        self.assertIn("Left out the default OpenTofu environment tofu/environments/homelab/", r.stdout)
+        self.assertIn("init_repo.py --add-site home scaffolds it", r.stdout)
+        r = run("init_repo.py", self.d, "--sync-managed", "--dry-run", cwd=self.d)    # listed, not hidden
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tofu/environments/homelab/ (the default OpenTofu environment: init_repo.py --add-site home",
+                      r.stdout)
+        r = run("init_repo.py", self.d, "--add-site", "home", "--dry-run", cwd=self.d)
+        self.assertIn("would create 3 file(s)".replace("3", str(len(list(
+            (SCRIPTS.parent / "assets/repo-template/tofu/environments/homelab").iterdir())) + 2)), r.stdout)
+        self.assertFalse(Path(self.d, "tofu/environments/homelab").exists())
+        r = run("init_repo.py", self.d, "--add-site", "home", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = Path(self.d, "tofu/environments/homelab")
+        self.assertTrue((env / "main.tf").is_file())
+        self.assertIn('var.proxmox_site == "home"', (env / "site.tf").read_text())
+        self.assertIn("ansible_group_priority", Path(self.d, "ansible/inventory/managed/group_vars/site_home.yml")
+                      .read_text())
+        r = run("init_repo.py", self.d, "--sync-managed", "--dry-run", cwd=self.d)
+        self.assertNotIn("tofu/environments/homelab", r.stdout)
+        r = run("init_repo.py", self.d, "--add-site", "home", cwd=self.d)              # again: nothing to add
+        self.assertIn("created 0 file(s)", r.stdout)
+
+    def test_single_named_site_gets_the_default_environment(self):   # GitHub issue #351
+        run("init_repo.py", self.d, "--components", "ansible", cwd=self.d)
+        self.assertEqual(run("init_repo.py", self.d, "--name-default-site", "home", cwd=self.d).returncode, 0)
+        r = run("init_repo.py", self.d, "--add-components", "proxmox", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Left out", r.stdout)
+        env = Path(self.d, "tofu/environments/homelab")
+        self.assertTrue((env / "main.tf").is_file())
+        self.assertFalse((env / "site.tf").exists())                                  # one site: no token check
+        r = run("init_repo.py", self.d, "--add-site", "home", "--dry-run", cwd=self.d)
+        self.assertIn("would create 0 file(s)", r.stdout)
+
+    def test_renamed_default_environment_gets_no_stray_homelab(self):   # GitHub issues #351, #177
+        run("init_repo.py", self.d, "--components", "ansible", cwd=self.d)
+        r = run("config_set.py", "opentofu.environment=home", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run("init_repo.py", self.d, "--add-components", "proxmox", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        envs = Path(self.d, "tofu/environments")
+        self.assertEqual(sorted(d.name for d in envs.iterdir()), ["home"])
+        self.assertTrue((envs / "home/main.tf").is_file())
+        self.assertIn("+ tofu/environments/home/main.tf", r.stdout)
+        shutil.rmtree(envs / "home")
+        r = run("init_repo.py", self.d, "--sync-managed", "--dry-run", cwd=self.d)
+        self.assertIn("tofu/environments/home/ (the default OpenTofu environment: copy", r.stdout)
+        self.assertNotIn("tofu/environments/homelab/main.tf", r.stdout)
+        self.assertNotIn("tofu/environments/homelab/ (", r.stdout)
+        run("init_repo.py", self.d, "--name-default-site", "office", "--steps", "", cwd=self.d)
+        r = run("init_repo.py", self.d, "--sync-managed", "--dry-run", cwd=self.d)
+        self.assertIn("tofu/environments/home/ (the default OpenTofu environment: init_repo.py --add-site office",
+                      r.stdout)
+        r = run("init_repo.py", self.d, "--add-site", "office", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(d.name for d in envs.iterdir()), ["home"])
+        self.assertTrue((envs / "home/main.tf").is_file())
+        self.assertIn("Next: fill `defaults` in tofu/environments/home/homelab.auto.tfvars", r.stdout)
 
     def test_repo_modes_find_the_repo_from_a_subdirectory(self):
         # GitHub issue #164: run from ansible/, --sync-managed said "up to date" for a repo with pending notes
@@ -1075,7 +1133,8 @@ class UneditedTemplateTests(unittest.TestCase):  # GitHub issue #68
         shutil.move(self.d / "tofu/environments/homelab", self.d / "tofu/environments/home")   # per-site only
         out = self.sync("--dry-run").stdout
         self.assertNotIn("patch-proxmox-node.yml", out.partition("doesn't have")[2])
-        self.assertNotIn("tofu/environments/homelab", out)
+        self.assertNotIn("tofu/environments/homelab/main.tf", out)   # the missing default environment: one entry (#351)
+        self.assertIn("tofu/environments/homelab/ (the default OpenTofu environment", out)
         (self.d / "keep.yml").rename(self.d / "ansible/playbooks/patch-proxmox-node.yml")
         out = self.sync("--dry-run").stdout
         self.assertIn(f"would add {rel} (ansible/playbooks/patch-proxmox-node.yml includes it, the repo lacks it)", out)
@@ -1407,6 +1466,55 @@ class PluginVersionGuardTests(unittest.TestCase):  # GitHub issue #111
         r = run("issues.py", "list", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("warning: issues.py is from homelab-manager", r.stderr)
+        self.assertIn("start a new session", r.stderr)
+
+    def snapshot(self):
+        root = Path(self.d)
+        return {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*")
+                if f.is_file() and ".git" not in f.relative_to(root).parts}
+
+    def test_init_repo_refuses_every_writing_mode(self):   # GitHub issue #352: --add-components wrote old templates
+        self.assertEqual(run("config_set.py", "upgrades.reviewed=99.0.0", cwd=self.d).returncode, 0)
+        before = self.snapshot()
+        modes = [["--add-components", "monitoring"], ["--components", "proxmox,ansible,discovery,monitoring"],
+                 ["--sync-managed"], ["--add-site", "home"], ["--name-default-site", "home"]]
+        for mode in modes:
+            for dry in ([], ["--dry-run"]):
+                r = run("init_repo.py", self.d, *mode, *dry, cwd=self.d)
+                self.assertEqual(r.returncode, 3, (mode, dry, r.stdout, r.stderr))
+                self.assertNotIn("Traceback", r.stderr, (mode, dry))
+                self.assertNotIn("Add it first", r.stderr, (mode, dry))
+                self.assertIn("init_repo.py is from homelab-manager", r.stderr, (mode, dry))
+                self.assertIn("was upgraded to 99.0.0", r.stderr, (mode, dry))
+                self.assertIn("Nothing was written.", r.stderr, (mode, dry))
+                self.assertEqual(r.stdout, "", (mode, dry))
+                self.assertEqual(self.snapshot(), before, (mode, dry))
+        self.assertEqual(run("init_repo.py", "--list-components", cwd=self.d).returncode, 0)
+
+    def test_config_set_refuses_but_allows_the_downgrade_path(self):   # GitHub issue #352
+        sys.path.insert(0, str(SCRIPTS))
+        import hmlib
+        mine = hmlib.plugin_version()
+        self.assertEqual(run("config_set.py", "upgrades.reviewed=99.0.0", cwd=self.d).returncode, 0)
+        cfg = Path(self.d, "homelab.yaml")
+        before = cfg.read_text()
+        for args in (["site.domain=lan"], ["site.domain=lan", "--dry-run"], ["--delete", "discovery"],
+                     ["upgrades.reviewed=" + mine, "site.domain=lan"]):
+            r = run("config_set.py", *args, cwd=self.d)
+            self.assertEqual(r.returncode, 3, (args, r.stderr))
+            self.assertIn("config_set.py is from homelab-manager", r.stderr)
+            self.assertIn("Nothing was written.", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(cfg.read_text(), before, args)
+        other = Path(self.d, "other.yaml")   # --file on another YAML file: no repo version to check
+        other.write_text("a: 1\n")
+        self.assertEqual(run("config_set.py", "--file", str(other), "a=2", cwd=self.d).returncode, 0)
+        r = run("config_set.py", "upgrades.reviewed=" + mine, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(yq(".upgrades.reviewed", cfg)), mine)
+        self.assertEqual(run("config_set.py", "site.domain=lan", cwd=self.d).returncode, 0)
+        r = run("init_repo.py", self.d, "--add-components", "monitoring", "--dry-run", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class MissingYqTests(unittest.TestCase):  # GitHub issue #119: no yq → a clean error before anything is written

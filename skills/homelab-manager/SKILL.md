@@ -39,7 +39,7 @@ Run everything from the repository root, playbooks too: `ansible-playbook ansibl
    apart; on the user's yes run it for real, apply each accepted suggestion, `upgrade_notes.py --decline ID` per
    refused one (`--done ID`: a manual step), run it again, `issues.py fixed --github --apply` (fixes the maintainer
    wants tested become `testing`; no gh: without `--github`), commit (`Update repo for homelab-manager`). A script
-   older than the repo's `upgrades.reviewed` refuses to write: use the current `$HM`.
+   older than the repo's `upgrades.reviewed` refuses to write: on that refusal, start a new session (it loads the newest).
 
 ## 2. Interactive setup of a new repository
 

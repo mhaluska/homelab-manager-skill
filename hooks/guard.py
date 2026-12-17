@@ -4,11 +4,13 @@
 The skill text tells Claude how to behave; this hook makes the important rules hold
 even if Claude gets it wrong. It returns one of:
   deny  — never allowed (scan outside authorized ranges, -auto-approve, printing secrets,
-          non-English issues or pull requests on the plugin's own GitHub repository)
+          non-English issues or pull requests on the plugin's own GitHub repository, a writing script of a plugin
+          version older than the repository's upgrades.reviewed)
   ask   — the user must approve in the Claude app (destroy, replace, reboot, patching, …)
   allow — a command that only reads, when the repository opted in (permissions.auto_allow_readonly) and nothing
           above applies
   (no output) — normal Claude Code permission handling
+A read-only script of such an older version adds a note for Claude (additionalContext) to whichever of these applies.
 
 It also scans the contents of scripts that a command executes, so wrapping a
 dangerous command in a generated script does not bypass approval.
@@ -1450,6 +1452,76 @@ def check_script_content(script: Path, content: str, tok: list[str], depth: int)
     return [(d, f"script {script.name}: {r}") for d, r in sub]
 
 
+# --- plugin version (GitHub issue #352) --------------------------------------------------------
+# A long session keeps the plugin version it started with; once another session upgraded the repo (upgrades.reviewed),
+# its scripts would write the old templates and settings back. A script that would refuse (hmlib.plugin_version_check)
+# is denied with the cure, a new session; one that only warns (read-only) runs with a note for Claude.
+_notes: list[str] = []   # context for Claude, no decision; cleared for each command
+INIT_REPO_VALUE_OPTS = {"--components", "--add-components", "--add-site", "--name-default-site", "--steps"}
+
+
+def script_plugin_version(script: Path) -> str | None:
+    """The version of the homelab-manager plugin a script file belongs to (<plugin>/skills/homelab-manager/scripts/
+    x.py, its .claude-plugin/plugin.json), in any installed copy; None for any other file."""
+    try:
+        r = script.resolve()
+        if (r.suffix != ".py" or r.parent.name != "scripts" or r.parent.parent.name != "homelab-manager"
+                or r.parents[2].name != "skills"):
+            return None
+        meta = json.loads(read_regular(r.parents[3] / ".claude-plugin" / "plugin.json", 65536))
+    except (OSError, ValueError, IndexError):
+        return None
+    if not isinstance(meta, dict) or meta.get("name") != "homelab-manager":
+        return None
+    return str(meta.get("version") or "") or None
+
+
+def check_plugin_version(script: Path, tok: list[str], cwd: str) -> list[tuple[str, str]]:
+    """A homelab-manager script older than the repository's upgrades.reviewed: deny the ones that would refuse to
+    write, note the read-only ones. Only what the script itself checks: the repository of the working directory
+    (init_repo.py: of its TARGET_DIR), not init_repo.py --list-components, `config_set.py upgrades.reviewed=X` alone
+    (the way back after a downgrade), config_set.py --file or --help."""
+    mine = script_plugin_version(script)
+    if not mine:
+        return []
+    at = next((i for i, t in enumerate(tok) if Path(t).name == script.name), None)
+    args = tok[at + 1:] if at is not None else []
+    if any(a in ("-h", "--help") for a in args):
+        return []
+    root = hmlib.find_repo_root(cwd)
+    if script.name == "init_repo.py":
+        if "--list-components" in args:
+            return []
+        pos = [a for i, a in enumerate(args) if not a.startswith("-") and not (i and args[i - 1] in INIT_REPO_VALUE_OPTS)]
+        if pos:
+            given = Path(os.path.expanduser(pos[0]))
+            given = given if given.is_absolute() else Path(cwd) / given
+            root = given if (given / hmlib.CONFIG_NAME).is_file() else None
+    if script.name == "config_set.py":
+        if any(a == "--file" or a.startswith("--file=") for a in args):
+            return []
+        ops = [a for a in args if not a.startswith("-")]
+        if len(ops) == 1 and ops[0].startswith("upgrades.reviewed=") and set(args) - set(ops) <= {"--dry-run"}:
+            return []
+    if root is None:
+        return []
+    try:
+        cfg = load_config(root)
+    except hmlib.ConfigError:
+        return []
+    level, _ = hmlib.plugin_version_check(cfg, script.name, mine)
+    if level == "ok":
+        return []
+    reviewed = hmlib.get(cfg, "upgrades.reviewed")
+    why = (f"this session loaded homelab-manager {mine}, the repo is on {reviewed} (upgrades.reviewed): start a new "
+           f"session, it loads the newest version")
+    if level == "warn":
+        _notes.append(f"homelab-manager guard: {script.name}: {why}. It only reads, so it runs; tell the user.")
+        return []
+    return [(DENY, f"{script.name}: {why}. Its old code would write the old templates and settings into the repo. "
+                   f"Plugin downgraded on purpose? `config_set.py upgrades.reviewed={mine}` (the user's yes).")]
+
+
 def same_file(a: str, b: Path, cwd: str) -> bool:
     return os.path.normpath(os.path.join(cwd, os.path.expanduser(a))) == os.path.normpath(str(b))
 
@@ -1459,6 +1531,7 @@ def evaluate(command: str, cwd: str, depth: int = 0, remote: bool = False) -> li
     file of this Mac: a RouterOS read (`/ip address print`) is no missing script then."""
     if depth == 0:
         _configs.clear()   # a new command: homelab.yaml may have changed since the last one
+        _notes.clear()
     sh = Shell(command)
     findings = check_text(sh.rule_text)
     if depth < 3:
@@ -1543,6 +1616,8 @@ def evaluate(command: str, cwd: str, depth: int = 0, remote: bool = False) -> li
                 findings.append((ASK, f"{name} runs a program it reads from a pipe; this hook cannot check it. "
                                       f"Run the script file instead (`{name} script`), after writing it."))
         script_name = Path(str(script)).name if script else ""
+        if state == "file":
+            findings += check_plugin_version(Path(script), tok, here)
         if script_name in SCAN_SCRIPTS:
             findings += check_scan_script(script_name, tok, here)
         if state == "computed" and script_name not in SCAN_SCRIPTS:
@@ -3104,9 +3179,13 @@ def check_payload(payload) -> dict | None:
         raise ValueError("command is not a string")
     cwd = payload.get("cwd") or os.getcwd()
     out = decide(opted_in(evaluate(command, cwd), cwd))
+    notes = list(dict.fromkeys(_notes))
     if out is None and auto_allow_readonly(cwd) and is_readonly(command, cwd):   # a finding always wins
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                                       "permissionDecisionReason": AUTO_ALLOW_REASON}}
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                      "permissionDecisionReason": AUTO_ALLOW_REASON}}
+    if notes:   # context for Claude; the decision (or normal permission handling) stays as it is
+        out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+        out["hookSpecificOutput"]["additionalContext"] = " | ".join(notes)
     return out
 
 

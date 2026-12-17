@@ -16,6 +16,8 @@
 lines of the keys it changes (an inline comment stays on its key) and checks the result with yq
 (the whole document must equal the old one plus exactly these changes) before writing; on any
 mismatch it writes nothing and exits 1 — then note a skill issue (SKILL.md §6).
+A config_set.py older than the repo's upgrades.reviewed refuses (exit 3), except `upgrades.reviewed=<version>` on
+its own: the way back after a plugin downgraded on purpose (GitHub issue #352).
 
 Values: JSON if they parse as JSON (`true`, `3`, `["a", "b"]`, `"3"`), YAML flow syntax for a mapping or list
 (`network.vlans+={id: 20, name: DMZ, cidr: 10.0.20.0/24}`), otherwise a plain string.
@@ -526,6 +528,18 @@ def site_defaults(ops: list[tuple], doc: dict) -> list[str]:
     return notes
 
 
+REVIEWED_KEY = "upgrades.reviewed"
+
+
+def version_refusal(target: Path, doc: dict, ops: list[tuple]) -> str | None:
+    """The plugin version check of homelab.yaml (GitHub issue #352): an older config_set.py refuses to edit a repo a
+    newer plugin version upgraded, except to set upgrades.reviewed alone (a plugin downgraded on purpose)."""
+    if target.name != hmlib.CONFIG_NAME or [op[:2] for op in ops] == [("set", REVIEWED_KEY)]:
+        return None
+    level, msg = hmlib.plugin_version_check(doc if isinstance(doc, dict) else {}, "config_set.py")
+    return msg if level == "refuse" else None
+
+
 def parse_op(arg: str) -> tuple:
     m = re.match(rf"^({_PATH})(\+=|-=|=)(.*)$", arg, re.S)
     if not m:
@@ -559,7 +573,12 @@ def main() -> int:
         ops = [parse_op(x) for x in a.ops] + [("delete", p) for p in a.delete]
         if not ops:
             ap.error("nothing to change")
-        notes = site_defaults(ops, yq_json(target.read_text()))
+        doc = yq_json(target.read_text())
+        refusal = version_refusal(target, doc, ops)
+        if refusal:
+            print(f"config_set: {refusal} Nothing was written.", file=sys.stderr)
+            return 3
+        notes = site_defaults(ops, doc)
         diff = edit_file(target, ops, a.dry_run)
     except EditError as e:
         print(f"config_set: {e}", file=sys.stderr)

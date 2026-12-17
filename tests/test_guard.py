@@ -1935,5 +1935,99 @@ class ReadonlyTests(unittest.TestCase):
             self.assertFalse(guard.CommandLine(bad).ok, bad)
 
 
+class PluginVersionTests(unittest.TestCase):  # GitHub issue #352: a session older than the repo's upgrades.reviewed
+    S = ROOT / "skills" / "homelab-manager" / "scripts"
+
+    def setUp(self):
+        self.r = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.r)
+        self.mine = hmlib.plugin_version()
+        self.repo("99.0.0")
+
+    def repo(self, reviewed, extra=""):
+        Path(self.r, "homelab.yaml").write_text(CONFIG + f"upgrades:\n  reviewed: \"{reviewed}\"\n" + extra)
+
+    def out(self, cmd, cwd=None):
+        return (guard.check_payload({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd or self.r})
+                or {}).get("hookSpecificOutput") or {}
+
+    def test_writing_scripts_denied_with_the_cure(self):
+        for cmd in (f"python3 {self.S}/init_repo.py --add-components proxmox",
+                    f"python3 {self.S}/init_repo.py --sync-managed --dry-run",
+                    f"python3 {self.S}/init_repo.py {self.r} --add-site home",
+                    f"cd /tmp && python3 {self.S}/init_repo.py {self.r} --add-components monitoring",
+                    f"python3 {self.S}/config_set.py site.domain=lan",
+                    f"python3 {self.S}/config_set.py upgrades.reviewed={self.mine} site.domain=lan",
+                    f"python3 {self.S}/overview.py --no-ansible",
+                    f"{self.S}/init_repo.py --add-components proxmox"):
+            out = self.out(cmd)
+            self.assertEqual(out.get("permissionDecision"), "deny", cmd)
+            self.assertIn(f"this session loaded homelab-manager {self.mine}, the repo is on 99.0.0",
+                          out["permissionDecisionReason"], cmd)
+            self.assertIn("start a new session", out["permissionDecisionReason"], cmd)
+
+    def test_what_the_script_allows_itself_is_not_denied(self):
+        for cmd in (f"python3 {self.S}/init_repo.py --list-components",
+                    f"python3 {self.S}/config_set.py upgrades.reviewed={self.mine}",
+                    f"python3 {self.S}/config_set.py --dry-run upgrades.reviewed={self.mine}",
+                    f"python3 {self.S}/config_set.py --file /tmp/other.yaml a=1",
+                    f"python3 {self.S}/init_repo.py --help",
+                    f"python3 {self.S}/init_repo.py /tmp/new-repo-dir --components ansible",
+                    f"python3 {self.S}/overview.py --no-ansible"):   # last: no repo in cwd /tmp
+            self.assertNotEqual(self.out(cmd, "/tmp" if "overview" in cmd else None).get("permissionDecision"),
+                                "deny", cmd)
+
+    def test_read_only_scripts_run_with_a_note(self):
+        cmd = f"python3 {self.S}/issues.py list"
+        out = self.out(cmd)
+        self.assertNotIn("permissionDecision", out)
+        self.assertIn("issues.py: this session loaded homelab-manager", out["additionalContext"])
+        self.assertIn("start a new session", out["additionalContext"])
+        self.repo("99.0.0", "permissions:\n  auto_allow_readonly: true\n")
+        out = self.out(cmd)
+        self.assertEqual(out["permissionDecision"], "allow")       # the note doesn't change the decision
+        self.assertIn("start a new session", out["additionalContext"])
+        out = self.out(f"python3 {self.S}/issues.py report SKILL-001")
+        self.assertEqual(out["permissionDecision"], "ask")          # nor does it hide a finding
+        self.assertIn("additionalContext", out)
+
+    def test_current_or_newer_plugin_is_left_alone(self):
+        for reviewed in (self.mine, "0.1.0"):
+            self.repo(reviewed)
+            for cmd in (f"python3 {self.S}/init_repo.py --add-components proxmox", f"python3 {self.S}/issues.py list"):
+                self.assertEqual(self.out(cmd), {}, (reviewed, cmd))
+        self.repo("not a version")
+        self.assertEqual(self.out(f"python3 {self.S}/config_set.py site.domain=lan"), {})
+
+    def test_older_cached_copy(self):   # the plugin cache keeps every installed version side by side
+        cache = Path(self.r) / "cache" / "homelab-manager"
+        for v in ("0.1.0", "99.0.0"):
+            scripts = cache / v / "skills" / "homelab-manager" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "init_repo.py").write_text("print('x')\n")
+            (cache / v / ".claude-plugin").mkdir()
+            (cache / v / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "homelab-manager",
+                                                                                   "version": v}))
+        self.repo(self.mine)
+        out = self.out(f"python3 {cache}/0.1.0/skills/homelab-manager/scripts/init_repo.py --add-components x")
+        self.assertEqual(out.get("permissionDecision"), "deny")
+        self.assertIn(f"loaded homelab-manager 0.1.0, the repo is on {self.mine}", out["permissionDecisionReason"])
+        self.assertEqual(self.out(f"python3 {cache}/99.0.0/skills/homelab-manager/scripts/init_repo.py "
+                                  "--add-components x"), {})
+        other = Path(self.r) / "elsewhere" / "init_repo.py"   # same name outside a plugin: not this check
+        other.parent.mkdir()
+        other.write_text("print('x')\n")
+        self.assertEqual(self.out(f"python3 {other} --add-components x"), {})
+
+    def test_hook_process_output(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"python3 {self.S}/issues.py list"},
+                              "cwd": self.r})
+        r = subprocess.run([sys.executable, str(ROOT / "hooks" / "guard.py")], input=payload, capture_output=True,
+                           text=True, timeout=60)
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertIn("start a new session", out["additionalContext"])
+
+
 if __name__ == "__main__":
     unittest.main()
