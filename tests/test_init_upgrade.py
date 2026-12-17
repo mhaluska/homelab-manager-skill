@@ -393,6 +393,48 @@ class RootAnsibleCfgTests(unittest.TestCase):
         self.assertEqual((self.d / "ansible.cfg").read_text(), "[defaults]\ninventory = mine\n")
 
 
+class AdminUserTests(unittest.TestCase):
+    """group_vars/all.yml reads defaults.admin_user from homelab.yaml (GitHub issue #355)."""
+    ALL = SCRIPTS.parent / "assets/repo-template/ansible/inventory/managed/group_vars/all.yml"
+
+    def test_template_defines_homelab_admin_user(self):
+        text = self.ALL.read_text()
+        self.assertRegex(text, r"(?m)^homelab_admin_user: .*lookup\('ansible\.builtin\.file', inventory_dir ~ "
+                               r"'/\.\./\.\./\.\./homelab\.yaml', errors='ignore'\).*\.get\('admin_user'\)")
+        self.assertLess(text.index("homelab_admin_user:"), text.index("ansible_user:"))
+
+    @unittest.skipUnless(shutil.which("ansible") and shutil.which("yq"), "needs ansible and yq")
+    def test_hosts_log_in_as_the_admin_user_unless_a_group_or_host_says_otherwise(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        r = run("init_repo.py", str(d), "--components", "ansible", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        inv = d / "ansible/inventory/managed"
+        (inv / "hosts.yml").write_text(
+            "all:\n  hosts:\n    plain: {ansible_host: 192.0.2.1}\n"
+            "    own: {ansible_host: 192.0.2.2, ansible_user: hostuser}\n"
+            "  children:\n    linux:\n      hosts:\n        grouped: {ansible_host: 192.0.2.3}\n")
+        (inv / "tofu_hosts.yml").write_text("all:\n  hosts:\n    generated: {ansible_host: 192.0.2.4}\n")
+        (inv / "group_vars/linux.yml").write_text("ansible_user: root\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
+
+        def user(host):   # what Ansible connects as; nothing is contacted
+            r = subprocess.run(["ansible", host, "-m", "ansible.builtin.debug", "-a", "var=ansible_user"],
+                               cwd=d, capture_output=True, text=True, timeout=120, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            m = re.search(r'"?ansible_user"?: "?([^"\s]+)', r.stdout)
+            self.assertTrue(m, r.stdout)
+            return m.group(1)
+
+        subprocess.run(["yq", "-i", '.defaults.admin_user = "hmadmin"', str(d / "homelab.yaml")], check=True)
+        self.assertEqual([user(h) for h in ("plain", "generated", "grouped", "own")],
+                         ["hmadmin", "hmadmin", "root", "hostuser"])
+        subprocess.run(["yq", "-i", '.defaults.admin_user = ""', str(d / "homelab.yaml")], check=True)
+        self.assertNotIn(user("plain"), ("hmadmin", ""))                    # unset: omitted, the SSH default
+        (d / "homelab.yaml").unlink()
+        self.assertNotIn(user("plain"), ("hmadmin", ""))                    # no homelab.yaml: no error either
+
+
 class ProxmoxVmRebootTests(unittest.TestCase):
     """The proxmox-vm module never stops or reboots a running VM by itself (GitHub issue #350)."""
 
