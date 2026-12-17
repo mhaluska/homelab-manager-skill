@@ -683,6 +683,32 @@ class ScannerAndApiTests(unittest.TestCase):
             self.assertIsNone(decision(c, "/"), c)
 
 
+class ClaudeRmShimTests(unittest.TestCase):
+    """Claude Code puts a shell-script stand-in for rm first on PATH (~/.claude/rm-guard/<id>/rm). It is the system
+    rm, not a script of the user's to inspect, so a plain `rm` keeps its usual decision."""
+
+    def test_rm_shim_is_the_system_rm(self):
+        with tempfile.TemporaryDirectory() as home:
+            shim_dir = Path(home) / ".claude" / "rm-guard" / "abc123"
+            shim_dir.mkdir(parents=True)
+            shim = shim_dir / "rm"
+            shim.write_text('#!/bin/sh\nrm=$(command -v rm)\n"$rm" "$@"\n')
+            shim.chmod(0o755)
+            other = Path(home) / "bin"
+            other.mkdir()
+            (other / "helper").write_text("#!/bin/sh\nrm -rf $1\n")
+            (other / "helper").chmod(0o755)
+            env_path = f"{shim_dir}:{other}:/usr/bin:/bin"
+            with unittest.mock.patch.object(guard, "CLAUDE_RM_SHIM", str(Path(home) / ".claude" / "rm-guard") + os.sep), \
+                    unittest.mock.patch.dict(os.environ, {"PATH": env_path}):
+                self.assertTrue(guard.system_program(str(shim)))
+                self.assertIsNone(decision("rm -rf build", "/"))
+                self.assertIsNone(decision("rm plan.tfplan", "/"))
+                # only rm itself: another text script in that folder is still the user's to check
+                self.assertFalse(guard.system_program(str(shim_dir / "helper")))
+                self.assertEqual(guard.script_target(["helper", "x"], "/", {})[0], "file")
+
+
 class DestructiveCommandTests(unittest.TestCase):
     def test_remote_destructive_commands_ask(self):
         for c in ["ssh host sudo apt-get -y dist-upgrade", "ssh host apt full-upgrade -y", "ssh host dnf -y upgrade",

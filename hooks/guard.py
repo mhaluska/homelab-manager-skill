@@ -996,12 +996,17 @@ def runner_parse(tok: list[str]) -> tuple[str, str]:
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/opt/homebrew/", "/System/", "/Library/", "/Applications/", "/nix/")
 # pipx puts a tool's entry point in ~/.local/bin as a link into its own venv (pipx install ansible-core)
 PIPX_VENVS = (os.path.join(os.path.expanduser("~"), ".local", "pipx", "venvs") + os.sep,)
+# Claude Code puts its own stand-in for rm first on PATH for its shell commands (~/.claude/rm-guard/<id>/rm): it
+# runs the next rm on PATH, so it is the system rm here, not a script of the user's
+CLAUDE_RM_SHIM = os.path.join(os.path.expanduser("~"), ".claude", "rm-guard") + os.sep
 
 
 def system_program(found: str) -> bool:
     """A program in the system or Homebrew directories, or a pipx-installed tool (its ~/.local/bin entry links into
     the pipx venv): no script of the user's own."""
     if found.startswith(SYSTEM_DIRS):
+        return True
+    if found.startswith(CLAUDE_RM_SHIM) and os.path.basename(found) == "rm":
         return True
     try:
         return os.path.realpath(found).startswith(SYSTEM_DIRS + PIPX_VENVS)
