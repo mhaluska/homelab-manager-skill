@@ -92,11 +92,11 @@ Debian's SHA512SUMS): Proxmox refuses a tampered or truncated download. Fetch th
 
 ## ISO builds (LVM)
 
-`packer/debian-iso` (netinst + preseed) and `packer/rocky-iso` (boot ISO + kickstart; `distros/rocky9`,
-`rocky10`) install from the ISO onto LVM: VG `debian`/`rhel`, LV `root` and LV `swap` at exact sizes. Clones grow
-the partition and the PV to their disk; the root LV keeps its size (`lvextend -r` when needed). Packer can't
-set the tablet device: VMs get theirs from OpenTofu (`tablet_device`). Same steps as above, no base and no
-`base_vm_id`, with these `templates` keys:
+`packer/debian-iso` (netinst + preseed; `distros/debian12`, `debian13`) and `packer/rocky-iso` (boot ISO +
+kickstart; `distros/rocky9`, `rocky10`) install from the ISO onto LVM: VG `debian`/`rhel`, LV `root` and LV
+`swap` at exact sizes. Clones grow the partition and the PV to their disk; the root LV keeps its size
+(`lvextend -r` when needed). Packer can't set the tablet device: VMs get theirs from OpenTofu (`tablet_device`).
+Same steps as above, no base and no `base_vm_id`, with these `templates` keys:
 
 - `lvm`: `disk_gib` (25), `root_gib` (10), `swap_gib` (2), `fs` (ext4 on Debian, xfs on Rocky). VM entries
   from the template need a disk of at least `disk_gib` (the drift report flags a smaller one).
