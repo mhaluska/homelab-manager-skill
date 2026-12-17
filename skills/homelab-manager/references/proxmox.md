@@ -43,11 +43,40 @@ step (ansible.md), done after the VMs are verified.
 
 ## Change size
 
-- CPU / memory: in-place update (`~`), may need a reboot to take effect if hotplug is off
-  → reboot is an approval item.
-- Disk grow: in-place; then grow the partition/filesystem in the guest (`growpart` +
-  `resize2fs`/`xfs_growfs`, cloud-init does it on next boot for root). From an LVM template ("ISO builds" in
-  templates.md) the PV grows at boot and the root LV doesn't: `lvextend -r -L <size> <vg>/root` is a guest change.
+The proxmox-vm module sets `reboot_after_update = false`: OpenTofu never stops or reboots a running VM by itself.
+A change that needs the VM off fails the apply instead; one that needs a power cycle is written as a Proxmox
+pending change and the apply warns "a reboot is required". Pending changes take effect only when Proxmox starts the
+VM again: a shutdown and start (`pve_guest.py shutdown`, then `start`) or a reboot from Proxmox (GUI, `qm reboot`),
+which stops and starts it too. A reboot inside the guest keeps the same QEMU process and applies nothing. The
+pending list: `proxmox_inventory.py get /nodes/<node>/qemu/<vmid>/pending` (entries with a `pending` key).
+After every apply that changed a VM, read its Proxmox tasks (`proxmox_inventory.py get /nodes/<node>/tasks --param
+vmid=<vmid> --param limit=10`): expect only `qmconfig` / `resize`, never `qmshutdown`, `qmstop` or `qmstart` you
+didn't ask for.
+
+- CPU / memory: in-place update (`~`); without hotplug it stays pending (the apply warns) → the power cycle is an
+  approval item.
+- Disk grow: in-place. Proxmox resizes a running VM's disk online (`PUT /nodes/<node>/qemu/<vmid>/resize`), but the
+  bpg provider writes the whole disk on any disk change and treats a disk whose Proxmox config has no `aio=` as an
+  `aio` change (its default `io_uring` is what Proxmox leaves out), which needs the VM off
+  ([bpg/terraform-provider-proxmox#2858](https://github.com/bpg/terraform-provider-proxmox/issues/2858)). With
+  `reboot_after_update = true` (modules before 0.88.2) it shut the VM down, resized and started it; now the apply
+  fails with "cannot resize disks while the VM is running" and leaves `aio=io_uring` as a pending change. Check the
+  disk first: `proxmox_inventory.py get /nodes/<node>/qemu/<vmid>/config` shows `scsi0: <volume>,…,size=…`; a
+  string with `aio=` is fine, `tofu apply` resizes it online.
+  - Once per disk, so later resizes run online under OpenTofu: with the user's yes, write `aio=io_uring` into the
+    disk's config, the exact string from that config plus `,aio=io_uring` (the user, as root on the node:
+    `qm set <vmid> --scsi0 '<volume>,<the other options>,aio=io_uring'`; an apply that failed as above did the same).
+    On a running VM it is a pending change; it takes effect at the next shutdown and start or Proxmox reboot
+    (approval item, in the user's maintenance window), and `pending` then shows no `aio`. A resize in between leaves
+    the old `size=` in the pending entry: write the string again with the new size before the power cycle.
+  - Until then, resize online without OpenTofu: with the user's yes, the user runs `qm resize <vmid> scsi0 <N>G` as
+    root on the node (the same `PUT …/resize`, a `resize` task, no stop); then raise the entry's `size_gib` (root disk
+    `disk_gib`) to `<N>` so `tofu plan` shows no changes.
+  - Then grow the partition/filesystem in the guest (`growpart` + `resize2fs`/`xfs_growfs`, cloud-init does it on
+    next boot for root). On LVM find the PV by its volume group, `pvs --noheadings -o pv_name -S vg_name=<vg>`, never
+    by an sdX name (they change between boots), then `growpart` that disk and partition and `pvresize` it. From an
+    LVM template ("ISO builds" in templates.md) the PV grows at boot and the root LV doesn't:
+    `lvextend -r -L <size> <vg>/root` is a guest change.
 - Disk shrink: **impossible in place** → plan shows replace. Refuse unless the user
   explicitly wants a rebuild.
 - `replicate=` on disks: the provider always writes `replicate=1` and Packer's proxmox-iso `replicate=0`; VMs made
