@@ -442,6 +442,25 @@ class ProxmoxVmRebootTests(unittest.TestCase):
         main = (SCRIPTS.parent / "assets/repo-template/tofu/modules/proxmox-vm/main.tf").read_text()
         self.assertRegex(main, r"(?m)^  reboot_after_update = false$")
 
+    def test_upgrade_notes_follow_the_module_and_all_yml(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import hmlib
+        import upgrade_notes
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        run("init_repo.py", str(d), "--components", "proxmox,ansible", cwd=d)
+        notes = {n["id"]: n for n in upgrade_notes.all_notes()}
+        cfg = hmlib.load_config(d)
+        applies = lambda i: upgrade_notes._check(notes[i], cfg, d)[0]
+        main, all_yml = d / "tofu/modules/proxmox-vm/main.tf", d / "ansible/inventory/managed/group_vars/all.yml"
+        self.assertFalse(applies("tofu-vm-no-reboot-after-update"))
+        self.assertFalse(applies("ansible-admin-user"))
+        main.write_text(main.read_text().replace("  reboot_after_update = false\n", ""))
+        all_yml.write_text("".join(l for l in all_yml.read_text().splitlines(True)
+                                   if not l.startswith("homelab_admin_user:")))
+        self.assertTrue(applies("tofu-vm-no-reboot-after-update"))
+        self.assertTrue(applies("ansible-admin-user"))
+
 
 class UpgradeTests(unittest.TestCase):
     """Repos set up before 0.6.0 tracked homelab problems in ISSUES.md; --sync-managed migrates them."""
