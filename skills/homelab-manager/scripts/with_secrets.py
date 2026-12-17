@@ -59,7 +59,9 @@ def env_for(cfg: dict, name: str) -> tuple[dict, str]:
                    PROXMOX_URL=endpoint + "/api2/json", PROXMOX_USERNAME=token_id, PROXMOX_TOKEN=secret,
                    TF_VAR_proxmox_site=px["_site"], PKR_VAR_proxmox_site=px["_site"])
         if px.get("verify_tls", True) is False:
-            env.update(PROXMOX_VE_INSECURE="true", PROXMOX_INSECURE_SKIP_TLS_VERIFY="true")
+            # the Packer plugin reads no insecure env var: the templates' insecure_skip_tls_verify variable it is
+            env.update(PROXMOX_VE_INSECURE="true", PROXMOX_INSECURE_SKIP_TLS_VERIFY="true",
+                       PKR_VAR_insecure_skip_tls_verify="true")
     elif kind == "s3_credentials":
         if ":" not in value:
             raise hmlib.ConfigError(f"Keychain item for {name!r} must look like ACCESS_KEY_ID:SECRET_ACCESS_KEY.")

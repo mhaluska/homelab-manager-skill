@@ -153,6 +153,8 @@ class SitesTests(unittest.TestCase):  # issue 52
         self.assertNotIn("PROXMOX_VE_INSECURE", home)
         self.assertEqual(off["PROXMOX_URL"], "https://pve-off.example:8006/api2/json")
         self.assertEqual(off["PROXMOX_VE_INSECURE"], "true")
+        self.assertEqual(off["PKR_VAR_insecure_skip_tls_verify"], "true")   # Packer reads only its variable
+        self.assertNotIn("PKR_VAR_insecure_skip_tls_verify", home)
         self.assertEqual((home["TF_VAR_proxmox_site"], off["TF_VAR_proxmox_site"], off["PKR_VAR_proxmox_site"]),
                          ("home", "offsite", "offsite"))
         cfg["proxmox"] = {**cfg["proxmox"], "endpoint": "https://pve1.example:8006, https://pve2.example:8006"}
