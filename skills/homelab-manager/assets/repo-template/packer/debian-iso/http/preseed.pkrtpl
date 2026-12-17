@@ -77,7 +77,7 @@ d-i apt-setup/disable-cdrom-entries boolean true
 d-i apt-setup/non-free-firmware boolean true
 d-i apt-setup/services-select multiselect security, updates
 tasksel tasksel/first multiselect standard, ssh-server
-d-i pkgsel/include string sudo qemu-guest-agent cloud-init cloud-guest-utils python3 lvm2 xfsprogs netplan.io systemd-resolved
+d-i pkgsel/include string sudo qemu-guest-agent cloud-init cloud-guest-utils python3 lvm2 xfsprogs netplan.io
 d-i pkgsel/upgrade select full-upgrade
 popularity-contest popularity-contest/participate boolean false
 
@@ -90,6 +90,11 @@ d-i grub-installer/bootdev string /dev/sda
 ### - network via netplan/systemd-networkd (as in Debian's cloud images; cloud-init renders netplan on clones),
 ###   ifupdown removed, the static build address in 90-packer-build.yaml
 ### - cloud-init off during the build (no datasource yet)
+### systemd-resolved comes in here, after the boot loader, not via pkgsel/include: on Debian 12
+### (distros/debian12.pkrvars.hcl) its postinst links /target/etc/resolv.conf to the stub, which doesn't exist in
+### the installer, so in-target apt (grub-installer too) can't resolve the mirror any more. Nothing after it needs
+### DNS. isc-dhcp-client goes with dpkg -P || true: Debian 12's cloud-init depends on it (dpkg refuses, it stays),
+### Debian 13's doesn't (removed); apt-get purge would take cloud-init along on Debian 12.
 d-i preseed/late_command string \
   echo 'packer ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/99-packer-build; \
   chmod 440 /target/etc/sudoers.d/99-packer-build; \
@@ -98,8 +103,10 @@ d-i preseed/late_command string \
   mkdir -p /target/etc/netplan; \
   printf 'network:\n  version: 2\n  ethernets:\n    build0:\n      match:\n        name: "e*"\n      addresses: [${ip_cidr}]\n      routes:\n        - to: default\n          via: ${gateway}\n      nameservers:\n        addresses: [${dns}]\n' > /target/etc/netplan/90-packer-build.yaml; \
   chmod 600 /target/etc/netplan/90-packer-build.yaml; \
+  in-target apt-get -y install systemd-resolved; \
   in-target systemctl enable systemd-networkd systemd-resolved; \
-  in-target apt-get -y purge ifupdown isc-dhcp-client; \
+  in-target apt-get -y purge ifupdown; \
+  in-target dpkg -P isc-dhcp-client || true; \
   rm -f /target/etc/network/interfaces; \
   touch /target/etc/cloud/cloud-init.disabled
 
