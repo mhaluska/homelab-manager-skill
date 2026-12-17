@@ -1421,6 +1421,32 @@ class PluginVersionGuardTests(unittest.TestCase):  # GitHub issue #111
                 self.assertEqual(self.snapshot(), before, (mode, dry))
         self.assertEqual(run("init_repo.py", "--list-components", cwd=self.d).returncode, 0)
 
+    def test_config_set_refuses_but_allows_the_downgrade_path(self):   # GitHub issue #352
+        sys.path.insert(0, str(SCRIPTS))
+        import hmlib
+        mine = hmlib.plugin_version()
+        self.assertEqual(run("config_set.py", "upgrades.reviewed=99.0.0", cwd=self.d).returncode, 0)
+        cfg = Path(self.d, "homelab.yaml")
+        before = cfg.read_text()
+        for args in (["site.domain=lan"], ["site.domain=lan", "--dry-run"], ["--delete", "discovery"],
+                     ["upgrades.reviewed=" + mine, "site.domain=lan"]):
+            r = run("config_set.py", *args, cwd=self.d)
+            self.assertEqual(r.returncode, 3, (args, r.stderr))
+            self.assertIn("config_set.py is from homelab-manager", r.stderr)
+            self.assertIn("Nothing was written.", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(cfg.read_text(), before, args)
+        other = Path(self.d, "other.yaml")   # --file on another YAML file: no repo version to check
+        other.write_text("a: 1\n")
+        self.assertEqual(run("config_set.py", "--file", str(other), "a=2", cwd=self.d).returncode, 0)
+        r = run("config_set.py", "upgrades.reviewed=" + mine, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(yq(".upgrades.reviewed", cfg)), mine)
+        self.assertEqual(run("config_set.py", "site.domain=lan", cwd=self.d).returncode, 0)
+        r = run("init_repo.py", self.d, "--add-components", "monitoring", "--dry-run", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class MissingYqTests(unittest.TestCase):  # GitHub issue #119: no yq → a clean error before anything is written
     def setUp(self):
         sys.path.insert(0, str(SCRIPTS))
