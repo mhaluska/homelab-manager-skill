@@ -224,6 +224,11 @@ def reboot(pve: PVE, g: dict, timeout: int = REBOOT_TIMEOUT, grace: int = UNREAC
             except PveError as e:
                 agent_err = e
         if back and agent_ok:
+            try:   # GitHub issue #356: `up` is from when it came back; waiting for the agent takes longer
+                now_up = (pve.get(base(g) + "/status/current") or {}).get("uptime")
+                up = now_up if isinstance(now_up, (int, float)) and now_up >= up else up
+            except PveError:
+                pass
             return "rebooted", f"running again for {int(up)} s" + (", guest agent answers" if agent else "")
         now = clock()
         if now >= deadline and not (api_err and now < deadline + grace):

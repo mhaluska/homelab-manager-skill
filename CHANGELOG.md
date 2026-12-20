@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+A small fix for `pve_guest.py reboot`.
+
+### Fixed
+- **`pve_guest.py reboot` reports the real uptime.** After waiting for the guest agent, the success line showed the
+  uptime from the moment the guest came back (often "1 s"); it now reads it again before printing.
+  ([#356](https://github.com/mhaluska/homelab-manager-skill/issues/356))
+
 ## 0.88.3 — 2026-12-20
 
 Pending Proxmox changes can now be applied without root on the node, devices that don't answer keep their last

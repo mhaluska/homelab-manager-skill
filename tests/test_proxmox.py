@@ -881,6 +881,14 @@ class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
         self.assertNotIn("/lxc/901/agent", str(self.calls))                          # no agent in LXC
         self.assertFalse([c for c in self.calls if c[1].endswith(("/status/stop", "/status/shutdown"))])
 
+    def test_reboot_reports_uptime_after_the_agent_wait(self):
+        # GitHub issue #356: the uptime was the sample from when it came back, not when the agent answered
+        self.fake_reboot(agent_silent_reads=10)
+        rc, out = self.reboot("web01")
+        self.assertEqual(rc, 0, out)
+        up = int(out.split("running again for ")[1].split(" s")[0])
+        self.assertGreaterEqual(up, 10 * self.g.POLL - self.g.POLL, out)
+
     def test_reboot_leaves_a_stopped_guest_alone(self):
         self.fake_reboot(status="stopped")
         rc, out = self.reboot("web01")
