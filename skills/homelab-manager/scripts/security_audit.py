@@ -1923,7 +1923,9 @@ OLD_MARKERS = ("<!-- security_audit.py --refresh rewrites everything above this 
 DRAFT_SIGN = "Draft from `security_audit.py`"
 ADOPTED = "## Earlier report (kept by --adopt)"
 GENERATED = re.compile(r"^## (Since the audit of .*|High|Medium|Low|Info|Routers|Hosts|Proxmox|Accepted"
-                       r"|This Mac.*|Not checked|Still to check by hand)\s*$")
+                       r"|This Mac.*|Not checked|Still to check by hand"
+                       # GitHub issue #361: the appliance sections are generated too (else kept below the marker)
+                       + "".join("|" + re.escape(x[1]) for x in NAS_AUDITS) + r")\s*$")
 KEY_RE = re.compile(r"· `([^`]+)`\s*$")
 
 
@@ -1931,6 +1933,27 @@ def _bullet_id(line: str) -> str:
     """A generated bullet's identity across runs: its finding key, else its text (host lists change after fixes)."""
     m = KEY_RE.search(line)
     return m.group(1) if m else line.strip()
+
+
+def _drop_stale_appliance_copies(below: str) -> str:
+    """GitHub issue #361: before 0.88.4 every run copied the old appliance sections (`## TrueNAS`, …) below the
+    marker. Drop such a section there only when all of it is generated: its "From `script` (discovery/…" line and
+    finding bullets ending in "· `key`". One with anything else in it was edited by hand and stays."""
+    froms = {f"## {x[1]}": f"From `{x[2]}` (discovery/{x[0]};" for x in NAS_AUDITS}
+    sections = [[]]
+    for ln in below.split("\n"):
+        if ln.startswith("## "):
+            sections.append([])
+        sections[-1].append(ln)
+    out = []
+    for sec in sections:
+        head = sec[0] if sec and sec[0].startswith("## ") else None
+        body = [x for x in sec[1:] if x.strip()]
+        if head and head.rstrip() in froms and body and body[0].startswith(froms[head.rstrip()]) \
+                and all(x.startswith("- ") and KEY_RE.search(x) for x in body[1:]):
+            continue
+        out += sec
+    return "\n".join(out)
 
 
 def refresh_report(old: str, new: str) -> tuple[str, int]:
@@ -1980,7 +2003,7 @@ def refresh_report(old: str, new: str) -> tuple[str, int]:
     while out and not out[-1].strip():
         out.pop()
     tail = ([""] + ["## Kept from the earlier draft", ""] + orphans if orphans else []) + kept_sections
-    rest = below.strip("\n") if sep else ""
+    rest = _drop_stale_appliance_copies(below).strip("\n") if sep else ""
     text = "\n".join(out + ["", MARKER] + tail) .rstrip("\n") + "\n" + ("\n" + rest + "\n" if rest else "")
     kept = sum(len(attached[b]) for b in placed) + sum(1 for x in orphans + kept_sections + rest.splitlines()
                                                        if x.strip() and not x.startswith("- (no longer listed)"))

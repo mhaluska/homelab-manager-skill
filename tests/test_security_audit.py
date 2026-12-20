@@ -949,6 +949,29 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sa.refresh_report("# by hand\n", new)
 
+    def test_refresh_appliance_sections_stay_above_marker(self):  # GitHub issue #361
+        def section(file, label, script, finding):
+            return (f"## {label}\n\nFrom `{script}` (discovery/{file}; its own accept list `x`): not counted "
+                    f"above.\n\n- high: {finding} — dev1 · `k-{file}`\n\n")
+        head = "# Security audit — home — 2026-12-01\n\nDraft from `security_audit.py`: x.\n\n"
+        old_secs = "".join(section(f, lab, scr, "not-inspected") for f, lab, scr, *_ in sa.NAS_AUDITS)
+        new_secs = "".join(section(f, lab, scr, "current") for f, lab, scr, *_ in sa.NAS_AUDITS)
+        hand_edited = section("truenas.json", "TrueNAS", "truenas_api.py audit", "kept") + "checked by hand\n\n"
+        stale = section("synology.json", "Synology NAS", "synology_api.py audit", "old")   # left by an older run
+        old = (head + old_secs + sa.MARKER + "\n\n" + stale + "## Follow-up 2026-12-01\n\nnotes\n\n" + hand_edited)
+        new = head + new_secs + sa.MARKER + "\n"
+        text, kept = sa.refresh_report(old, new)
+        above, below = text.split(sa.MARKER)
+        for _, label, *_ in sa.NAS_AUDITS:
+            self.assertIn(f"## {label}\n", above)
+        self.assertNotIn("not-inspected", text)
+        self.assertNotIn("- high: old", text)                          # the stale generated copy is gone
+        self.assertIn("## Follow-up 2026-12-01\n\nnotes", below)
+        self.assertIn("- high: kept — dev1", below)                    # edited by hand: stays
+        self.assertIn("checked by hand", below)
+        self.assertEqual(kept, 2 + 4)
+        self.assertEqual(sa.refresh_report(text, new)[0], text)
+
     def test_accept_patterns(self):  # GitHub issue #222
         h = sa.hmlib
         acc = h.accept_keys(["SUDO-nopasswd-*", "smb-guest-*", "*", "*-pi", "cloudflared-20??.*", "x"])
