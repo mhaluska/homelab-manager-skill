@@ -34,7 +34,6 @@ import concurrent.futures as cf
 import datetime as dt
 import ipaddress
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -142,38 +141,8 @@ def ssh_command(ip: str, user: str | None, port: int, timeout: int, known_hosts:
                                   "-o", "GlobalKnownHostsFile=/dev/null"])
 
 
-NO_KEY_HINT = "ssh-add --apple-use-keychain ~/.ssh/<key>"
-
-
-def agent_has_keys(sock: str | None) -> bool:
-    """`ssh-add -l` lists an identity in the agent at sock (None: $SSH_AUTH_SOCK)."""
-    if sock is not None and not sock:
-        return False
-    env = {**os.environ, **({"SSH_AUTH_SOCK": sock} if sock else {})}
-    try:
-        r = subprocess.run([shutil.which("ssh-add") or "/usr/bin/ssh-add", "-l"], capture_output=True, text=True,
-                           timeout=10, env=env)
-    except (OSError, subprocess.TimeoutExpired):
-        return True    # can't tell: don't claim there is no key
-    return r.returncode == 0
-
-
-def has_key(ip: str, user: str | None, port: int, agents: dict) -> bool:
-    """ssh would have a key to offer ip: the agent its config names (IdentityAgent, else $SSH_AUTH_SOCK) holds
-    one, or an identity file it would try exists on disk (GitHub issue #122). `ssh -G` only reads the config."""
-    opts = hmlib.ssh_config(ip, port, user)
-    if opts is None:
-        return True
-    agent = (opts.get("identityagent") or [""])[0]
-    sock = None if agent in ("", "SSH_AUTH_SOCK") else ("" if agent == "none" else
-                                                          os.path.expanduser(agent.strip('"')))
-    if sock not in agents:
-        agents[sock] = agent_has_keys(sock)
-    if agents[sock]:
-        return True
-    home = os.path.expanduser("~")
-    return any(Path(os.path.expanduser(f.strip('"').replace("%d", home))).is_file()
-               for f in opts.get("identityfile") or [])
+NO_KEY_HINT = hmlib.SSH_NO_KEY_HINT
+has_key = hmlib.has_key
 
 
 def ssh_error(rc: int, err: str, no_key: bool = False) -> str:

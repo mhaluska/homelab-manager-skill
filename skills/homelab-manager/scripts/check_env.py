@@ -81,14 +81,79 @@ def check_tools(cfg=None):
     return out
 
 
-def check_ssh_agent():
-    if not os.environ.get("SSH_AUTH_SOCK"):
-        return [{"check": "ssh-agent", "ok": False, "detail": "SSH_AUTH_SOCK not set — no agent in this session"}]
-    rc, so, _ = run(["ssh-add", "-l"])
-    if rc == 0:
-        keys = [l.split()[-1] if l.strip() else "" for l in so.strip().splitlines()]
+AGENT_STATE = {"unset": "SSH_AUTH_SOCK not set — no agent in this session",
+               "unreachable": "no ssh-agent reachable at SSH_AUTH_SOCK",
+               "empty": "agent running but no keys loaded",
+               "unknown": "ssh-add -l could not run"}
+NON_SSH_CONNECTIONS = {"local", "ansible.builtin.local", "winrm", "ansible.builtin.winrm", "psrp", "ansible.builtin.psrp",
+                       "httpapi", "ansible.netcommon.httpapi"}
+
+
+def ssh_targets(inventory: dict | None) -> list[tuple[str, str, str | None, int | None, str | None]]:
+    """(name, address, user, port, ansible_ssh_private_key_file) of the managed hosts Ansible reaches over SSH;
+    Jinja-templated values are left to ssh's config."""
+    hv = ((inventory or {}).get("_meta") or {}).get("hostvars") or {}
+    out = []
+
+    def plain(v):
+        return str(v) if v not in (None, "") and "{{" not in str(v) and "{%" not in str(v) else None
+    for name, v in sorted(hv.items()):
+        v = v or {}
+        if str(v.get("ansible_connection") or "") in NON_SSH_CONNECTIONS:
+            continue
+        port = plain(v.get("ansible_port") or v.get("ansible_ssh_port"))
+        out.append((name, plain(v.get("ansible_host")) or name, plain(v.get("ansible_user") or v.get("ansible_ssh_user")),
+                    int(port) if port and port.isdigit() else None,
+                    plain(v.get("ansible_ssh_private_key_file") or v.get("ansible_private_key_file"))))
+    return out
+
+
+def check_ssh_agent(cfg=None, inventory: dict | None = None):
+    """The SSH key Ansible and the scripts log in with (GitHub issue #359). Agent with keys: OK. Otherwise what ssh
+    would use for each managed host, read from its config (`ssh -G`, no connection): an identity file there works as
+    well when its passphrase is in the keychain (UseKeychain), which can't be read offline, so that is a warning;
+    no key for any host is a failure."""
+    state, keys = hmlib.ssh_agent_keys()
+    if state == "keys":
         return [{"check": "ssh-agent", "ok": True, "detail": f"{len(keys)} key(s) loaded: {', '.join(keys)}"}]
-    return [{"check": "ssh-agent", "ok": False, "detail": "agent running but no keys loaded (ssh-add --apple-use-keychain ~/.ssh/<key>)"}]
+    agent = AGENT_STATE[state]
+    hint = f"load a key ({hmlib.SSH_NO_KEY_HINT}) or set IdentityFile with UseKeychain yes in ~/.ssh/config"
+    if inventory is None and cfg:
+        inventory = managed_inventory(cfg)
+    targets = ssh_targets(inventory)
+    if not targets:
+        return [{"check": "ssh-agent", "ok": None,
+                 "detail": f"{agent}; no managed hosts to read ssh's config for, so keys from ~/.ssh/config were not "
+                           f"checked — {hint}"}]
+    agents: dict = {}
+    files, via_agent, keyless, unknown = set(), set(), [], []
+    for name, host, user, port, keyfile in targets:
+        if keyfile and Path(os.path.expanduser(keyfile)).is_file():
+            files.add(os.path.expanduser(keyfile))
+            continue
+        kind, where = hmlib.ssh_key_source(host, user, port, agents)
+        if kind == "file":
+            files.add(where)
+        elif kind == "agent":
+            via_agent.add(where or "SSH_AUTH_SOCK")
+        elif kind == "none":
+            keyless.append(name)
+        else:
+            unknown.append(name)
+    if not files and not via_agent:
+        if not keyless:
+            return [{"check": "ssh-agent", "ok": None,
+                     "detail": f"{agent}; ssh's config could not be read for the managed hosts: not checked — {hint}"}]
+        return [{"check": "ssh-agent", "ok": False,
+                 "detail": f"{agent}, and no managed host has an identity file ssh would use — {hint}"}]
+    used = sorted(files) + [f"the agent at {a}" for a in sorted(via_agent)]
+    detail = (f"{agent}; ssh uses {', '.join(used)} from ~/.ssh/config"
+              + (" — for unattended runs its passphrase must be in the keychain (UseKeychain yes)" if files else "")
+              + "; read from the config, not tested")
+    if keyless:
+        detail += (f". No key for {len(keyless)} host(s): {', '.join(keyless[:5])}{', …' if len(keyless) > 5 else ''}"
+                   f" — {hint}")
+    return [{"check": "ssh-agent", "ok": None, "detail": detail}]
 
 
 def check_gh():
@@ -1107,7 +1172,7 @@ def main(argv):
             return 2
         return store_secret(argv[i + 1])
     cfg_results, cfg = check_config_and_secrets()
-    results = check_tools(cfg) + check_ssh_agent() + check_gh() + check_keychain_unlocked() + check_local_network(cfg)
+    results = check_tools(cfg) + check_ssh_agent(cfg) + check_gh() + check_keychain_unlocked() + check_local_network(cfg)
     if "--keychain" in argv:
         results += check_keychain_selftest()
     results += (cfg_results + check_proxmox_tls(cfg) + check_token_expiry(cfg) + check_token_privileges(cfg)

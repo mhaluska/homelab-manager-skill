@@ -29,7 +29,7 @@ Run everything from the repository root, playbooks too: `ansible-playbook ansibl
    is for replies, questions, docs and reports you write, commit messages and new code comments.
    Identifiers, scaffolded files, script output and skill issues (§6) stay English.
 5. **Check the environment** when it's the first operation of the session or something failed:
-   `python3 $HM/scripts/check_env.py` (tools, SSH agent, gh, keychain, secrets, Proxmox token rights).
+   `python3 $HM/scripts/check_env.py` (tools, SSH key, gh, keychain, secrets, Proxmox token rights).
 6. **Updates.** A session-start hook checks daily; if the context says a release is available, tell the user once
    (version; they can say "update the skill"). "New version?" → `$HM/../../hooks/update_check.py --force`. "Update
    the skill" → `claude plugin marketplace update homelab-manager-skill`, then `claude plugin update
@@ -144,7 +144,7 @@ Never reboot more than one node of the same cluster (Proxmox, Kubernetes, databa
 - Use the **read-only** token (`proxmox-ro`) for discovery; `proxmox-rw` only for changes (another site: its own tokens).
 - Don't echo, print, write to files or pass secrets as arguments. If one appears in output, stop, tell the user and
   recommend rotating it.
-- SSH uses the agent (`ssh-add -L` for public keys). Private keys are never read.
+- SSH uses the agent (`ssh-add -L`) or an `~/.ssh/config` `IdentityFile` with its passphrase in the keychain (works too).
 
 ## 6. Problems: homelab in reports, skill problems and ideas in skill_issues.md
 
