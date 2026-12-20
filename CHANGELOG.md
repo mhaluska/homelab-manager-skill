@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Pending Proxmox changes can now be applied without root on the node, devices that don't answer keep their last
+findings, and two checks stop failing on a stock Mac.
+
+### New
+- **Apply pending Proxmox changes with a reboot through the API.** `pve_guest.py pending` shows what the next
+  Proxmox start changes and marks disks that only gain `aio=io_uring`; `pve_guest.py set-aio` adds that option to
+  disks that lack it (a dry run unless `--apply`); `pve_guest.py reboot` reboots guests one at a time and waits until
+  each is back with nothing pending, also when the guest is on the path to Proxmox. Root `qm set` on the node is no
+  longer needed for the one-time step after 0.88.2. ([#356](https://github.com/mhaluska/homelab-manager-skill/issues/356))
+
+### Fixed
+- **`routeros_audit.py` runs again on the Mac's built-in Python.** One line used syntax only Python 3.12 and newer
+  accept, so the script didn't start with macOS's `/usr/bin/python3` (3.9). The tests and CI now compile every
+  script with that Python. ([#357](https://github.com/mhaluska/homelab-manager-skill/issues/357))
+- **A NAS, router or firewall that doesn't answer keeps its last findings.** TrueNAS, Synology, RouterOS and
+  OPNsense audits now keep the last good audit's findings next to `not-inspected`, and the security audit and
+  OVERVIEW.md say "not reachable since <date>; findings as of <date>". Once the device answers again, the old
+  "not read" error goes away, and an unreachable OPNsense no longer looks clean. ([#358](https://github.com/mhaluska/homelab-manager-skill/issues/358))
+- **`check_env.py` no longer fails when your SSH key comes from `~/.ssh/config`.** An empty ssh-agent is now a
+  warning when ssh's config gives your managed hosts an `IdentityFile` that exists; unattended runs need its
+  passphrase in the keychain (`UseKeychain yes`). The row also tells "no agent reachable" apart from "agent has no
+  keys". ([#359](https://github.com/mhaluska/homelab-manager-skill/issues/359))
+
 ## 0.88.2 — 2026-12-17
 
 Growing a VM disk no longer stops the VM, Debian 12 templates build again from the ISO, and new VMs get your admin
