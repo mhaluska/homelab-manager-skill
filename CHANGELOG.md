@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.88.3 — 2026-12-20
 
 Pending Proxmox changes can now be applied without root on the node, devices that don't answer keep their last
 findings, and two checks stop failing on a stock Mac.
