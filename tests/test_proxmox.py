@@ -940,6 +940,57 @@ class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
         self.assertIn("Not rebooted: 901 dns", out)
         self.assertLessEqual(self.now[0], 1000 + 300 + self.g.UNREACHABLE_GRACE + self.g.POLL)
 
+    def test_set_aio_dry_run_and_apply(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK},
+                             {"key": "scsi1", "value": "local-lvm:vm-101-disk-1,aio=native,size=8G"},
+                             {"key": "virtio2", "value": "local-lvm:vm-101-disk-2,size=4G",
+                              "pending": "local-lvm:vm-101-disk-2,size=4G,cache=writeback"},
+                             {"key": "ide2", "value": "none,media=cdrom"},
+                             {"key": "sata0", "value": "local:iso/x.iso,media=cdrom"},
+                             {"key": "efidisk0", "value": "local-lvm:vm-101-disk-3,size=4M"},
+                             {"key": "net0", "value": "virtio=AA,bridge=vmbr0"}]
+        gs = self.guests("web01", "dns")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs), 0)
+        text = out.getvalue()
+        self.assertIn(f"  scsi0: {self.DISK} → {self.DISK},aio=io_uring", text)
+        self.assertIn("  virtio2: local-lvm:vm-101-disk-2,size=4G,cache=writeback → "
+                      "local-lvm:vm-101-disk-2,size=4G,cache=writeback,aio=io_uring", text)   # keeps the pending one
+        for skipped in ("scsi1", "ide2", "sata0", "efidisk0", "net0"):
+            self.assertNotIn(skipped + ":", text)
+        self.assertIn("901 dns: a container (no aio=), skipped", text)
+        self.assertIn("Dry run, nothing written", text)
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])                  # dry run writes nothing
+        self.answers["/tasks/UPID:pve1:cfg/status"] = {"status": "stopped", "exitstatus": "OK"}
+        self.answers["/qemu/101/config"] = lambda method, params: "UPID:pve1:cfg" if method == "POST" else {}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs, apply=True, sleep=lambda _: None), 0)
+        writes = [c for c in self.calls if c[0] != "GET"]
+        self.assertEqual(writes, [("POST", "/nodes/pve1/qemu/101/config", {
+            "scsi0": self.DISK + ",aio=io_uring",
+            "virtio2": "local-lvm:vm-101-disk-2,size=4G,cache=writeback,aio=io_uring"})])
+        self.assertIn("101 web01: written (scsi0, virtio2)", out.getvalue())
+        self.assertIn("`pve_guest.py pending 101`", out.getvalue())
+        self.assertIn("`pve_guest.py reboot 101`", out.getvalue())
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"}]
+        n = len(self.calls)                                                         # already pending: nothing to do
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs[:1], apply=True), 0)
+        self.assertIn("every disk has aio=", out.getvalue())
+        self.assertFalse([c for c in self.calls[n:] if c[0] != "GET"])
+
+    def test_set_aio_apply_stops_at_a_failure(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK}]
+        self.answers["/tasks/UPID:pve1:cfg/status"] = {"status": "stopped", "exitstatus": "storage is locked"}
+        self.answers["/qemu/101/config"] = lambda method, params: "UPID:pve1:cfg"
+        self.answers["/qemu/102/pending"] = [{"key": "virtio0", "value": "local-lvm:vm-102-disk-0,size=8G"}]
+        gs = self.guests("web01") + [{"type": "qemu", "vmid": 102, "name": "db01", "node": "pve1"}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs, apply=True, sleep=lambda _: None), 1)
+        self.assertIn("101 web01: not written: set aio 101 web01 failed: storage is locked", out.getvalue())
+        self.assertIn("Not written: 102 db01", out.getvalue())
+        self.assertNotIn("/qemu/102/config", str(self.calls))
+
 
 class LxdSnapshotTests(unittest.TestCase):  # issue 44
     def setUp(self):

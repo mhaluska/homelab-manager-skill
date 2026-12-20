@@ -8,6 +8,7 @@
     pve_guest.py shutdown <guest…> [--timeout 180]   # provisioning token; the guard asks
     pve_guest.py stop <guest…>                       # provisioning token; the guard asks
     pve_guest.py reboot <guest…> [--timeout 600]     # provisioning token; the guard asks
+    pve_guest.py set-aio [<guest…>|--all] [--apply]  # read-only token; --apply: provisioning token, the guard asks
 
 <guest> is a VMID or a guest name from the cluster. `start` only starts guests that are stopped (a running one
 is left alone), waits for the Proxmox task and until the guest reports running, and prints the final status.
@@ -27,6 +28,11 @@ when the VM has the guest agent enabled, the agent answering. It stops at the fi
 ones not rebooted; a guest that is not running is reported and left alone. The task runs on the node, so a guest on
 the path to the Proxmox API may cut this Mac off for a while: failed reads are retried, past the timeout for up to
 another 300 s, before it gives up naming the task to check in Proxmox.
+`set-aio` lists each VM disk (scsi/virtio/sata/ide, no CD-ROM) whose config has no `aio=`, as its exact string and
+the string with `,aio=io_uring` added (io_uring is Proxmox's default, which it leaves out of the config; the bpg
+provider then sees an aio change on every disk change and can't resize such a disk online). --apply writes those
+strings through the API: on a running VM a pending change, applied by the next `reboot` (check with `pending`).
+Disks that already have `aio=` are skipped; containers have none.
 --site NAME: a guest of another site's Proxmox (sites: in homelab.yaml), with that site's tokens. Without it, a
 guest that is an inventory host takes its site from the inventory, like pve_snapshot.py (GitHub issue #197).
 """
@@ -233,8 +239,65 @@ def reboot(pve: PVE, g: dict, timeout: int = REBOOT_TIMEOUT, grace: int = UNREAC
         sleep(POLL)
 
 
+def aio_disks(pve: PVE, g: dict) -> list[tuple[str, str, str]]:
+    """A VM's disks without aio=: [(key, its exact string, that string plus ,aio=io_uring)]. The string is the
+    pending one when the disk already has a pending change (so writing it keeps that change)."""
+    if g["type"] != "qemu":
+        return []
+    out = []
+    for e in pve.get(base(g) + "/pending") or []:
+        key = str(e.get("key") or "")
+        if not DISK_RE.fullmatch(key) or e.get("delete"):
+            continue
+        s = str(e["pending"] if e.get("pending") is not None else e.get("value") or "")
+        parts = _parts(s)
+        if not parts or "media=cdrom" in parts or any(p.startswith("aio=") for p in parts):
+            continue
+        out.append((key, s, f"{s},{AIO}"))
+    return sorted(out)
+
+
+def set_aio(pve: PVE, guests: list[dict], apply: bool = False, sleep=time.sleep) -> int:
+    """Dry run: what would be written. apply: write it, one guest at a time; stops at the first failure."""
+    todo = [(g, aio_disks(pve, g)) for g in guests]
+    for g, disks in todo:
+        if g["type"] != "qemu":
+            print(f"{label(g)}: a container (no aio=), skipped")
+        elif not disks:
+            print(f"{label(g)}: every disk has aio= (nothing to do)")
+        else:
+            print(f"{label(g)}:")
+            for key, cur, new in disks:
+                print(f"  {key}: {cur} → {new}")
+    changing = [(g, d) for g, d in todo if d]
+    if not changing:
+        return 0
+    names = " ".join(str(g["vmid"]) for g, _ in changing)
+    if not apply:
+        print(f"\nDry run, nothing written. With the user's yes: `pve_guest.py set-aio {names} --apply`.")
+        return 0
+    done = []
+    for i, (g, disks) in enumerate(changing):
+        try:
+            upid = pve.write("POST", base(g) + "/config", **{k: new for k, _, new in disks})
+            if upid:
+                wait(pve, g["node"], upid, f"set aio {label(g)}", sleep=sleep)
+        except SystemExit as e:   # PveError, or the config task failed
+            print(f"{label(g)}: not written: {e}")
+            rest = [label(r) for r, _ in changing[i + 1:]]
+            if rest:
+                print("Not written: " + ", ".join(rest))
+            return 1
+        done.append(g)
+        print(f"{label(g)}: written ({', '.join(k for k, _, _ in disks)})")
+    names = " ".join(str(g["vmid"]) for g in done)
+    print(f"\nOn a running VM these wait for the next Proxmox start: `pve_guest.py pending {names}` shows them as aio "
+          f"only, `pve_guest.py reboot {names}` applies them (the user's yes, in their maintenance window).")
+    return 0
+
+
 READ_ACTIONS = ("status", "pending")
-ALL_ACTIONS = ("pending",)
+ALL_ACTIONS = ("pending", "set-aio")
 
 
 def reboot_all(pve: PVE, guests: list[dict], timeout: int = REBOOT_TIMEOUT, **kw) -> int:
@@ -256,36 +319,47 @@ def reboot_all(pve: PVE, guests: list[dict], timeout: int = REBOOT_TIMEOUT, **kw
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["status", "pending", "start", "shutdown", "stop", "reboot"])
+    ap.add_argument("action", choices=["status", "pending", "start", "shutdown", "stop", "reboot",
+                                          "set-aio"])
     ap.add_argument("guests", nargs="*")
-    ap.add_argument("--all", action="store_true", help="pending: every guest of the cluster")
+    ap.add_argument("--all", action="store_true", help="pending, set-aio: every guest (VM) of the cluster")
+    ap.add_argument("--apply", action="store_true", help="set-aio: write the strings (else a dry run)")
     ap.add_argument("--json", action="store_true", help="status, pending: print JSON")
     ap.add_argument("--timeout", type=int, help="start: seconds to wait for running (default 120); "
                                                 "shutdown: seconds the guest gets to shut down (default 180); "
-                                                f"reboot: seconds for each guest to come back (default {REBOOT_TIMEOUT})")
+                                                "reboot: seconds for each guest to come back "
+                                                f"(default {REBOOT_TIMEOUT})")
     ap.add_argument("--site", help="the site whose Proxmox holds the guests (default: from the inventory, else the "
                                    "default site)")
     a = ap.parse_args()
     if a.all and (a.guests or a.action not in ALL_ACTIONS):
         ap.error(f"--all goes with {' or '.join(ALL_ACTIONS)} and no guests")
+    if a.apply and a.action != "set-aio":
+        ap.error("--apply goes with set-aio")
     if not a.all and not a.guests:
         ap.error("name the guests (VMIDs or names)" + (" or --all" if a.action in ALL_ACTIONS else ""))
     try:
         cfg = hmlib.load_config()
         site = a.site or hmlib.infer_site(cfg, a.guests, prog="pve_guest")
         px = hmlib.proxmox_site(cfg, site)
-        secret = hmlib.proxmox_token_name(px, "read_only" if a.action in READ_ACTIONS else "provisioning")
+        read = a.action in READ_ACTIONS or (a.action == "set-aio" and not a.apply)
+        secret = hmlib.proxmox_token_name(px, "read_only" if read else "provisioning")
         pve = PVE(hmlib.pick_endpoint(px), hmlib.read_secret(cfg, secret), hmlib.proxmox_ssl_context(cfg, px))
     except hmlib.ConfigError as e:
         print(f"pve_guest: {e}", file=sys.stderr)
         return 3
-    guests = all_guests(pve) if a.all else find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
+    if a.all:
+        guests = all_guests(pve, ("qemu",) if a.action == "set-aio" else ("qemu", "lxc"))
+    else:
+        guests = find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
     if a.action == "status":
         res = {w: status(pve, g) for w, g in zip(a.guests, guests)}
         print(json.dumps(res, indent=2) if a.json else "\n".join(f"{w}: {s}" for w, s in res.items()))
         return 0
     if a.action == "pending":
         return show_pending(pve, guests, a.json)
+    if a.action == "set-aio":
+        return set_aio(pve, guests, a.apply)
     if a.action == "reboot":
         return reboot_all(pve, guests, a.timeout or REBOOT_TIMEOUT)
     rc = 0
