@@ -73,6 +73,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hmlib  # noqa: E402
+import naslib  # noqa: E402
 from hmlib import clean  # noqa: E402
 
 # section → (command, terse list?) — print only
@@ -606,6 +607,30 @@ def device_findings(dev: dict, accepted: set | frozenset = frozenset(), today: d
     return out
 
 
+def current_findings(dev: dict, accepted: set | frozenset = frozenset(), today: dt.date | None = None,
+                     min_free: float = MIN_FREE_FLASH, fleet: dict | None = None,
+                     groups: dict[str, str] | None = None) -> list[dict]:
+    """device_findings of a device that answered; one that didn't keeps the findings of its last audit next to
+    `not-inspected` (GitHub issue #358)."""
+    if not dev.get("reachable"):
+        return naslib.stale_findings(dev, accepted, (dev.get("errors") or {}).get("resource"))
+    return device_findings(dev, accepted, today, min_free, fleet, groups)
+
+
+def stale_device(old: dict | None, dev: dict, now: str, accepted: set | frozenset = frozenset()) -> dict:
+    """The routeros.json record of a device that didn't answer: its last record (data, findings, collected_at) with
+    error, last_error, last_attempt_at and stale_since (the first failure), so one failed run doesn't drop what the
+    last audit found (GitHub issue #358). The next good read replaces the whole record."""
+    err = str((dev.get("errors") or {}).get("resource") or "not reachable")
+    old = old if isinstance(old, dict) else {}
+    rec = naslib.stale_record(old, {"host": dev["host"], "user": dev.get("user")}, err, now, accepted)
+    for k in ("unread", "audited_at"):   # not kept for routers
+        if k not in old:
+            rec.pop(k, None)
+    rec.update(reachable=False, errors={**(old.get("errors") or {}), "resource": err})
+    return rec
+
+
 def accept_lists(hosts: dict) -> dict[str, set[str]]:
     """{device address: finding keys accepted} from the routeros_audit_accept host/group var (GitHub issue #138):
     a list of keys (or one key), matched exactly, case-insensitive; keyed by ansible_host like the audit's devices."""
@@ -1042,7 +1067,7 @@ def report(devs: list[dict], today: dt.date | None = None, names: dict[str, str]
     per = {}
     devs = sorted(devs, key=lambda d: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", d["host"])])
     for d in devs:
-        f = sorted(device_findings(d, accepts.get(d["host"], set()), today, min_free, fleet, groups.get(d["host"])),
+        f = sorted(current_findings(d, accepts.get(d["host"], set()), today, min_free, fleet, groups.get(d["host"])),
                    key=lambda x: order[x["severity"]])
         per[d["host"]] = f
         res, rb = d.get("resource") or {}, d.get("routerboard") or {}
@@ -1363,7 +1388,7 @@ def recompute(root: Path, min_free: float, no_write: bool) -> int:
         d.setdefault("host", host)
     fleet = fleet_context(devs.values())
     for host, d in devs.items():
-        d["findings"] = device_findings(d, accepts.get(host, set()), None, min_free, fleet, groups.get(host))
+        d["findings"] = current_findings(d, accepts.get(host, set()), None, min_free, fleet, groups.get(host))
     if not no_write:
         hmlib.atomic_write(f, json.dumps(db, indent=2, sort_keys=True) + "\n")
         print(f"Recomputed the findings in {f.relative_to(root)}", file=sys.stderr)
@@ -1446,8 +1471,11 @@ def main():
         stored = read_db(root / "discovery" / "routeros.json").get("devices") or {}
     except hmlib.ConfigError:
         stored = {}
+    # a device that didn't answer keeps its last record and findings, marked stale (GitHub issue #358)
+    audited = [d if d.get("reachable") else stale_device(stored.get(d["host"]), d, now, accepts.get(d["host"], set()))
+               for d in devs]
     pool = {h: {**d, "host": h} for h, d in stored.items() if isinstance(d, dict)}
-    pool.update({d["host"]: d for d in devs})
+    pool.update({d["host"]: d for d in audited})
     fleet = fleet_context(pool.values())
     if not a.no_write and not a.leases_only:
         f = root / "discovery" / "routeros.json"
@@ -1456,6 +1484,10 @@ def main():
             db = read_db(f)
             db.setdefault("devices", {})
             for d in devs:
+                if not d.get("reachable"):
+                    rec = stale_device(db["devices"].get(d["host"]), d, now, accepts.get(d["host"], set()))
+                    db["devices"][d["host"]] = {**rec, "site": site_of.get(d["host"]) or rec.get("site")}
+                    continue
                 kept = {k: v for k, v in d.items() if k not in LEASE_COMMANDS}   # volatile, only for --leases
                 kept["errors"] = {k: v for k, v in (d.get("errors") or {}).items() if k not in LEASE_COMMANDS}
                 db["devices"][d["host"]] = {**kept, "site": site_of.get(d["host"]),
@@ -1468,7 +1500,7 @@ def main():
             hmlib.atomic_write(f, json.dumps(db, indent=2, sort_keys=True) + "\n")
         print(f"Merged into {f.relative_to(root)}", file=sys.stderr)
     if not a.leases_only:
-        sys.stdout.write(report(devs, names=inventory_names(root, inventory), min_free=min_free, accepts=accepts,
+        sys.stdout.write(report(audited, names=inventory_names(root, inventory), min_free=min_free, accepts=accepts,
                                 fleet=fleet, groups=groups))
     if a.leases:
         filled, named = fill_macs(cfg, devs, not a.no_write, nets)
