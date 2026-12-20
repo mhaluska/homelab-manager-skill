@@ -712,6 +712,39 @@ class CommandTests(CommandBase):
         self.assertEqual(rc, hmlib.UNREACHABLE)
         self.assertIn("System: Status", out)
 
+    def test_unreachable_keeps_the_last_findings_until_recovered(self):   # GitHub issue #358
+        path = self.root / "discovery" / "opnsense.json"
+        fw = lambda: json.loads(path.read_text())["firewalls"]["fw1"]
+        rc, _, _ = self.run_cmd(audit_routes, "audit", "fw1")
+        self.assertEqual(rc, 0)
+        good = fw()
+        keys = {f["key"] for f in good["findings"]}
+        self.assertTrue(keys)
+        down = o.ApiError("not reachable (connection refused)")
+        rc, out, _ = self.run_cmd(lambda: {k: down for k in audit_routes()}, "audit", "fw1")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        d = fw()
+        self.assertEqual({f["key"] for f in d["findings"]}, keys | {"not-inspected"})   # not an empty list
+        self.assertEqual((d["audited_at"], d["firmware"], d["role"]), (good["audited_at"], good["firmware"], good["role"]))
+        self.assertIn("connection refused", d["last_error"])
+        note = f"not reachable since {d['stale_since'][:10]}; findings as of {good['audited_at'][:10]}"
+        self.assertIn(note, out)
+        import overview
+        self.assertTrue(overview.opnsense_state(d).startswith(note))
+        rc, _, _ = self.run_cmd(audit_routes, "audit", "fw1")    # back: the marks of the failure go
+        self.assertEqual(rc, 0)
+        d = fw()
+        self.assertFalse({"error", "last_error", "last_attempt_at", "stale_since"} & set(d))
+        self.assertEqual({f["key"] for f in d["findings"]}, keys)
+
+    def test_unreachable_without_a_record_before(self):   # GitHub issue #358: not-inspected, not no findings
+        down = o.ApiError("not reachable (connection refused)")
+        rc, out, _ = self.run_cmd(lambda: {k: down for k in audit_routes()}, "audit", "fw1")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        d = json.loads((self.root / "discovery" / "opnsense.json").read_text())["firewalls"]["fw1"]
+        self.assertEqual([f["key"] for f in d["findings"]], ["not-inspected"])
+        self.assertIn("- high: not inspected: ", out)
+
     def test_audit_prints_the_missing_privileges_and_where_to_add_them(self):
         """#243 part 4: print the exact privileges and the UI path; nothing changes the API users."""
         routes = audit_routes()

@@ -397,6 +397,62 @@ class CommandTests(unittest.TestCase):
         self.assertIn("`not-inspected`", out)
         self.assertFalse((self.root / "discovery").exists())
 
+    def test_unreachable_keeps_the_last_findings_until_recovered(self):   # GitHub issue #358
+        path = self.root / "discovery" / "truenas.json"
+        dev = lambda: json.loads(path.read_text())["devices"]["nas1"]
+        self.run_cmd("audit")
+        good = dev()
+        keys = {f["key"] for f in good["findings"]}
+        self.fake.key = "something else"
+        rc, out, _ = self.run_cmd("audit")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        d = dev()
+        self.assertEqual({f["key"] for f in d["findings"]}, keys | {"not-inspected"})
+        self.assertEqual((d["audited_at"], d["collected_at"], d["pools"]),
+                         (good["audited_at"], good["collected_at"], good["pools"]))
+        self.assertTrue(next(f for f in d["findings"] if f["key"] == "ssh-enabled").get("accepted"))
+        self.assertEqual(d["error"], d["last_error"])
+        self.assertEqual(d["stale_since"], d["last_attempt_at"])
+        note = f"not reachable since {d['stale_since'][:10]}; findings as of {good['audited_at'][:10]}"
+        self.assertIn(note, next(f for f in d["findings"] if f["key"] == "not-inspected")["text"])
+        self.assertIn(note, out)
+        self.assertIn("boot-on-usb", out)                       # the last findings are in the report
+        doc = json.loads(path.read_text())                      # a later failure keeps the first one's date
+        doc["devices"]["nas1"]["stale_since"] = "2027-01-10T08:00:00+00:00"
+        path.write_text(json.dumps(doc))
+        self.run_cmd("audit")
+        self.assertEqual(dev()["stale_since"], "2027-01-10T08:00:00+00:00")
+        self.assertEqual(sum(1 for f in dev()["findings"] if f["key"] == "not-inspected"), 1)
+        self.hosts["nas1"]["truenas_audit_accept"] = ["ui-http-allowed"]
+        rc, out, _ = self.run_cmd("recompute")                  # stale: the last findings stay, accepts again
+        self.assertEqual(rc, 0)
+        d = dev()
+        self.assertEqual({f["key"] for f in d["findings"]}, keys | {"not-inspected"})
+        self.assertEqual([f["key"] for f in d["findings"] if f.get("accepted")], ["ui-http-allowed"])
+        self.assertIn("not reachable since 2027-01-10", out)
+        self.fake.key = KEY                                     # back: the marks of the failure go
+        rc, _, _ = self.run_cmd("audit")
+        self.assertEqual(rc, 0)
+        d = dev()
+        for k in naslib.STALE_KEYS:
+            self.assertNotIn(k, d)
+        self.assertNotIn("not-inspected", {f["key"] for f in d["findings"]})
+        self.run_cmd("recompute")
+        self.assertEqual({f["key"] for f in dev()["findings"]}, keys)
+
+    def test_error_an_older_version_left_after_a_good_read(self):   # GitHub issue #358
+        path = self.root / "discovery" / "truenas.json"
+        self.run_cmd("audit")
+        doc = json.loads(path.read_text())
+        doc["devices"]["nas1"]["error"] = "192.0.2.40:443: timed out"
+        path.write_text(json.dumps(doc))
+        rc, out, _ = self.run_cmd("recompute")
+        self.assertEqual(rc, 0)
+        d = json.loads(path.read_text())["devices"]["nas1"]
+        self.assertNotIn("error", d)
+        self.assertNotIn("not-inspected", {f["key"] for f in d["findings"]})
+        self.assertIn("boot-on-usb", {f["key"] for f in d["findings"]})
+
     def test_missing_secret_names_with_secrets(self):
         rc, _, err = self.run_cmd("audit", env={"TRUENAS_API_KEY": ""})
         self.assertEqual(rc, 3)
@@ -517,6 +573,28 @@ class JoinTests(unittest.TestCase):
         self.assertIn("TrueNAS audit findings: 4 high, 10 medium, 10 low, 1 accepted (`truenas_api.py audit`).", md)
         self.assertIn("TrueNAS audit: 4 high, 10 medium", md.split("## At a glance")[1].split("##")[0])
         self.assertIn("| discovery/truenas-containers.json | 2027-01-15", md)
+
+    def test_unreachable_nas_in_overview_and_security_audit(self):   # GitHub issue #358
+        import overview
+        import security_audit as sa
+        self.rec = naslib.stale_record(self.rec, {"site": "default"}, "192.0.2.40:443: timed out",
+                                       "2027-01-20T09:00:00+00:00", {"ssh-enabled"})
+        cfg = self.write()
+        md = overview.render(cfg, self.managed, "test")
+        self.assertIn("| nas1 | Supermicro X11SCL-F | 192.0.2.40 | 25.10.8 | not reachable since 2027-01-20; findings "
+                      "as of 2027-01-15 (24 audit finding(s)): 192.0.2.40:443: timed out |", md)
+        found, when, _ = sa.nas_found(Path(self.d), {"default"}, "truenas.json")
+        self.assertEqual(when, "2027-01-15")
+        k = [f["key"] for _, f in found]
+        self.assertIn("boot-on-usb", k)
+        text = sa.report(cfg, {}, None, {}, set(), None, sources={"truenas.json": when}, nas=found,
+                         nas_labels={"nas1": "TrueNAS"})
+        self.assertIn("- high: not inspected: 192.0.2.40:443: timed out (not reachable since 2027-01-20; findings as "
+                      "of 2027-01-15) — nas1 · `not-inspected`", text)
+        self.assertIn("- medium: the boot pool is on USB media (sdd)", text)
+        self.rec = naslib.stale_record(None, {"site": "default"}, "timed out", "2027-01-20T09:00:00+00:00")
+        md = overview.render(self.write(), self.managed, "test")   # never read: nothing from before
+        self.assertIn("| 25.10.8 | not read: timed out (2027-01-20) |", md)
 
     def test_security_audit(self):
         import security_audit as sa

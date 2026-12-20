@@ -64,6 +64,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hmlib  # noqa: E402
+import naslib  # noqa: E402
 from hmlib import clean  # noqa: E402
 import pve_snapshot  # noqa: E402
 
@@ -988,6 +989,8 @@ def store(cfg: dict, updates: dict[str, dict]) -> Path:
         fws = doc.setdefault("firewalls", {})
         for name, rec in updates.items():
             fws[name] = {**(fws.get(name) or {}), **rec}
+            if not rec.get("error"):
+                naslib.cleared(fws[name])   # a good read: the firewall is back (GitHub issue #358)
         doc["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         hmlib.atomic_write(path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
     return path
@@ -1066,6 +1069,9 @@ def age(ts) -> str:
 # --------------------------------------------------------------------------- read commands
 
 def summary(fw: dict, rec: dict) -> str:
+    if rec.get("error"):
+        note = naslib.stale_note(rec)
+        return f"{fw['name']}: not read: {rec['error']}" + (f" ({note})" if note else "")
     f = rec.get("firmware") or {}
     fwtext = {"current": "up to date", "update": f"{f.get('updates')} update(s) pending",
               "major": f"major release {f.get('major')} offered", "unchecked": "never checked",
@@ -1088,9 +1094,17 @@ def summary(fw: dict, rec: dict) -> str:
 def read_all(cfg: dict, fws: list[dict], audit: bool, s: dict, warn_days: int) -> tuple[dict, int]:
     creds = credentials(cfg, fws, "ro")
     out, rc = {}, 0
+    before = naslib.previous(cfg, DISCOVERY, "firewalls")
     for fw in fws:
         rec = collect(client(cfg, fw, creds[fw["name"]], "ro"), audit)
-        rec.update(site=fw["site"], address=fw["address"], port=fw["port"])
+        ident = {"site": fw["site"], "address": fw["address"], "port": fw["port"]}
+        if "system" in rec["unread"] and "firmware" in rec["unread"]:
+            # not reachable: the last good record and findings stay, `not-inspected` next to them (GitHub issue #358)
+            out[fw["name"]] = naslib.stale_record(before.get(fw["name"]), ident, rec["unread"]["system"],
+                                                  rec["collected_at"], audit=audit)
+            rc = hmlib.UNREACHABLE
+            continue
+        rec.update(ident)
         if audit:
             try:
                 rec["local_backup"] = local_backup(backup_dir(cfg, s, None), fw["name"])
@@ -1098,8 +1112,6 @@ def read_all(cfg: dict, fws: list[dict], audit: bool, s: dict, warn_days: int) -
                 rec["unread"]["local backup"] = str(e)
             rec["findings"] = findings(rec, warn_days=warn_days, key_name=fw["ro"])
             rec["audited_at"] = rec["collected_at"]
-        if "system" in rec["unread"] and "firmware" in rec["unread"]:
-            rc = hmlib.UNREACHABLE
         out[fw["name"]] = rec
     return out, rc
 

@@ -29,7 +29,7 @@ if "-G" in sys.argv:                       # ssh -G: the user from ssh config
 host, cmd = sys.argv[-2], sys.argv[-1]
 with open(os.environ["FAKE_SSH_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
-if host == "10.0.0.9":
+if host == "10.0.0.9" or host in os.environ.get("FAKE_ROS_DOWN", "").split(","):
     sys.stderr.write("auditor@10.0.0.9: Permission denied (publickey).\n"); sys.exit(255)
 chr_ = host == "10.0.0.2"
 out = {
@@ -571,6 +571,48 @@ class RouterosAuditTests(unittest.TestCase):  # issue 26
     def test_templated_user_is_not_passed(self):
         sys.path.insert(0, str(SCRIPTS))
         self.assertEqual(self.ra.group_hosts(self.d, "linux"), [("10.0.0.5", None, None, None)])  # all.yml's {{ … }}
+
+    def test_unreachable_keeps_the_last_findings_until_recovered(self):   # GitHub issue #358
+        f = self.d / "discovery/routeros.json"
+        dev = lambda: json.loads(f.read_text())["devices"]["10.0.0.1"]
+        r = self.audit("10.0.0.1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        good = dev()
+        keys = {x["key"] for x in good["findings"]}
+        self.assertIn("low-flash", keys)
+        self.env["FAKE_ROS_DOWN"] = "10.0.0.1"
+        r = self.audit("10.0.0.1")
+        self.assertEqual(r.returncode, 4)
+        d = dev()
+        self.assertEqual({x["key"] for x in d["findings"]}, keys | {"not-inspected"})
+        self.assertEqual((d["collected_at"], d["resource"]), (good["collected_at"], good["resource"]))
+        self.assertFalse(d["reachable"])
+        self.assertIn("auth failed", d["last_error"])
+        self.assertEqual(d["stale_since"], d["last_attempt_at"])
+        note = f"not reachable since {d['stale_since'][:10]}; findings as of {good['collected_at'][:10]}"
+        self.assertIn(note, r.stdout)
+        self.assertIn("free flash", r.stdout)                  # the last findings are in the report
+        doc = json.loads(f.read_text())                         # a later failure keeps the first one's date
+        doc["devices"]["10.0.0.1"]["stale_since"] = "2026-01-10T08:00:00+00:00"
+        f.write_text(json.dumps(doc))
+        self.audit("10.0.0.1")
+        self.assertEqual(dev()["stale_since"], "2026-01-10T08:00:00+00:00")
+        r = self.audit("--recompute")                           # no SSH: the last findings stay
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({x["key"] for x in dev()["findings"]}, keys | {"not-inspected"})
+        self.assertIn("not reachable since 2026-01-10", r.stdout)
+        sys.path.insert(0, str(SCRIPTS))
+        import overview
+        self.assertTrue(overview.ros_state(dev()).startswith("not reachable since 2026-01-10; findings as of "))
+        del self.env["FAKE_ROS_DOWN"]                           # back: the whole record is new
+        r = self.audit("10.0.0.1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = dev()
+        self.assertTrue(d["reachable"])
+        self.assertFalse({"error", "last_error", "last_attempt_at", "stale_since"} & set(d))
+        self.assertEqual({x["key"] for x in d["findings"]}, keys)
+        self.audit("--recompute")
+        self.assertEqual({x["key"] for x in dev()["findings"]}, keys)
 
     def test_all_unreachable(self):
         r = self.audit("10.0.0.9", "--no-write")

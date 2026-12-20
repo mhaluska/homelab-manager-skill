@@ -32,6 +32,15 @@ Default stance: **inventory and read-only checks**.
 - NAS hosting LXD/Incus containers: `lxd_snapshots: true` in its host vars (the user's yes) is the one
   exception — it allows instance snapshots with `lxd_snapshot.py` (references/patching.md), nothing else.
 
+### A device that doesn't answer
+
+When `synology_api.py`, `truenas_api.py`, `opnsense_api.py` or `routeros_audit.py` can't read a device, its record
+in the discovery file keeps the last good data and findings, `collected_at` and `audited_at` included, and gets
+`last_error`, `last_attempt_at` and `stale_since` (the first failed run; later ones keep it). `not-inspected` (high)
+goes next to the last findings, so one failed run never hides what the last audit found, and `recompute`
+(`--recompute`) keeps them. The report, `security_audit.py` and OVERVIEW.md say "not reachable since <date>;
+findings as of <last audit>"; a device never read before shows "not read". The next good read clears all of it.
+
 ## QNAP NAS (QTS, QuTS hero)
 
 Add the NAS to the `qnap` group (child of `appliances`, `group_vars/qnap.yml`) with `ansible_host` and an
@@ -110,8 +119,9 @@ own account), and a pool without a last scrub date (tried again with `SYNO.Stora
   `backup-none` (no Hyper Backup or Active Backup task), `backup-failed-<task>`, `backup-stale-<task>` (no success for
   7 days), `backup-never-<task>`, `snapshot-replication-missing` (the package, instead of one finding per shared
   folder), `snapshots-none-<share>`, `snapshots-stale-<share>` (7 days), and
-  `not-inspected` when the NAS could not be read. `security_audit.py` lists them in their own section and OVERVIEW.md
-  counts them on the NAS's row.
+  `not-inspected` when the NAS could not be read (next to the findings of its last good audit, which stay; see
+  "A device that doesn't answer" above). `security_audit.py` lists them in their own section and OVERVIEW.md counts
+  them on the NAS's row.
 - When the user keeps a finding (another backup tool, SSH needed): record the decision in `docs/decisions.md` and the
   key in the host var `synology_audit_accept: [ssh-enabled]` (patterns such as `snapshots-none-*` accept low and
   medium findings only), then `recompute`. Keys that match no finding any more are listed as stale.
@@ -179,8 +189,9 @@ comes from the pool error counters and TrueNAS's own alerts there.
   high), `alerts-warning`, `ssh-enabled`, `ssh-password-auth`, `ftp-enabled`, `ui-http-allowed`, `root-login-enabled`,
   `2fa-off` (2FA off globally while administrators sign in with passwords) or `admin-no-2fa-<user>`,
   `smb-guest-<share>`, `nfs-open-<path>`, `cert-expired-<cert>`, `cert-expiring-<cert>` (`--warn-days`, 30),
-  `audit-key-full-admin`, and `not-inspected` when the NAS could not be read. `security_audit.py` lists them in their
-  own section and OVERVIEW.md counts them on the NAS's row.
+  `audit-key-full-admin`, and `not-inspected` when the NAS could not be read (next to the findings of its last good
+  audit; "A device that doesn't answer" above). `security_audit.py` lists them in their own section and OVERVIEW.md
+  counts them on the NAS's row.
 - When the user keeps a finding: record the decision in `docs/decisions.md` and the key in the host var
   `truenas_audit_accept: [ssh-enabled]` (patterns such as `snapshots-none-*` accept low and medium findings only),
   then `recompute`. Keys that match no finding any more are listed as stale.
@@ -264,7 +275,8 @@ Use a dedicated user in group `read` for audits. Free flash is judged by device 
 CRS) a few MiB free is normal on RouterOS 7, so only less than `routeros_audit.min_free_flash` (homelab.yaml, default
 `512KiB`) is an `info` — such a device may need extra packages removed before an upgrade; on larger flash under 10 %
 or 5 MiB is `low`. `--recompute` applies changed rules or thresholds to `discovery/routeros.json` without
-connecting. `--leases` also reads DHCP leases and ARP and proposes names for
+connecting. A router that doesn't answer keeps its last record and findings, with `not-inspected` next to them
+("A device that doesn't answer" above). `--leases` also reads DHCP leases and ARP and proposes names for
 unknown scanned addresses (references/discovery.md, drift report); a router whose lease or ARP table could not be
 read is listed as **Incomplete**, so missing names there are not proof it has none. It also gives scanned hosts
 without a MAC the router's (vendor and a new device guess in `discovery/network.json`; not with `--no-write`).
@@ -520,7 +532,9 @@ with_secrets.py opnsense-fw1-ro -- python3 $HM/scripts/opnsense_api.py backup fw
   `-outdated` (config.xml changed after the newest local copy). Accept one like any other finding
   (references/security.md): `security_audit.accept` for the site, or `security_audit_accept` on an inventory host
   named like the firewall. Firewall rules are only counted: rule search shows every rule only to an admin key, and
-  OPNsense 26.x has no rollback for rule changes, so the skill never writes rules.
+  OPNsense 26.x has no rollback for rule changes, so the skill never writes rules. A firewall that doesn't answer
+  gets `not-inspected` (high), next to the findings of its last audit, never an empty list ("A device that doesn't
+  answer" above).
 - `backup`: config.xml (it holds password hashes and keys) into `backup_dir`, never inside the Git repo, mode 0600,
   the newest `backup_keep` per firewall; an unchanged config is not saved twice. Offer it before any change.
 - `rules [<fw> …]`: names and counts of filter rules, aliases and NAT rules (destination, source, 1:1, NPTv6) into
