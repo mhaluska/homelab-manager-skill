@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-A small fix for `pve_guest.py reboot`.
+Two small report fixes: the security report no longer keeps stale copies of its NAS and DNS sections, and
+`pve_guest.py reboot` prints the right uptime.
 
 ### Fixed
+- **The security report stops copying its NAS and DNS sections below the marker.** `security_audit.py --report`
+  treated its own TrueNAS, Synology NAS and Public DNS sections as written by hand and kept the old copy below the
+  marker on every run, where it went stale. Copies earlier runs left there are removed when nothing in them was
+  edited by hand. ([#361](https://github.com/mhaluska/homelab-manager-skill/issues/361))
 - **`pve_guest.py reboot` reports the real uptime.** After waiting for the guest agent, the success line showed the
   uptime from the moment the guest came back (often "1 s"); it now reads it again before printing.
   ([#356](https://github.com/mhaluska/homelab-manager-skill/issues/356))
