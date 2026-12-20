@@ -741,6 +741,257 @@ class PveSnapshotTests(unittest.TestCase):  # issue 37
             self.s.find_guests(self.pve, ["web01", "nas-lxd1"])
 
 
+class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
+    DISK = "local-lvm:vm-101-disk-0,discard=on,iothread=1,size=32G"
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import proxmox_inventory
+        import pve_guest
+        self.g = pve_guest
+        self.pve = proxmox_inventory.PVE("https://pve.example:8006", "homelab@pve!rw=s3cret", None)
+        self.calls = []
+        self.pending = {101: [], 901: []}
+        self.answers = {}            # path suffix → callable or value, checked first
+
+        def get(path, _method="GET", **params):
+            self.calls.append((_method, path, params))
+            for suffix, ans in self.answers.items():
+                if path.endswith(suffix):
+                    return ans(_method, params) if callable(ans) else ans
+            if path == "/cluster/resources":
+                return [{"type": "qemu", "vmid": 101, "name": "web01", "node": "pve1"},
+                        {"type": "lxc", "vmid": 901, "name": "dns", "node": "pve2"},
+                        {"type": "qemu", "vmid": 9050, "name": "tpl", "node": "pve1", "template": 1},
+                        {"type": "storage", "id": "x"}]
+            if path.endswith("/pending"):
+                return self.pending[int(path.split("/")[4])]
+            return None
+        self.pve.get = self.base_get = get
+
+    def guests(self, *names):
+        return self.g.find_guests(self.pve, list(names))
+
+    def test_aio_only_classification(self):
+        aio = self.g.aio_only
+        self.assertTrue(aio("scsi0", self.DISK, self.DISK + ",aio=io_uring"))
+        self.assertTrue(aio("virtio1", self.DISK, "local-lvm:vm-101-disk-0,aio=io_uring,size=32G,iothread=1,discard=on"))
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK.replace("32G", "40G") + ",aio=io_uring"))   # resized
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK + ",aio=io_uring,cache=writeback"))         # other option
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK + ",aio=native"))
+        self.assertFalse(aio("scsi0", self.DISK + ",aio=native", self.DISK + ",aio=io_uring"))
+        self.assertFalse(aio("scsi0", self.DISK, "other:vm-101-disk-0,discard=on,iothread=1,size=32G,aio=io_uring"))
+        self.assertFalse(aio("net0", "virtio=AA,bridge=vmbr0", "virtio=AA,bridge=vmbr0,aio=io_uring"))  # not a disk
+        self.assertFalse(aio("scsi1", None, self.DISK + ",aio=io_uring"))                                # new disk
+
+    def test_pending_lists_only_changes_and_exits_1_for_more_than_aio(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"},
+                             {"key": "name", "value": "web01"}, {"key": "digest", "value": "abc"}]
+        self.pending[901] = [{"key": "memory", "value": 512}]
+        gs = self.guests("web01", "dns")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, False), 0)
+        self.assertIn("101 web01: 1 pending (1 aio only)", out.getvalue())
+        self.assertIn(f"scsi0: {self.DISK} → {self.DISK},aio=io_uring  [aio only]", out.getvalue())
+        self.assertIn("901 dns: nothing pending", out.getvalue())                 # LXC: no aio there
+        self.assertNotIn("name:", out.getvalue())
+        self.pending[101] += [{"key": "memory", "value": 2048, "pending": 4096},
+                              {"key": "net1", "value": "virtio=AA,bridge=vmbr1", "delete": 1},
+                              {"key": "cores", "pending": 4}]
+        self.pending[901] = [{"key": "memory", "value": 512, "pending": 1024}, {"key": "mp0", "value": "x", "delete": 1}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, False), 1)
+        text = out.getvalue()
+        for line in ("memory: 2048 → 4096", "net1: virtio=AA,bridge=vmbr1 → deleted", "cores: (unset) → 4",
+                     "901 dns: 2 pending", "memory: 512 → 1024", "mp0: x → deleted",
+                     "Pending besides aio=io_uring on 101 web01, 901 dns"):
+            self.assertIn(line, text)
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK,
+                              "pending": self.DISK.replace("32G", "40G") + ",aio=io_uring"}]
+        self.pending[901] = []
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, True), 1)            # a resize in between: flagged
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["101 web01"][0]["aio_only"], False)
+        self.assertEqual(res["901 dns"], [])
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])                 # read-only
+
+    def test_all_guests_skips_templates_and_storage(self):
+        self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve)], [101, 901])
+        self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve, ("qemu",))], [101])
+
+    def fake_reboot(self, task="OK", task_reads=2, fresh=True, pending_after=(), agent="1", agent_silent_reads=1,
+                    down=(None, None), status="running"):
+        """A Proxmox that reboots 101/901 on POST …/status/reboot; the clock runs on the sleeps (self.now)."""
+        self.now = [1000.0]
+        st = {"rebooted_at": None, "task_reads": 0, "agent_reads": 0}
+        orig = self.base_get
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"}]
+
+        def get(path, _method="GET", **params):
+            if down[0] is not None and down[0] <= self.now[0] < down[1]:
+                self.calls.append((_method, path, params))
+                raise self.g.PveError(f"Proxmox API unreachable ({path}): timed out")
+            if path.endswith("/status/reboot"):
+                st["rebooted_at"] = self.now[0]
+                self.pending[int(path.split("/")[4])] = [dict(e) for e in pending_after]
+                orig(path, _method, **params)
+                return "UPID:pve1:reboot"
+            if path.endswith("/tasks/UPID:pve1:reboot/status"):
+                st["task_reads"] += 1
+                done = st["task_reads"] >= task_reads
+                orig(path, _method, **params)
+                return {"status": "stopped", "exitstatus": task} if done else {"status": "running"}
+            if path.endswith("/status/current"):
+                orig(path, _method, **params)
+                if st["rebooted_at"] is None or not fresh:
+                    return {"status": status, "uptime": 86400 + self.now[0]}
+                return {"status": "running", "uptime": int(self.now[0] - st["rebooted_at"])}
+            if path.endswith("/config"):
+                orig(path, _method, **params)
+                return {"agent": agent, "scsi0": self.DISK}
+            if path.endswith("/agent/network-get-interfaces"):
+                orig(path, _method, **params)
+                st["agent_reads"] += 1
+                if st["agent_reads"] <= agent_silent_reads:
+                    raise self.g.PveError("QEMU guest agent is not running")
+                return {"result": []}
+            return orig(path, _method, **params)
+        self.pve.get = get
+
+    def sleep(self, s):
+        self.now[0] += s
+
+    def reboot(self, *names, timeout=600):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = self.g.reboot_all(self.pve, self.guests(*names), timeout, sleep=self.sleep, clock=lambda: self.now[0])
+        return rc, out.getvalue()
+
+    def test_reboot_waits_for_task_fresh_uptime_no_pending_and_agent(self):
+        self.fake_reboot()
+        rc, out = self.reboot("web01", "dns")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("101 web01: rebooted, running again for", out)
+        self.assertIn("guest agent answers", out)
+        self.assertIn("901 dns: rebooted", out)
+        posts = [c[:2] for c in self.calls if c[0] != "GET"]
+        self.assertEqual(posts, [("POST", "/nodes/pve1/qemu/101/status/reboot"),
+                                 ("POST", "/nodes/pve2/lxc/901/status/reboot")])     # one at a time
+        self.assertNotIn("forceStop", str(self.calls))
+        self.assertNotIn("/lxc/901/agent", str(self.calls))                          # no agent in LXC
+        self.assertFalse([c for c in self.calls if c[1].endswith(("/status/stop", "/status/shutdown"))])
+
+    def test_reboot_leaves_a_stopped_guest_alone(self):
+        self.fake_reboot(status="stopped")
+        rc, out = self.reboot("web01")
+        self.assertEqual(rc, 0)
+        self.assertIn("101 web01: stopped, left alone (not rebooted)", out)
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])
+
+    def test_reboot_task_failure_stops_and_lists_the_rest(self):
+        self.fake_reboot(task="VM quit/powerdown failed - got timeout")
+        rc, out = self.reboot("web01", "dns")
+        self.assertEqual(rc, 1)
+        self.assertIn("101 web01: reboot failed: the reboot task failed: VM quit/powerdown failed", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+        self.assertNotIn("/lxc/901/status/reboot", str(self.calls))                  # stopped at the first failure
+
+    def test_reboot_stale_uptime_fails(self):
+        self.fake_reboot(fresh=False)
+        rc, out = self.reboot("web01", "dns", timeout=60)
+        self.assertEqual(rc, 1)
+        self.assertIn("not back after 60 s", out)
+        self.assertIn("it did not restart", out)
+        self.assertIn("check task UPID:pve1:reboot in Proxmox", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+
+    def test_reboot_pending_left_fails(self):
+        self.fake_reboot(pending_after=[{"key": "memory", "value": 2048, "pending": 4096}])
+        rc, out = self.reboot("web01")
+        self.assertEqual(rc, 1)
+        self.assertIn("back, but still pending: memory", out)
+
+    def test_reboot_agent_silent_fails_and_a_slow_agent_is_waited_for(self):
+        self.fake_reboot(agent_silent_reads=10 ** 6)
+        rc, out = self.reboot("web01", timeout=120)
+        self.assertEqual(rc, 1)
+        self.assertIn("the guest agent did not answer within 1", out)
+        self.assertIn("s of the reboot (QEMU guest agent is not running)", out)
+        self.calls.clear()
+        self.fake_reboot(agent_silent_reads=5)
+        self.assertEqual(self.reboot("web01")[0], 0)
+        self.calls.clear()
+        self.fake_reboot(agent="enabled=0,fstrim_cloned_disks=1", agent_silent_reads=10 ** 6)   # agent off: not asked
+        self.assertEqual(self.reboot("web01")[0], 0)
+        self.assertNotIn("/agent/", str(self.calls))
+
+    def test_reboot_tolerates_the_api_out_of_reach_for_a_while(self):
+        self.fake_reboot(down=(1001.0, 1400.0))           # cut off right after the POST, back after ~400 s
+        rc, out = self.reboot("web01", "dns", timeout=300)
+        self.assertEqual(rc, 0, out)                      # past the timeout, within the grace
+        self.assertIn("101 web01: rebooted", out)
+        self.assertTrue([c for c in self.calls if c[1].endswith("/tasks/UPID:pve1:reboot/status")])
+        self.calls.clear()
+        self.fake_reboot(down=(1001.0, 10 ** 9))          # never back
+        rc, out = self.reboot("web01", "dns", timeout=300)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot reach the Proxmox API for", out)
+        self.assertIn("check task UPID:pve1:reboot in Proxmox", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+        self.assertLessEqual(self.now[0], 1000 + 300 + self.g.UNREACHABLE_GRACE + self.g.POLL)
+
+    def test_set_aio_dry_run_and_apply(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK},
+                             {"key": "scsi1", "value": "local-lvm:vm-101-disk-1,aio=native,size=8G"},
+                             {"key": "virtio2", "value": "local-lvm:vm-101-disk-2,size=4G",
+                              "pending": "local-lvm:vm-101-disk-2,size=4G,cache=writeback"},
+                             {"key": "ide2", "value": "none,media=cdrom"},
+                             {"key": "sata0", "value": "local:iso/x.iso,media=cdrom"},
+                             {"key": "efidisk0", "value": "local-lvm:vm-101-disk-3,size=4M"},
+                             {"key": "net0", "value": "virtio=AA,bridge=vmbr0"}]
+        gs = self.guests("web01", "dns")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs), 0)
+        text = out.getvalue()
+        self.assertIn(f"  scsi0: {self.DISK} → {self.DISK},aio=io_uring", text)
+        self.assertIn("  virtio2: local-lvm:vm-101-disk-2,size=4G,cache=writeback → "
+                      "local-lvm:vm-101-disk-2,size=4G,cache=writeback,aio=io_uring", text)   # keeps the pending one
+        for skipped in ("scsi1", "ide2", "sata0", "efidisk0", "net0"):
+            self.assertNotIn(skipped + ":", text)
+        self.assertIn("901 dns: a container (no aio=), skipped", text)
+        self.assertIn("Dry run, nothing written", text)
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])                  # dry run writes nothing
+        self.answers["/tasks/UPID:pve1:cfg/status"] = {"status": "stopped", "exitstatus": "OK"}
+        self.answers["/qemu/101/config"] = lambda method, params: "UPID:pve1:cfg" if method == "POST" else {}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs, apply=True, sleep=lambda _: None), 0)
+        writes = [c for c in self.calls if c[0] != "GET"]
+        self.assertEqual(writes, [("POST", "/nodes/pve1/qemu/101/config", {
+            "scsi0": self.DISK + ",aio=io_uring",
+            "virtio2": "local-lvm:vm-101-disk-2,size=4G,cache=writeback,aio=io_uring"})])
+        self.assertIn("101 web01: written (scsi0, virtio2)", out.getvalue())
+        self.assertIn("`pve_guest.py pending 101`", out.getvalue())
+        self.assertIn("`pve_guest.py reboot 101`", out.getvalue())
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"}]
+        n = len(self.calls)                                                         # already pending: nothing to do
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs[:1], apply=True), 0)
+        self.assertIn("every disk has aio=", out.getvalue())
+        self.assertFalse([c for c in self.calls[n:] if c[0] != "GET"])
+
+    def test_set_aio_apply_stops_at_a_failure(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK}]
+        self.answers["/tasks/UPID:pve1:cfg/status"] = {"status": "stopped", "exitstatus": "storage is locked"}
+        self.answers["/qemu/101/config"] = lambda method, params: "UPID:pve1:cfg"
+        self.answers["/qemu/102/pending"] = [{"key": "virtio0", "value": "local-lvm:vm-102-disk-0,size=8G"}]
+        gs = self.guests("web01") + [{"type": "qemu", "vmid": 102, "name": "db01", "node": "pve1"}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.set_aio(self.pve, gs, apply=True, sleep=lambda _: None), 1)
+        self.assertIn("101 web01: not written: set aio 101 web01 failed: storage is locked", out.getvalue())
+        self.assertIn("Not written: 102 db01", out.getvalue())
+        self.assertNotIn("/qemu/102/config", str(self.calls))
+
+
 class LxdSnapshotTests(unittest.TestCase):  # issue 44
     def setUp(self):
         sys.path.insert(0, str(SCRIPTS))

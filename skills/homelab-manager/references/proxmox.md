@@ -47,29 +47,40 @@ step (ansible.md), done after the VMs are verified.
 The proxmox-vm module sets `reboot_after_update = false`: OpenTofu never stops or reboots a running VM by itself.
 A change that needs the VM off fails the apply instead; one that needs a power cycle is written as a Proxmox
 pending change and the apply warns "a reboot is required". Pending changes take effect only when Proxmox starts the
-VM again: a shutdown and start (`pve_guest.py shutdown`, then `start`) or a reboot from Proxmox (GUI, `qm reboot`),
-which stops and starts it too. A reboot inside the guest keeps the same QEMU process and applies nothing. The
-pending list: `proxmox_inventory.py get /nodes/<node>/qemu/<vmid>/pending` (entries with a `pending` key).
+VM again: `pve_guest.py reboot` (a reboot through Proxmox stops and starts the QEMU process), or a shutdown and
+start. A reboot inside the guest keeps the same QEMU process and applies nothing. What is pending:
+`pve_guest.py pending <guest…>` (read-only, `--all` for every guest) lists `key: current → pending` per guest and
+marks a disk whose only change is `aio=io_uring` as aio only; it exits 1 when anything else is pending, so read it
+before every power cycle and tell the user what the cycle will apply.
 After every apply that changed a VM, read its Proxmox tasks (`proxmox_inventory.py get /nodes/<node>/tasks --param
 vmid=<vmid> --param limit=10`): expect only `qmconfig` / `resize`, never `qmshutdown`, `qmstop` or `qmstart` you
 didn't ask for.
 
-- CPU / memory: in-place update (`~`); without hotplug it stays pending (the apply warns) → the power cycle is an
-  approval item.
+- CPU / memory: in-place update (`~`); without hotplug it stays pending (the apply warns) → `pve_guest.py pending`,
+  then `pve_guest.py reboot` with the user's yes (Start / stop / reboot).
 - Disk grow: in-place. Proxmox resizes a running VM's disk online (`PUT /nodes/<node>/qemu/<vmid>/resize`), but the
   bpg provider writes the whole disk on any disk change and treats a disk whose Proxmox config has no `aio=` as an
   `aio` change (its default `io_uring` is what Proxmox leaves out), which needs the VM off
   ([bpg/terraform-provider-proxmox#2858](https://github.com/bpg/terraform-provider-proxmox/issues/2858)). With
   `reboot_after_update = true` (modules before 0.88.2) it shut the VM down, resized and started it; now the apply
   fails with "cannot resize disks while the VM is running" and leaves `aio=io_uring` as a pending change. Check the
-  disk first: `proxmox_inventory.py get /nodes/<node>/qemu/<vmid>/config` shows `scsi0: <volume>,…,size=…`; a
-  string with `aio=` is fine, `tofu apply` resizes it online.
-  - Once per disk, so later resizes run online under OpenTofu: with the user's yes, write `aio=io_uring` into the
-    disk's config, the exact string from that config plus `,aio=io_uring` (the user, as root on the node:
-    `qm set <vmid> --scsi0 '<volume>,<the other options>,aio=io_uring'`; an apply that failed as above did the same).
-    On a running VM it is a pending change; it takes effect at the next shutdown and start or Proxmox reboot
-    (approval item, in the user's maintenance window), and `pending` then shows no `aio`. A resize in between leaves
-    the old `size=` in the pending entry: write the string again with the new size before the power cycle.
+  disk first: `pve_guest.py set-aio <guest…>` (or `--all`; read-only, a dry run) lists each disk without `aio=` as
+  its exact string and the string with `,aio=io_uring`; a disk it doesn't list is fine, `tofu apply` resizes it
+  online.
+  - Once per disk, so later resizes run online under OpenTofu (provisioning token, each step with the user's yes):
+    1. `pve_guest.py set-aio <guest…> --apply` writes those strings (the guard asks). On a running VM they are
+       pending changes (an apply that failed as above left the same).
+    2. `pve_guest.py pending <guest…>` must show only `[aio only]` entries (exit 0). Anything else is applied by the
+       same power cycle: name it to the user. A resize in between leaves the old `size=` in the pending entry
+       (flagged, exit 1): run `set-aio … --apply` again, which writes the string with the new size.
+    3. `pve_guest.py reboot <guest…>` (the guard asks; in the user's maintenance window) reboots one guest at a time
+       through Proxmox, never forced, and waits for the task, a fresh uptime, nothing pending and the guest agent; it
+       stops at the first guest that fails and lists the rest. A VM on the path from the Mac to the Proxmox API is
+       fine: the task runs on the node and the script retries until the API answers again (else it names the task
+       to check in Proxmox).
+    Without the provisioning token the user does the same as root on the node: `qm set <vmid> --scsi0
+    '<the exact string>,aio=io_uring'`, then `qm reboot <vmid>`; `pve_guest.py pending` (read-only) checks before
+    and after.
   - Until then, resize online without OpenTofu: with the user's yes, the user runs `qm resize <vmid> scsi0 <N>G` as
     root on the node (the same `PUT …/resize`, a `resize` task, no stop); then raise the entry's `size_gib` (root disk
     `disk_gib`) to `<N>` so `tofu plan` shows no changes.
@@ -87,13 +98,20 @@ didn't ask for.
 
 ## Start / stop / reboot
 
-Declarative: `started = false/true` in the entry. One-off reboot of a single VM is fine
-via API with approval; the guard asks for `qm reboot/stop/shutdown`.
-One-off power changes through the API (provisioning token, `--site N` for another site): `pve_guest.py start <guest…>`
-starts stopped guests; `pve_guest.py shutdown <guest…> [--timeout 180]` shuts running ones down cleanly (ACPI or the
-guest agent; a guest still running after the timeout is reported and left running, never forced);
-`pve_guest.py stop <guest…>` cuts the power, only after a shutdown failed. The guard asks for both. A guest OpenTofu
-manages with `started = true` is started again by the next apply: say so, or set `started = false` in its entry.
+Declarative: `started = false/true` in the entry. One-off power changes go through the API (provisioning token,
+`--site N` for another site), each with the user's yes; the guard asks for `qm reboot/stop/shutdown` too.
+- `pve_guest.py start <guest…>` starts stopped guests.
+- `pve_guest.py reboot <guest…> [--timeout 600]` (the guard asks) reboots running guests through Proxmox, which
+  applies their pending changes: read `pve_guest.py pending <guest…>` first and tell the user what it will apply.
+  One guest at a time, never forced; it waits for the task, the guest running with a fresh uptime, nothing left
+  pending and the guest agent answering (when enabled), stops at the first failure and lists the guests not
+  rebooted. A stopped guest is left alone. It survives the Mac losing its route to Proxmox while a guest on that path
+  restarts (a router or firewall VM); after the timeout plus 300 s without the API it names the task to check.
+- `pve_guest.py shutdown <guest…> [--timeout 180]` shuts running guests down cleanly (ACPI or the guest agent; a
+  guest still running after the timeout is reported and left running, never forced); `pve_guest.py stop <guest…>`
+  cuts the power, only after a shutdown failed. The guard asks for both.
+A guest OpenTofu manages with `started = true` is started again by the next apply: say so, or set `started = false`
+in its entry.
 
 ## Migrate (cluster only)
 

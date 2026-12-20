@@ -109,8 +109,10 @@ RULES: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"\bpvesh\s+(create|set|delete)\b"), ASK, "Writes to the Proxmox API."),
     (re.compile(r"pve_snapshot\.py\b(?![^\n;&|]*--dry-run)[^\n;&|]*\s(delete|rollback|restore|prune)\b"), ASK,
      "Deletes guest snapshots or rolls a guest back to one (its changes since are lost)."),
-    (re.compile(r"pve_guest\.py\b[^\n;&|]*\s(shutdown|stop)\b"), ASK,
-     "Shuts a Proxmox guest down or stops it hard (its services go down; stop is like pulling the power)."),
+    (re.compile(r"pve_guest\.py\b[^\n;&|]*[\s'\"](shutdown|stop|reboot)(?=[\s;&|)'\"]|$)"), ASK,
+     "Shuts a Proxmox guest down, stops it hard or reboots it (its services go down; stop is like pulling the power)."),
+    (re.compile(r"pve_guest\.py\b(?=[^\n;&|]*\s--apply\b)[^\n;&|]*\sset-aio\b"), ASK,
+     "Writes aio=io_uring into Proxmox VM disk configs (pending until the next Proxmox start; GitHub issue #356)."),
     # --- Zabbix (zabbix_api.py, GitHub issues #168-#174) --------------------------------
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\sapply\b"), ASK,
      "Applies a Zabbix plan: changes hosts, templates or other monitoring objects on the Zabbix server."),
@@ -1825,8 +1827,9 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                                 optional_sub=True),
     "proxmox_to_inventory.py": Cmd(opts={"--vlan": V, "--range": V, "--type": V, "--node": V, "--group": V,
                                          "--all-status": F, "--site": V}, writes={"--out": V}),
-    "pve_guest.py": _choices({"--json": F, "--timeout": V, "--site": V}, {"status": {}},
-                             write=("start", "shutdown", "stop"), pos=True),
+    "pve_guest.py": _choices({"--json": F, "--timeout": V, "--site": V, "--all": F},   # GitHub issue #356:
+                             {"status": {}, "pending": {}, "set-aio": {}},       # set-aio writes only with --apply
+                             write=("start", "shutdown", "stop", "reboot"), writes=_APPLY, pos=True),
     "pve_node_plan.py": Cmd(opts={"--max-mem-pct": V, "--no-migrate": F, "--json": F, "--site": V}, pos=True),
     # prints the steps to switch a raw hostpciN to a resource mapping; the user runs them (GitHub issue #318)
     "pve_pci_mapping.py": _choices({"--id": V, "--site": V, "--json": F}, {"plan": {}}, pos=True),
