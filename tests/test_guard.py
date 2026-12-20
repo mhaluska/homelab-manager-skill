@@ -1042,12 +1042,20 @@ class GuardConfigTests(unittest.TestCase):
         self.assertIsNone(self.d("ansible-playbook playbooks/lxc-baseline.yml -e vmids=3001 --check"))
         self.assertIsNone(self.d("ansible-playbook playbooks/ping.yml -e target=lxc-baseline"))
 
-    def test_pve_guest_shutdown_and_stop_ask(self):  # GitHub issue #155
+    def test_pve_guest_shutdown_and_stop_ask(self):  # GitHub issues #155, #356 (reboot, set-aio --apply)
         for cmd in ("python3 /p/pve_guest.py shutdown web01", "python3 /p/pve_guest.py shutdown 101 --timeout 300",
-                    "python3 /p/pve_guest.py stop web01 --site offsite", "python3 /p/pve_guest.py --site b stop 101"):
+                    "python3 /p/pve_guest.py stop web01 --site offsite", "python3 /p/pve_guest.py --site b stop 101",
+                    "python3 /p/pve_guest.py reboot web01", "python3 /p/pve_guest.py reboot 101 102 --timeout 900",
+                    "python3 /p/pve_guest.py --site b reboot 101", "python3 /p/pve_guest.py 'reboot' web01",
+                    "python3 /p/pve_guest.py reboot web01; echo done",
+                    "python3 /p/pve_guest.py set-aio web01 --apply", "python3 /p/pve_guest.py --apply set-aio --all",
+                    "python3 /p/with_secrets.py -- python3 /p/pve_guest.py set-aio --all --site b --apply"):
             self.assertEqual(self.d(cmd), "ask", cmd)
         for cmd in ("python3 /p/pve_guest.py status web01 --json", "python3 /p/pve_guest.py start web01",
-                    "python3 /p/pve_guest.py status stopwatch"):
+                    "python3 /p/pve_guest.py status stopwatch", "python3 /p/pve_guest.py pending rebooter",
+                    "python3 /p/pve_guest.py status reboot01", "python3 /p/pve_guest.py pending --all --json",
+                    "python3 /p/pve_guest.py set-aio --all", "python3 /p/pve_guest.py set-aio web01 --site b",
+                    "python3 /p/pve_guest.py set-aio applyweb"):
             self.assertIsNone(self.d(cmd), cmd)
 
     def test_scheduled_check_install_and_launchctl_ask(self):  # GitHub issue #150
@@ -1346,6 +1354,8 @@ class ReadonlyTests(unittest.TestCase):
             py("pve_snapshot.py", "prune app01 app02 --older-than 7 --dry-run"),
             py("lxd_snapshot.py", "list nas"), py("lxd_snapshot.py", "restore nas --name x --dry-run"),
             py("pve_guest.py", "status app01 --json"), py("pve_node_plan.py", "pve1 --json"),
+            py("pve_guest.py", "pending --all"), py("pve_guest.py", "pending app01 rebooter --json --site home"),
+            py("pve_guest.py", "set-aio --all"), py("pve_guest.py", "--site home set-aio app01"),
             py("pve_pci_mapping.py", "plan gpu01"), py("pve_pci_mapping.py", "plan 105 --id gpu --site home --json"),
             py("proxmox_inventory.py"), py("proxmox_inventory.py", "--details --site home"),
             py("proxmox_inventory.py", "--summary --all-sites"),
@@ -1434,6 +1444,9 @@ class ReadonlyTests(unittest.TestCase):
             py("pve_snapshot.py", "create app01"), py("pve_snapshot.py", "rollback app01 --name x"),
             py("pve_snapshot.py", "delete app01 --dry"), py("lxd_snapshot.py", "prune nas"),
             py("pve_guest.py", "start app01"), py("pve_guest.py", "stop app01 --json"),
+            py("pve_guest.py", "reboot app01"), py("pve_guest.py", "set-aio app01 --apply"),
+            py("pve_guest.py", "--apply set-aio --all"), py("pve_guest.py", "pending --apply app01"),
+            py("pve_guest.py", "status --apply app01"),
             py("pve_pci_mapping.py", "apply gpu01"), py("pve_pci_mapping.py", "plan gpu01 --write"),
             py("proxmox_to_inventory.py", "--out x.yml"), py("tofu_to_inventory.py"),
             py("packer_vars.py"), py("packer_vars.py", "--all"), py("scheduled_check.py", "install --time 06:00"),
