@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Status of a Proxmox guest, its pending changes, starting one that is stopped and shutting one down (VMs and LXC
-containers).
+"""Status of a Proxmox guest, its pending changes, starting one that is stopped, shutting one down and rebooting one
+(VMs and LXC containers).
 
     pve_guest.py status <guest…> [--json]           # read-only token
     pve_guest.py pending [<guest…>|--all] [--json]   # read-only token
     pve_guest.py start <guest…> [--timeout 120]      # provisioning token (HomelabProvisioner: VM.PowerMgmt)
     pve_guest.py shutdown <guest…> [--timeout 180]   # provisioning token; the guard asks
     pve_guest.py stop <guest…>                       # provisioning token; the guard asks
+    pve_guest.py reboot <guest…> [--timeout 600]     # provisioning token; the guard asks
 
 <guest> is a VMID or a guest name from the cluster. `start` only starts guests that are stopped (a running one
 is left alone), waits for the Proxmox task and until the guest reports running, and prints the final status.
@@ -19,6 +20,13 @@ yes. A guest that is already stopped is left alone (GitHub issue #155).
 it (`key: current → pending`, or deleted). A disk whose pending string is the current one plus `aio=io_uring` is
 marked aio only; exit 1 when anything else is pending (another option, a different size= from a resize in between,
 CPU, memory, a deleted key …), so it is the check before a power cycle (GitHub issue #356).
+`reboot` reboots running guests through Proxmox, one at a time and never forced: for a VM a shutdown and a new start
+of its QEMU process, which applies pending changes (a reboot inside the guest applies nothing). It waits up to
+--timeout seconds for the task, the guest running with an uptime younger than the reboot, nothing left pending and,
+when the VM has the guest agent enabled, the agent answering. It stops at the first guest that fails and lists the
+ones not rebooted; a guest that is not running is reported and left alone. The task runs on the node, so a guest on
+the path to the Proxmox API may cut this Mac off for a while: failed reads are retried, past the timeout for up to
+another 300 s, before it gives up naming the task to check in Proxmox.
 --site NAME: a guest of another site's Proxmox (sites: in homelab.yaml), with that site's tokens. Without it, a
 guest that is an inventory host takes its site from the inventory, like pve_snapshot.py (GitHub issue #197).
 """
@@ -33,11 +41,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hmlib  # noqa: E402
-from proxmox_inventory import PVE  # noqa: E402
+from proxmox_inventory import PVE, PveError  # noqa: E402
 from pve_snapshot import base, find_guests, label, wait  # noqa: E402
 
 DISK_RE = re.compile(r"(scsi|virtio|sata|ide)\d+")   # VM disks that take aio= (not efidisk, tpmstate, unused)
 AIO = "aio=io_uring"
+REBOOT_TIMEOUT = 600      # seconds for a guest to shut down, start and come back
+UNREACHABLE_GRACE = 300   # more seconds past the timeout while the Proxmox API can't be reached
+POLL = 5
+UPTIME_SLACK = 5          # seconds: the guest's uptime is measured by Proxmox, the time since the reboot here
+AGENT_WAIT = 120          # seconds the guest agent gets at least once the guest is back (after an API outage too)
 
 
 def status(pve: PVE, g: dict) -> str:
@@ -154,18 +167,102 @@ def stop(pve: PVE, g: dict, sleep=time.sleep) -> tuple[str, str | None]:
     return status(pve, g), err
 
 
+def agent_enabled(conf: dict) -> bool:
+    """agent: 1 / enabled=1,fstrim_cloned_disks=1 … in a VM's config."""
+    return any(p in ("1", "enabled=1") for p in _parts(conf.get("agent") or ""))
+
+
+def reboot(pve: PVE, g: dict, timeout: int = REBOOT_TIMEOUT, grace: int = UNREACHABLE_GRACE, sleep=time.sleep,
+           clock=time.monotonic) -> tuple[str, str]:
+    """Reboot one running guest through Proxmox (never forced) and wait until it is back: ("rebooted", details),
+    ("failed", why) or (its status, "") for a guest that is not running (left alone)."""
+    try:
+        cur = pve.get(base(g) + "/status/current") or {}
+        if cur.get("status") != "running":
+            return str(cur.get("status") or "unknown"), ""
+        agent = g["type"] == "qemu" and agent_enabled(pve.get(base(g) + "/config") or {})
+        t0 = clock()
+        upid = pve.write("POST", base(g) + "/status/reboot")
+    except PveError as e:
+        return "failed", str(e)
+    task = f"; check task {upid} in Proxmox" if upid else ""
+    task_ok, back, agent_ok = not upid, False, not agent
+    last_ok, api_err, agent_err, up = clock(), None, None, None
+    deadline = t0 + timeout
+    while True:
+        try:
+            if not task_ok:
+                st = pve.get(f"/nodes/{g['node']}/tasks/{upid}/status") or {}
+                if st.get("status") == "stopped":
+                    if st.get("exitstatus") != "OK":
+                        return "failed", f"the reboot task failed: {st.get('exitstatus')}"
+                    task_ok = True
+            if task_ok and not back:
+                cur = pve.get(base(g) + "/status/current") or {}
+                up = cur.get("uptime")
+                if cur.get("status") == "running" and isinstance(up, (int, float)) \
+                        and up <= clock() - t0 + UPTIME_SLACK:
+                    back = True
+                    deadline = max(deadline, clock() + AGENT_WAIT)
+                    left = pending_changes(pve, g)
+                    if left:
+                        return "failed", ("back, but still pending: " + ", ".join(c["key"] for c in left)
+                                          + " (`pve_guest.py pending` shows them)")
+            last_ok, api_err = clock(), None
+        except PveError as e:
+            api_err = e
+        if back and not agent_ok:
+            try:
+                pve.get(base(g) + "/agent/network-get-interfaces")
+                agent_ok = True
+            except PveError as e:
+                agent_err = e
+        if back and agent_ok:
+            return "rebooted", f"running again for {int(up)} s" + (", guest agent answers" if agent else "")
+        now = clock()
+        if now >= deadline and not (api_err and now < deadline + grace):
+            if api_err:
+                return "failed", f"cannot reach the Proxmox API for {int(now - last_ok)} s ({api_err}){task}"
+            if not task_ok:
+                return "failed", f"the reboot task is still running after {timeout} s{task}"
+            if not back:
+                return "failed", (f"not back after {timeout} s: status {cur.get('status')}, uptime {up} s "
+                                  f"(older than the reboot: it did not restart){task}")
+            return "failed", (f"running again, but the guest agent did not answer within {int(now - t0)} s of the "
+                              f"reboot ({agent_err})")
+        sleep(POLL)
+
+
 READ_ACTIONS = ("status", "pending")
 ALL_ACTIONS = ("pending",)
 
 
+def reboot_all(pve: PVE, guests: list[dict], timeout: int = REBOOT_TIMEOUT, **kw) -> int:
+    """One guest at a time; stops at the first that fails and lists the ones not rebooted."""
+    for i, g in enumerate(guests):
+        res, info = reboot(pve, g, timeout, **kw)
+        if res == "rebooted":
+            print(f"{label(g)}: rebooted, {info}")
+        elif res == "failed":
+            print(f"{label(g)}: reboot failed: {info}")
+            rest = guests[i + 1:]
+            if rest:
+                print("Not rebooted: " + ", ".join(label(r) for r in rest))
+            return 1
+        else:
+            print(f"{label(g)}: {res}, left alone (not rebooted)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["status", "pending", "start", "shutdown", "stop"])
+    ap.add_argument("action", choices=["status", "pending", "start", "shutdown", "stop", "reboot"])
     ap.add_argument("guests", nargs="*")
     ap.add_argument("--all", action="store_true", help="pending: every guest of the cluster")
     ap.add_argument("--json", action="store_true", help="status, pending: print JSON")
     ap.add_argument("--timeout", type=int, help="start: seconds to wait for running (default 120); "
-                                                "shutdown: seconds the guest gets to shut down (default 180)")
+                                                "shutdown: seconds the guest gets to shut down (default 180); "
+                                                f"reboot: seconds for each guest to come back (default {REBOOT_TIMEOUT})")
     ap.add_argument("--site", help="the site whose Proxmox holds the guests (default: from the inventory, else the "
                                    "default site)")
     a = ap.parse_args()
@@ -189,6 +286,8 @@ def main() -> int:
         return 0
     if a.action == "pending":
         return show_pending(pve, guests, a.json)
+    if a.action == "reboot":
+        return reboot_all(pve, guests, a.timeout or REBOOT_TIMEOUT)
     rc = 0
     for g in guests:
         before = status(pve, g)

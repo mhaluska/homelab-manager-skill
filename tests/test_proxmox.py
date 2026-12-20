@@ -767,7 +767,7 @@ class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
             if path.endswith("/pending"):
                 return self.pending[int(path.split("/")[4])]
             return None
-        self.pve.get = get
+        self.pve.get = self.base_get = get
 
     def guests(self, *names):
         return self.g.find_guests(self.pve, list(names))
@@ -819,6 +819,126 @@ class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
     def test_all_guests_skips_templates_and_storage(self):
         self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve)], [101, 901])
         self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve, ("qemu",))], [101])
+
+    def fake_reboot(self, task="OK", task_reads=2, fresh=True, pending_after=(), agent="1", agent_silent_reads=1,
+                    down=(None, None), status="running"):
+        """A Proxmox that reboots 101/901 on POST …/status/reboot; the clock runs on the sleeps (self.now)."""
+        self.now = [1000.0]
+        st = {"rebooted_at": None, "task_reads": 0, "agent_reads": 0}
+        orig = self.base_get
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"}]
+
+        def get(path, _method="GET", **params):
+            if down[0] is not None and down[0] <= self.now[0] < down[1]:
+                self.calls.append((_method, path, params))
+                raise self.g.PveError(f"Proxmox API unreachable ({path}): timed out")
+            if path.endswith("/status/reboot"):
+                st["rebooted_at"] = self.now[0]
+                self.pending[int(path.split("/")[4])] = [dict(e) for e in pending_after]
+                orig(path, _method, **params)
+                return "UPID:pve1:reboot"
+            if path.endswith("/tasks/UPID:pve1:reboot/status"):
+                st["task_reads"] += 1
+                done = st["task_reads"] >= task_reads
+                orig(path, _method, **params)
+                return {"status": "stopped", "exitstatus": task} if done else {"status": "running"}
+            if path.endswith("/status/current"):
+                orig(path, _method, **params)
+                if st["rebooted_at"] is None or not fresh:
+                    return {"status": status, "uptime": 86400 + self.now[0]}
+                return {"status": "running", "uptime": int(self.now[0] - st["rebooted_at"])}
+            if path.endswith("/config"):
+                orig(path, _method, **params)
+                return {"agent": agent, "scsi0": self.DISK}
+            if path.endswith("/agent/network-get-interfaces"):
+                orig(path, _method, **params)
+                st["agent_reads"] += 1
+                if st["agent_reads"] <= agent_silent_reads:
+                    raise self.g.PveError("QEMU guest agent is not running")
+                return {"result": []}
+            return orig(path, _method, **params)
+        self.pve.get = get
+
+    def sleep(self, s):
+        self.now[0] += s
+
+    def reboot(self, *names, timeout=600):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = self.g.reboot_all(self.pve, self.guests(*names), timeout, sleep=self.sleep, clock=lambda: self.now[0])
+        return rc, out.getvalue()
+
+    def test_reboot_waits_for_task_fresh_uptime_no_pending_and_agent(self):
+        self.fake_reboot()
+        rc, out = self.reboot("web01", "dns")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("101 web01: rebooted, running again for", out)
+        self.assertIn("guest agent answers", out)
+        self.assertIn("901 dns: rebooted", out)
+        posts = [c[:2] for c in self.calls if c[0] != "GET"]
+        self.assertEqual(posts, [("POST", "/nodes/pve1/qemu/101/status/reboot"),
+                                 ("POST", "/nodes/pve2/lxc/901/status/reboot")])     # one at a time
+        self.assertNotIn("forceStop", str(self.calls))
+        self.assertNotIn("/lxc/901/agent", str(self.calls))                          # no agent in LXC
+        self.assertFalse([c for c in self.calls if c[1].endswith(("/status/stop", "/status/shutdown"))])
+
+    def test_reboot_leaves_a_stopped_guest_alone(self):
+        self.fake_reboot(status="stopped")
+        rc, out = self.reboot("web01")
+        self.assertEqual(rc, 0)
+        self.assertIn("101 web01: stopped, left alone (not rebooted)", out)
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])
+
+    def test_reboot_task_failure_stops_and_lists_the_rest(self):
+        self.fake_reboot(task="VM quit/powerdown failed - got timeout")
+        rc, out = self.reboot("web01", "dns")
+        self.assertEqual(rc, 1)
+        self.assertIn("101 web01: reboot failed: the reboot task failed: VM quit/powerdown failed", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+        self.assertNotIn("/lxc/901/status/reboot", str(self.calls))                  # stopped at the first failure
+
+    def test_reboot_stale_uptime_fails(self):
+        self.fake_reboot(fresh=False)
+        rc, out = self.reboot("web01", "dns", timeout=60)
+        self.assertEqual(rc, 1)
+        self.assertIn("not back after 60 s", out)
+        self.assertIn("it did not restart", out)
+        self.assertIn("check task UPID:pve1:reboot in Proxmox", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+
+    def test_reboot_pending_left_fails(self):
+        self.fake_reboot(pending_after=[{"key": "memory", "value": 2048, "pending": 4096}])
+        rc, out = self.reboot("web01")
+        self.assertEqual(rc, 1)
+        self.assertIn("back, but still pending: memory", out)
+
+    def test_reboot_agent_silent_fails_and_a_slow_agent_is_waited_for(self):
+        self.fake_reboot(agent_silent_reads=10 ** 6)
+        rc, out = self.reboot("web01", timeout=120)
+        self.assertEqual(rc, 1)
+        self.assertIn("the guest agent did not answer within 1", out)
+        self.assertIn("s of the reboot (QEMU guest agent is not running)", out)
+        self.calls.clear()
+        self.fake_reboot(agent_silent_reads=5)
+        self.assertEqual(self.reboot("web01")[0], 0)
+        self.calls.clear()
+        self.fake_reboot(agent="enabled=0,fstrim_cloned_disks=1", agent_silent_reads=10 ** 6)   # agent off: not asked
+        self.assertEqual(self.reboot("web01")[0], 0)
+        self.assertNotIn("/agent/", str(self.calls))
+
+    def test_reboot_tolerates_the_api_out_of_reach_for_a_while(self):
+        self.fake_reboot(down=(1001.0, 1400.0))           # cut off right after the POST, back after ~400 s
+        rc, out = self.reboot("web01", "dns", timeout=300)
+        self.assertEqual(rc, 0, out)                      # past the timeout, within the grace
+        self.assertIn("101 web01: rebooted", out)
+        self.assertTrue([c for c in self.calls if c[1].endswith("/tasks/UPID:pve1:reboot/status")])
+        self.calls.clear()
+        self.fake_reboot(down=(1001.0, 10 ** 9))          # never back
+        rc, out = self.reboot("web01", "dns", timeout=300)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot reach the Proxmox API for", out)
+        self.assertIn("check task UPID:pve1:reboot in Proxmox", out)
+        self.assertIn("Not rebooted: 901 dns", out)
+        self.assertLessEqual(self.now[0], 1000 + 300 + self.g.UNREACHABLE_GRACE + self.g.POLL)
 
 
 class LxdSnapshotTests(unittest.TestCase):  # issue 44
