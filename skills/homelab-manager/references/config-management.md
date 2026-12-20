@@ -106,7 +106,8 @@ counts drifted, failing, unreachable and backup-stale hosts among its warnings.
 Scheduled runs use the launchd job of `scheduled_check.py` (references/discovery.md):
 `scheduled_check.py install --time 07:40 --config-check` adds a daily check-mode run (`config_plan.py`) before the
 overview, so drift shows in the notification. It needs the admin key in the Mac's SSH agent from the keychain
-(`ssh-add --apple-use-keychain`) and passwordless sudo on the hosts; otherwise hosts show as unreachable or
+(`ssh-add --apple-use-keychain`), or an `IdentityFile` in `~/.ssh/config` with its passphrase in the keychain
+(`UseKeychain yes`), and passwordless sudo on the hosts; otherwise hosts show as unreachable or
 failing. `--enforce` (with `--config-check`) then applies the classes under `enforce:` in ownership.yml on the hosts
 where they drifted and notifies what it changed; off by default, never a risky class. Both are approval items and
 recorded in the job (`scheduled_check.py status` shows them).

@@ -1,6 +1,8 @@
 # Ansible
 
-Run from `ansible/` (it holds `ansible.cfg`). SSH via the Mac's agent; no passwords in Git. A playbook that takes
+Run from `ansible/` (it holds `ansible.cfg`). SSH via the Mac's agent, or an `IdentityFile` in `~/.ssh/config`
+whose passphrase is in the keychain (`UseKeychain yes`), which works as well (`check_env.py`'s ssh-agent row is then a
+warning: it reads the config, it can't see the keychain); no passwords in Git. A playbook that takes
 `-e target` fails at once when no inventory was parsed (started elsewhere) or the target matches no host it runs on
 (`tasks/target-check.yml`); before, that was a clean-looking "no hosts matched" run. `-l` only narrows a target:
 the playbook still needs `-e target`, and a limit that leaves none of the target's hosts fails too.
@@ -34,10 +36,10 @@ that release's breaking changes, then `--syntax-check` and a `--check` run of th
    python3 $HM/scripts/ssh_probe.py 10.0.20.0/24 [--user admin]   # SSH hosts network.json knows in the range
    python3 $HM/scripts/ssh_probe.py 10.0.20.11 10.0.20.12 --draft  # given hosts → YAML draft by OS group
    ```
-   Same as `raw` (no Python needed) over `ssh -T`, agent keys only, a timeout per host and a throwaway
+   Same as `raw` (no Python needed) over `ssh -T`, keys only (agent or `IdentityFile`, never a password), a timeout per host and a throwaway
    known_hosts; csh root shells work. It shows the Python this ansible-core can use, the
    `ansible_python_interpreter` to set when `python3` is too old, an OS group, and merges into network.json
-   (better `device_type_guess`). `auth failed` = key not authorized or wrong user (`no SSH key loaded`: the agent is empty, `ssh-add` first): fix, don't skip.
+   (better `device_type_guess`). `auth failed` = key not authorized or wrong user (`no SSH key loaded`: the agent is empty and no `IdentityFile` exists, `ssh-add` first): fix, don't skip.
    `sh did not run` = no POSIX shell (RouterOS, switches): an appliance, not a Linux host. `the shell is
    PowerShell/cmd` = Windows OpenSSH: put it in the `windows` group; `check-updates.yml` reads it.
    Put the reviewed hosts in `hosts.yml`. The probe trusts no host key: `ansible.cfg` checks them, so before
