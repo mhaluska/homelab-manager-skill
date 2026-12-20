@@ -1431,6 +1431,62 @@ def ssh_config(host, port=None, user: str | None = None) -> dict[str, list[str]]
     return opts
 
 
+SSH_NO_KEY_HINT = "ssh-add --apple-use-keychain ~/.ssh/<key>"
+
+
+def ssh_agent_keys(sock: str | None = None) -> tuple[str, list[str]]:
+    """(state, key comments) of the ssh-agent at sock (None: $SSH_AUTH_SOCK; "": no agent, IdentityAgent none).
+    state: "keys" (identities loaded), "empty" (agent reachable, no identities), "unreachable" (no agent answers
+    at the socket), "unset" ($SSH_AUTH_SOCK not set), "unknown" (ssh-add could not run). Asks the agent only."""
+    if sock is not None and not sock:
+        return "unset", []
+    if sock is None and not os.environ.get("SSH_AUTH_SOCK"):
+        return "unset", []
+    env = {**os.environ, **({"SSH_AUTH_SOCK": sock} if sock else {})}
+    try:
+        r = subprocess.run([shutil.which("ssh-add") or "/usr/bin/ssh-add", "-l"], capture_output=True, text=True,
+                           timeout=10, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown", []
+    if r.returncode == 0:
+        return "keys", [l.split()[-1] for l in r.stdout.splitlines() if l.strip()]
+    return {1: "empty", 2: "unreachable"}.get(r.returncode, "unknown"), []
+
+
+def agent_has_keys(sock: str | None) -> bool:
+    """`ssh-add -l` lists an identity in the agent at sock (None: $SSH_AUTH_SOCK); True when it can't tell."""
+    return ssh_agent_keys(sock)[0] in ("keys", "unknown")
+
+
+def ssh_key_source(host, user: str | None = None, port=None, agents: dict | None = None) -> tuple[str, str | None]:
+    """Where ssh would take a key for host from, read from its config (`ssh -G`, no connection; GitHub issues #122,
+    #359): ("agent", socket or None for $SSH_AUTH_SOCK) when the agent its config names (IdentityAgent, else
+    $SSH_AUTH_SOCK) holds one, ("file", path) for the first identity file it would try that exists on disk,
+    ("none", None) when it has neither, ("unknown", None) when ssh -G can't tell. agents caches agent_has_keys."""
+    agents = {} if agents is None else agents
+    opts = ssh_config(host, port, user)
+    if opts is None:
+        return "unknown", None
+    agent = (opts.get("identityagent") or [""])[0]
+    sock = None if agent in ("", "SSH_AUTH_SOCK") else ("" if agent == "none" else
+                                                          os.path.expanduser(agent.strip('"')))
+    if sock not in agents:
+        agents[sock] = agent_has_keys(sock)
+    if agents[sock]:
+        return "agent", sock
+    home = os.path.expanduser("~")
+    for f in opts.get("identityfile") or []:
+        path = os.path.expanduser(f.strip('"').replace("%d", home))
+        if Path(path).is_file():
+            return "file", path
+    return "none", None
+
+
+def has_key(host, user: str | None, port, agents: dict) -> bool:
+    """ssh would have a key to offer host (ssh_key_source); True when it can't tell."""
+    return ssh_key_source(host, user, port, agents)[0] != "none"
+
+
 # --------------------------------------------------------------------------- untrusted data
 
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
