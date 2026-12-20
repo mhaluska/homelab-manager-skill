@@ -38,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cmlib  # noqa: E402
 import hmlib  # noqa: E402
+import naslib  # noqa: E402
 import pve_node_plan as plan  # noqa: E402
 
 STORAGE_WARN_PCT = 80
@@ -621,10 +622,23 @@ def device_rows(cfg: dict, st: dict, docs: dict, managed: dict, net: dict, unifi
     return rows
 
 
+def unreachable_state(d: dict) -> str | None:
+    """The state of a NAS or firewall whose last read failed, None when it was read (GitHub issue #358): "not read"
+    when there is nothing from before, else since when it fails and the date of the findings it keeps."""
+    if not naslib.failed(d):
+        return None
+    note = naslib.stale_note(d)
+    if not note:
+        return f"not read: {d['error']} ({stamp(d.get('last_attempt_at') or d.get('collected_at'))})"
+    n = sum(1 for x in naslib.last_findings(d) if x.get("severity") in ("high", "medium", "low") and not x.get("accepted"))
+    return f"{note} ({n} audit finding(s)): {d['error']}"
+
+
 def synology_state(d: dict) -> str:
     """State of a Synology NAS from synology.json: not read, DSM update, pools not normal, open findings (#254)."""
-    if d.get("error"):
-        return f"not read: {d['error']} ({stamp(d.get('collected_at'))})"
+    down = unreachable_state(d)
+    if down:
+        return down
     up = d.get("update") or {}
     pools = (d.get("storage") or {}).get("pools") or []
     bad = [p.get("id") for p in pools if str(p.get("status") or "").lower() not in ("normal", "")]
@@ -640,8 +654,9 @@ def synology_state(d: dict) -> str:
 def truenas_state(d: dict) -> str:
     """State of a TrueNAS from truenas.json: not read, TrueNAS and app updates, pools not online, open findings
     (GitHub issue #276)."""
-    if d.get("error"):
-        return f"not read: {d['error']} ({stamp(d.get('collected_at'))})"
+    down = unreachable_state(d)
+    if down:
+        return down
     up = d.get("update") or {}
     bad = [p.get("name") for p in d.get("pools") or [] if str(p.get("status") or "").upper() not in ("ONLINE", "")]
     apps = sum(1 for a in d.get("apps") or [] if a.get("upgrade_available") or a.get("image_updates"))
@@ -657,6 +672,9 @@ def truenas_state(d: dict) -> str:
 
 def opnsense_state(d: dict) -> str:
     """State of an OPNsense firewall from opnsense.json: role, update status, open findings (GitHub issue #235)."""
+    down = unreachable_state(d)
+    if down:
+        return down
     fw = d.get("firmware") or {}
     upd = {"current": "up to date", "update": f"{fw.get('updates')} update(s) pending", "major": "major release offered",
            "unchecked": "update status never checked", "error": "update check failed"}.get(fw.get("state"), "")
@@ -1974,7 +1992,12 @@ ZBX_RANK = {"disaster": 0, "high": 1, "average": 2, "warning": 3, "information":
 
 def ros_state(d: dict) -> str:
     """'N audit findings[, M accepted]' of a routeros.json device (accepted ones not in N, GitHub issue #138), or
-    'audited, no findings'."""
+    'audited, no findings'; a router not reachable this time keeps those of its last audit (GitHub issue #358)."""
+    note = naslib.stale_note(d) if not d.get("reachable") else ""
+    if note:
+        f = naslib.last_findings(d)
+        acc = sum(1 for x in f if x.get("accepted"))
+        return f"{note}: {len(f) - acc} audit findings" + (f", {acc} accepted" if acc else "")
     f = d.get("findings") or []
     acc = sum(1 for x in f if x.get("accepted"))
     return (f"{len(f) - acc} audit findings" + (f", {acc} accepted" if acc else "")) if f else "audited, no findings"

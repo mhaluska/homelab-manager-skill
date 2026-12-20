@@ -1,7 +1,8 @@
 """Shared helpers of the read-only NAS audits (synology_api.py, truenas_api.py; GitHub issues #254, #276).
 
-Parsing that tolerates missing keys, finding records with accept lists, the inventory targets, TLS contexts (a CA
-file or a pinned certificate) and the discovery files (synology.json, truenas.json and their -containers.json).
+Parsing that tolerates missing keys, finding records with accept lists, what a device that could not be read keeps
+(its last good record and findings; also used by routeros_audit.py and opnsense_api.py, GitHub issue #358), the
+inventory targets, TLS contexts (a CA file or a pinned certificate) and the discovery files (synology.json, truenas.json and their -containers.json).
 Python 3 stdlib only.
 """
 from __future__ import annotations
@@ -149,7 +150,7 @@ def accepted_findings(keyed: list[tuple[str, str, str]], accepted=frozenset()) -
 def finding_lines(rec: dict, accepts: set, accept_var: str) -> list[str]:
     """The Markdown lines of one NAS's findings: open ones, accepted ones, stale accept keys, unread sections."""
     f = sorted(rec.get("findings") or [], key=lambda x: (ORDER.get(x["severity"], 9), x["key"]))
-    stale = sorted(hmlib.accept_unused(accepts, {x["key"] for x in f})) if not rec.get("error") else []
+    stale = sorted(hmlib.accept_unused(accepts, {x["key"] for x in f})) if not failed(rec) else []
     lines = [f"- **{x['severity']}** — {x['text']} · `{x['key']}`" for x in f if not x.get("accepted")]
     if not [x for x in f if not x.get("accepted")]:
         lines.append("- no findings")
@@ -167,6 +168,82 @@ def finding_lines(rec: dict, accepts: set, accept_var: str) -> list[str]:
 
 def open_count(rec: dict) -> int:
     return sum(1 for x in rec.get("findings") or [] if x["severity"] != "info" and not x.get("accepted"))
+
+
+# --------------------------------------------------------------------------- a device that could not be read (#358)
+
+NOT_INSPECTED = "not-inspected"
+STALE_KEYS = ("error", "last_error", "last_attempt_at", "stale_since")
+
+
+def failed(rec) -> bool:
+    """True when the last read of a device failed. An `error` an older version left after a good read (it never
+    cleared it, GitHub issue #358) doesn't count: such a record has findings without `not-inspected`."""
+    if not isinstance(rec, dict) or not rec.get("error"):
+        return False
+    if rec.get("last_attempt_at") or not isinstance(rec.get("findings"), list):
+        return True
+    return any(isinstance(f, dict) and f.get("key") == NOT_INSPECTED for f in rec["findings"])
+
+
+def last_findings(rec: dict) -> list[dict]:
+    """The findings of the last good read a record keeps (all but `not-inspected`)."""
+    return [f for f in rec.get("findings") or [] if isinstance(f, dict) and f.get("key") and f.get("severity")
+            and f["key"] != NOT_INSPECTED]
+
+
+def stale_note(rec: dict) -> str:
+    """"not reachable since <date>; findings as of <date>" of a device whose last read failed but that keeps the
+    findings of an earlier good one, else ""."""
+    if not isinstance(rec, dict) or not rec.get("stale_since") or not last_findings(rec):
+        return ""
+    return (f"not reachable since {str(rec['stale_since'])[:10]}; findings as of "
+            f"{str(rec.get('audited_at') or rec.get('collected_at') or '?')[:10]}")
+
+
+def stale_findings(rec: dict, accepted=frozenset(), error: str | None = None) -> list[dict]:
+    """`not-inspected` and, next to it, the findings of the last good read (the accept list applied again)."""
+    err = error or rec.get("last_error") or rec.get("error") or "not reachable"
+    note = stale_note(rec)
+    head = finding(NOT_INSPECTED, "high", f"not inspected: {err}" + (f" ({note})" if note else ""))
+    return accepted_findings([head] + [(f["key"], f["severity"], f.get("text") or "") for f in last_findings(rec)],
+                             accepted)
+
+
+def stale_record(old, ident: dict, error: str, now: str, accepted=frozenset(), audit: bool = True) -> dict:
+    """The record of a device this run could not read: the last good one (data, findings, collected_at and
+    audited_at) with the error (`error`, `last_error`), when it was tried (`last_attempt_at`) and since when it fails
+    (`stale_since`: the first failure, kept by later ones); `not-inspected` goes next to the last findings. ident:
+    what this run knows anyway (site, address, port)."""
+    old = old if isinstance(old, dict) else {}
+    rec = {**old, **ident, "error": error, "last_error": error, "last_attempt_at": now,
+           "stale_since": (old.get("stale_since") if failed(old) else None) or now}
+    rec.setdefault("collected_at", now)
+    rec.setdefault("unread", {})
+    if audit or "findings" in old:
+        rec["findings"] = stale_findings(rec, accepted, error)
+        rec.setdefault("audited_at", now)
+    return rec
+
+
+def cleared(rec: dict) -> dict:
+    """A record after a good read: the marks of a failed one (error, stale_since, `not-inspected`) gone."""
+    for k in STALE_KEYS:
+        rec.pop(k, None)
+    if isinstance(rec.get("findings"), list):
+        rec["findings"] = [f for f in rec["findings"] if not (isinstance(f, dict) and f.get("key") == NOT_INSPECTED)]
+    return rec
+
+
+def previous(cfg: dict, discovery: str, key: str = "devices") -> dict:
+    """{name: record} of a discovery file as the last run left it ({} when missing or unreadable): what a failed
+    read keeps."""
+    try:
+        doc = json.loads(hmlib.discovery_file(cfg["_root"], discovery).read_text())
+    except (OSError, ValueError):
+        return {}
+    recs = doc.get(key) if isinstance(doc, dict) else None
+    return {k: v for k, v in recs.items() if isinstance(v, dict)} if isinstance(recs, dict) else {}
 
 
 # --------------------------------------------------------------------------- inventory, TLS
@@ -271,6 +348,8 @@ def store(cfg: dict, recs: dict[str, dict], discovery: str, containers: str, scr
         devs = doc.setdefault("devices", {})
         for name, rec in recs.items():
             devs[name] = {**(devs.get(name) or {}), **{k: v for k, v in rec.items() if k != "containers"}}
+            if not rec.get("error"):
+                cleared(devs[name])   # a good read: the NAS is back (GitHub issue #358)
         doc.update(updated_at=now, note=note)
         hmlib.atomic_write(path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
     with_c = {n: r for n, r in recs.items() if "containers" in r}
@@ -299,13 +378,20 @@ def recompute(cfg: dict, discovery: str, script: str, accepts: dict[str, set], f
               "first.", file=err)
         return hmlib.UNREACHABLE
     for name, rec in devs.items():
-        rec["findings"] = findings_of(rec, accepts.get(name, set()))
+        if failed(rec):   # not reachable last time: its last findings stay, next to not-inspected (#358)
+            rec["findings"] = stale_findings(rec, accepts.get(name, set()))
+        else:
+            rec.pop("error", None)   # left by an older version after a good read
+            rec["findings"] = findings_of(rec, accepts.get(name, set()))
     out.write(report_of(devs, accepts))
     if not no_write:
         with hmlib.file_lock(path):
             full = load_doc(path, script)
             for name, rec in devs.items():
-                full.setdefault("devices", {}).setdefault(name, {})["findings"] = rec["findings"]
+                d = full.setdefault("devices", {}).setdefault(name, {})
+                d["findings"] = rec["findings"]
+                if "error" not in rec:
+                    d.pop("error", None)
             hmlib.atomic_write(path, json.dumps(full, indent=2, sort_keys=True) + "\n")
         print(f"Recomputed the findings in {path.relative_to(cfg['_root'])}", file=err)
     return 0

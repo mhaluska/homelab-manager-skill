@@ -393,6 +393,33 @@ class CommandTests(unittest.TestCase):
         self.assertIn("`not-inspected`", out)
         self.assertFalse((self.root / "discovery").exists())
 
+    def test_unreachable_keeps_the_last_findings_until_recovered(self):   # GitHub issue #358
+        path = self.root / "discovery" / "synology.json"
+        dev = lambda: json.loads(path.read_text())["devices"]["nas1"]
+        self.run_cmd("audit")
+        good = dev()
+        keys = {f["key"] for f in good["findings"]}
+        self.fake.http = 503
+        rc, out, _ = self.run_cmd("audit")
+        self.assertEqual(rc, hmlib.UNREACHABLE)
+        d = dev()
+        self.assertEqual({f["key"] for f in d["findings"]}, keys | {"not-inspected"})
+        self.assertEqual((d["audited_at"], d["collected_at"], d["storage"]),
+                         (good["audited_at"], good["collected_at"], good["storage"]))
+        self.assertEqual(d["stale_since"], d["last_attempt_at"])
+        self.assertIn(f"not reachable since {d['stale_since'][:10]}; findings as of {good['audited_at'][:10]}", out)
+        self.assertIn("telnet-enabled", out)
+        rc, out, _ = self.run_cmd("recompute")
+        self.assertEqual(rc, 0)
+        self.assertEqual({f["key"] for f in dev()["findings"]}, keys | {"not-inspected"})
+        self.fake.http = None
+        rc, _, _ = self.run_cmd("audit")
+        self.assertEqual(rc, 0)
+        d = dev()
+        self.assertFalse({"error", "last_error", "last_attempt_at", "stale_since"} & set(d))
+        self.run_cmd("recompute")
+        self.assertEqual({f["key"] for f in dev()["findings"]}, keys)
+
     def test_missing_secret_names_with_secrets(self):
         rc, _, err = self.run_cmd("audit", env={"SYNOLOGY_USER": "", "SYNOLOGY_PASSWORD": ""})
         self.assertEqual(rc, 3)
@@ -478,6 +505,21 @@ class JoinTests(unittest.TestCase):
         self.assertIn("- high: Telnet is enabled", text)
         self.assertIn("the Synology NAS audit (`synology.json`, 2027-01-15)", text)
         self.assertNotIn("## Synology NAS", sa.report(cfg, {}, None, {}, set(), None))
+
+    def test_unreachable_nas_in_overview_and_security_audit(self):   # GitHub issue #358
+        import overview
+        import naslib
+        import security_audit as sa
+        self.rec = naslib.stale_record(self.rec, {"site": "default"}, "https://192.0.2.20:5001: HTTP 503",
+                                       "2027-01-20T09:00:00+00:00", {"ssh-enabled"})
+        cfg = self.write()
+        md = overview.render(cfg, self.managed, "test")
+        self.assertIn("| not reachable since 2027-01-20; findings as of 2027-01-15 (22 audit finding(s)): "
+                      "https://192.0.2.20:5001: HTTP 503 |", md)
+        found, when, _ = sa.synology_found(Path(self.d), {"default"})
+        text = sa.report(cfg, {}, None, {}, set(), None, sources={"synology.json": when}, nas=found)
+        self.assertIn("(not reachable since 2027-01-20; findings as of 2027-01-15) — nas1 · `not-inspected`", text)
+        self.assertIn("- high: Telnet is enabled", text)
 
 
 if __name__ == "__main__":

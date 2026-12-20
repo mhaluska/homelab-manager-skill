@@ -1056,14 +1056,18 @@ def store(cfg: dict, recs: dict[str, dict]) -> list[Path]:
 def read_all(cfg: dict, nas: list[dict], audit: bool, warn_days: int = WARN_DAYS) -> tuple[dict, int]:
     keys = api_keys(cfg, nas)
     out, rc = {}, 0
+    before = naslib.previous(cfg, DISCOVERY)
     for n in nas:
+        ident = {"site": n["site"], "address": n["address"], "port": n["port"]}
         try:
             with client(cfg, n, keys[n["name"]]) as c:
                 rec = collect(c, audit)
-        except ApiError as e:
-            rec = {"collected_at": iso(time.time()), "error": f"{n['address']}:{n['port']}: {e}", "unread": {}}
+        except ApiError as e:   # the last good record and findings stay, marked stale (GitHub issue #358)
+            out[n["name"]] = naslib.stale_record(before.get(n["name"]), ident, f"{n['address']}:{n['port']}: {e}",
+                                                 iso(time.time()), n["accept"], audit)
             rc = hmlib.UNREACHABLE
-        rec.update(site=n["site"], address=n["address"], port=n["port"])
+            continue
+        rec.update(ident)
         if audit:
             rec["findings"] = device_findings(rec, n["accept"], warn_days=warn_days)
             rec["audited_at"] = rec["collected_at"]
@@ -1073,7 +1077,8 @@ def read_all(cfg: dict, nas: list[dict], audit: bool, warn_days: int = WARN_DAYS
 
 def summary(name: str, rec: dict) -> str:
     if rec.get("error"):
-        return f"{name}: not read: {rec['error']}"
+        note = naslib.stale_note(rec)
+        return f"{name}: not read: {rec['error']}" + (f" ({note})" if note else "")
     s, up = rec.get("system") or {}, rec.get("update") or {}
     parts = [s.get("model") or "?", f"TrueNAS {s.get('version') or '?'}"]
     if up:
