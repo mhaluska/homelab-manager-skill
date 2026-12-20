@@ -741,6 +741,86 @@ class PveSnapshotTests(unittest.TestCase):  # issue 37
             self.s.find_guests(self.pve, ["web01", "nas-lxd1"])
 
 
+class PveGuestPendingRebootAioTests(unittest.TestCase):  # GitHub issue #356
+    DISK = "local-lvm:vm-101-disk-0,discard=on,iothread=1,size=32G"
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import proxmox_inventory
+        import pve_guest
+        self.g = pve_guest
+        self.pve = proxmox_inventory.PVE("https://pve.example:8006", "homelab@pve!rw=s3cret", None)
+        self.calls = []
+        self.pending = {101: [], 901: []}
+        self.answers = {}            # path suffix → callable or value, checked first
+
+        def get(path, _method="GET", **params):
+            self.calls.append((_method, path, params))
+            for suffix, ans in self.answers.items():
+                if path.endswith(suffix):
+                    return ans(_method, params) if callable(ans) else ans
+            if path == "/cluster/resources":
+                return [{"type": "qemu", "vmid": 101, "name": "web01", "node": "pve1"},
+                        {"type": "lxc", "vmid": 901, "name": "dns", "node": "pve2"},
+                        {"type": "qemu", "vmid": 9050, "name": "tpl", "node": "pve1", "template": 1},
+                        {"type": "storage", "id": "x"}]
+            if path.endswith("/pending"):
+                return self.pending[int(path.split("/")[4])]
+            return None
+        self.pve.get = get
+
+    def guests(self, *names):
+        return self.g.find_guests(self.pve, list(names))
+
+    def test_aio_only_classification(self):
+        aio = self.g.aio_only
+        self.assertTrue(aio("scsi0", self.DISK, self.DISK + ",aio=io_uring"))
+        self.assertTrue(aio("virtio1", self.DISK, "local-lvm:vm-101-disk-0,aio=io_uring,size=32G,iothread=1,discard=on"))
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK.replace("32G", "40G") + ",aio=io_uring"))   # resized
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK + ",aio=io_uring,cache=writeback"))         # other option
+        self.assertFalse(aio("scsi0", self.DISK, self.DISK + ",aio=native"))
+        self.assertFalse(aio("scsi0", self.DISK + ",aio=native", self.DISK + ",aio=io_uring"))
+        self.assertFalse(aio("scsi0", self.DISK, "other:vm-101-disk-0,discard=on,iothread=1,size=32G,aio=io_uring"))
+        self.assertFalse(aio("net0", "virtio=AA,bridge=vmbr0", "virtio=AA,bridge=vmbr0,aio=io_uring"))  # not a disk
+        self.assertFalse(aio("scsi1", None, self.DISK + ",aio=io_uring"))                                # new disk
+
+    def test_pending_lists_only_changes_and_exits_1_for_more_than_aio(self):
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK, "pending": self.DISK + ",aio=io_uring"},
+                             {"key": "name", "value": "web01"}, {"key": "digest", "value": "abc"}]
+        self.pending[901] = [{"key": "memory", "value": 512}]
+        gs = self.guests("web01", "dns")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, False), 0)
+        self.assertIn("101 web01: 1 pending (1 aio only)", out.getvalue())
+        self.assertIn(f"scsi0: {self.DISK} → {self.DISK},aio=io_uring  [aio only]", out.getvalue())
+        self.assertIn("901 dns: nothing pending", out.getvalue())                 # LXC: no aio there
+        self.assertNotIn("name:", out.getvalue())
+        self.pending[101] += [{"key": "memory", "value": 2048, "pending": 4096},
+                              {"key": "net1", "value": "virtio=AA,bridge=vmbr1", "delete": 1},
+                              {"key": "cores", "pending": 4}]
+        self.pending[901] = [{"key": "memory", "value": 512, "pending": 1024}, {"key": "mp0", "value": "x", "delete": 1}]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, False), 1)
+        text = out.getvalue()
+        for line in ("memory: 2048 → 4096", "net1: virtio=AA,bridge=vmbr1 → deleted", "cores: (unset) → 4",
+                     "901 dns: 2 pending", "memory: 512 → 1024", "mp0: x → deleted",
+                     "Pending besides aio=io_uring on 101 web01, 901 dns"):
+            self.assertIn(line, text)
+        self.pending[101] = [{"key": "scsi0", "value": self.DISK,
+                              "pending": self.DISK.replace("32G", "40G") + ",aio=io_uring"}]
+        self.pending[901] = []
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.g.show_pending(self.pve, gs, True), 1)            # a resize in between: flagged
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["101 web01"][0]["aio_only"], False)
+        self.assertEqual(res["901 dns"], [])
+        self.assertFalse([c for c in self.calls if c[0] != "GET"])                 # read-only
+
+    def test_all_guests_skips_templates_and_storage(self):
+        self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve)], [101, 901])
+        self.assertEqual([g["vmid"] for g in self.g.all_guests(self.pve, ("qemu",))], [101])
+
+
 class LxdSnapshotTests(unittest.TestCase):  # issue 44
     def setUp(self):
         sys.path.insert(0, str(SCRIPTS))

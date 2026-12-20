@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Status of a Proxmox guest, starting one that is stopped and shutting one down (VMs and LXC containers).
+"""Status of a Proxmox guest, its pending changes, starting one that is stopped and shutting one down (VMs and LXC
+containers).
 
     pve_guest.py status <guest…> [--json]           # read-only token
+    pve_guest.py pending [<guest…>|--all] [--json]   # read-only token
     pve_guest.py start <guest…> [--timeout 120]      # provisioning token (HomelabProvisioner: VM.PowerMgmt)
     pve_guest.py shutdown <guest…> [--timeout 180]   # provisioning token; the guard asks
     pve_guest.py stop <guest…>                       # provisioning token; the guard asks
@@ -13,6 +15,10 @@ patch-linux.yml uses it when an LXC guest it rebooted comes back stopped instead
 for LXC) and waits up to --timeout seconds; a guest still running then is left running and reported (exit 1),
 never forced. `stop` is the hard way, like pulling the power: only when a shutdown did not work, with the user's
 yes. A guest that is already stopped is left alone (GitHub issue #155).
+`pending` lists per guest (--all: every guest of the cluster) the config keys that change when Proxmox next starts
+it (`key: current → pending`, or deleted). A disk whose pending string is the current one plus `aio=io_uring` is
+marked aio only; exit 1 when anything else is pending (another option, a different size= from a resize in between,
+CPU, memory, a deleted key …), so it is the check before a power cycle (GitHub issue #356).
 --site NAME: a guest of another site's Proxmox (sites: in homelab.yaml), with that site's tokens. Without it, a
 guest that is an inventory host takes its site from the inventory, like pve_snapshot.py (GitHub issue #197).
 """
@@ -20,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -29,10 +36,75 @@ import hmlib  # noqa: E402
 from proxmox_inventory import PVE  # noqa: E402
 from pve_snapshot import base, find_guests, label, wait  # noqa: E402
 
+DISK_RE = re.compile(r"(scsi|virtio|sata|ide)\d+")   # VM disks that take aio= (not efidisk, tpmstate, unused)
+AIO = "aio=io_uring"
+
 
 def status(pve: PVE, g: dict) -> str:
     """running / stopped / paused …, as Proxmox reports it now."""
     return str((pve.get(base(g) + "/status/current") or {}).get("status") or "unknown")
+
+
+def all_guests(pve: PVE, types=("qemu", "lxc")) -> list[dict]:
+    """Every VM and container of the cluster (no templates), by VMID."""
+    res = [r for r in (pve.get("/cluster/resources", type="vm") or [])
+           if r.get("type") in types and not r.get("template")]
+    return sorted(res, key=lambda r: int(r.get("vmid") or 0))
+
+
+def _parts(s: str) -> list[str]:
+    return [p for p in str(s).split(",") if p]
+
+
+def aio_only(key: str, current, pending) -> bool:
+    """A disk whose pending string is its current one plus aio=io_uring (the options in any order)."""
+    if not DISK_RE.fullmatch(key) or current is None or pending is None:
+        return False
+    cur, new = _parts(current), _parts(pending)
+    if not cur or not new or cur[0] != new[0] or any(p.startswith("aio=") for p in cur):
+        return False
+    return sorted(new[1:]) == sorted(cur[1:] + [AIO])
+
+
+def pending_changes(pve: PVE, g: dict) -> list[dict]:
+    """The keys the next Proxmox start changes: [{key, current, pending, delete, aio_only}] (current/pending None when
+    the key is new or goes away)."""
+    out = []
+    for e in pve.get(base(g) + "/pending") or []:
+        key = str(e.get("key") or "")
+        if not key or ("pending" not in e and not e.get("delete")):
+            continue
+        cur = None if e.get("value") is None else str(e["value"])
+        new = None if e.get("delete") or e.get("pending") is None else str(e["pending"])
+        out.append({"key": key, "current": cur, "pending": new, "delete": bool(e.get("delete")),
+                    "aio_only": not e.get("delete") and aio_only(key, cur, new)})
+    return sorted(out, key=lambda c: c["key"])
+
+
+def change_line(c: dict) -> str:
+    cur = "(unset)" if c["current"] is None else c["current"]
+    new = "deleted" if c["delete"] else c["pending"]
+    return f"{c['key']}: {cur} → {new}" + ("  [aio only]" if c["aio_only"] else "")
+
+
+def show_pending(pve: PVE, guests: list[dict], as_json: bool) -> int:
+    res = {label(g): pending_changes(pve, g) for g in guests}
+    other = sorted(w for w, cs in res.items() if any(not c["aio_only"] for c in cs))
+    if as_json:
+        print(json.dumps(res, indent=2))
+        return 1 if other else 0
+    for w, cs in res.items():
+        if not cs:
+            print(f"{w}: nothing pending")
+            continue
+        n_aio = sum(c["aio_only"] for c in cs)
+        print(f"{w}: {len(cs)} pending" + (f" ({n_aio} aio only)" if n_aio else ""))
+        for c in cs:
+            print("  " + change_line(c))
+    if other:
+        print(f"\nPending besides aio=io_uring on {', '.join(other)}: the next Proxmox start applies it too. Check "
+              "each one is wanted (a size= other than the disk's now: write the string again with the current size).")
+    return 1 if other else 0
 
 
 def start(pve: PVE, g: dict, timeout: int = 120, sleep=time.sleep) -> str:
@@ -82,30 +154,41 @@ def stop(pve: PVE, g: dict, sleep=time.sleep) -> tuple[str, str | None]:
     return status(pve, g), err
 
 
+READ_ACTIONS = ("status", "pending")
+ALL_ACTIONS = ("pending",)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["status", "start", "shutdown", "stop"])
-    ap.add_argument("guests", nargs="+")
-    ap.add_argument("--json", action="store_true", help="status: print {guest: status} as JSON")
+    ap.add_argument("action", choices=["status", "pending", "start", "shutdown", "stop"])
+    ap.add_argument("guests", nargs="*")
+    ap.add_argument("--all", action="store_true", help="pending: every guest of the cluster")
+    ap.add_argument("--json", action="store_true", help="status, pending: print JSON")
     ap.add_argument("--timeout", type=int, help="start: seconds to wait for running (default 120); "
                                                 "shutdown: seconds the guest gets to shut down (default 180)")
     ap.add_argument("--site", help="the site whose Proxmox holds the guests (default: from the inventory, else the "
                                    "default site)")
     a = ap.parse_args()
+    if a.all and (a.guests or a.action not in ALL_ACTIONS):
+        ap.error(f"--all goes with {' or '.join(ALL_ACTIONS)} and no guests")
+    if not a.all and not a.guests:
+        ap.error("name the guests (VMIDs or names)" + (" or --all" if a.action in ALL_ACTIONS else ""))
     try:
         cfg = hmlib.load_config()
         site = a.site or hmlib.infer_site(cfg, a.guests, prog="pve_guest")
         px = hmlib.proxmox_site(cfg, site)
-        secret = hmlib.proxmox_token_name(px, "read_only" if a.action == "status" else "provisioning")
+        secret = hmlib.proxmox_token_name(px, "read_only" if a.action in READ_ACTIONS else "provisioning")
         pve = PVE(hmlib.pick_endpoint(px), hmlib.read_secret(cfg, secret), hmlib.proxmox_ssl_context(cfg, px))
     except hmlib.ConfigError as e:
         print(f"pve_guest: {e}", file=sys.stderr)
         return 3
-    guests = find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
+    guests = all_guests(pve) if a.all else find_guests(pve, a.guests, hmlib.site_hint(cfg, site))
     if a.action == "status":
         res = {w: status(pve, g) for w, g in zip(a.guests, guests)}
         print(json.dumps(res, indent=2) if a.json else "\n".join(f"{w}: {s}" for w, s in res.items()))
         return 0
+    if a.action == "pending":
+        return show_pending(pve, guests, a.json)
     rc = 0
     for g in guests:
         before = status(pve, g)
