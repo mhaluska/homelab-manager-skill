@@ -940,8 +940,10 @@ def wireless_findings(dev: dict) -> list[tuple[str, str, str]]:
             by_prof.setdefault(n["profile"], []).append(n)
     for prof, ns in by_prof.items():
         if len({n["bridge"] for n in ns}) > 1 and len({n["ssid"] for n in ns}) > 1:
+            ssids = ", ".join(f"`{clean(n['ssid'], 32)}` ({clean(n['bridge'], 20) if n['bridge'] else 'no bridge'})"
+                              for n in ns)
             out.append((f"wifi-shared-security-{key_part(prof)}", "medium",
-                        f"SSIDs {', '.join(f'`{clean(n['ssid'], 32)}` ({clean(n['bridge'], 20) if n['bridge'] else 'no bridge'})' for n in ns)} "
+                        f"SSIDs {ssids} "
                         f"share security profile `{clean(prof, 30)}`, so one password: whoever may join one network can "
                         "join the other. Give each network its own profile and key"))
     seen = set()
