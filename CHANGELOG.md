@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.88.4 — 2026-12-20
 
 Two small report fixes: the security report no longer keeps stale copies of its NAS and DNS sections, and
 `pve_guest.py reboot` prints the right uptime.
