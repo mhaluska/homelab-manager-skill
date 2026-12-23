@@ -18,6 +18,13 @@ jobs:
           fetch-depth: 0          # template-history.json is checked against the release tags
           fetch-tags: true
 
+      # the stock Mac's /usr/bin/python3 is 3.9: syntax that needs a newer Python must fail here (GitHub issue #357).
+      # A step, not a job of its own: macOS runners are scarce, and a second one may never come
+      - name: Compile every script with the Mac's own Python
+        run: |
+          /usr/bin/python3 --version
+          git ls-files -z '*.py' | xargs -0 /usr/bin/python3 -m py_compile
+
       - name: Tools
         run: |                    # nmap is optional: the tests that need it skip without it
           brew install yq
@@ -28,17 +35,6 @@ jobs:
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests
-
-  python39:
-    # the stock Mac's /usr/bin/python3 is 3.9: syntax that needs a newer Python must fail here (GitHub issue #357)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1 (Node 24)
-
-      - name: Compile every script with the Mac's own Python
-        run: |
-          /usr/bin/python3 --version
-          git ls-files -z '*.py' | xargs -0 /usr/bin/python3 -m py_compile
 
   template:
     runs-on: ubuntu-latest
