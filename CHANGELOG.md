@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.89.0 — 2026-12-23
 
 Zabbix host macros can be changed and removed again, and you now learn when a changed discovery filter really takes
 effect.
