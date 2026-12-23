@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import hmlib
+import zbx_lld
 import zbx_objects
 import zbxlib
 
@@ -251,6 +252,8 @@ class Plan:
         self.errors: list[str] = []
         self.notes: list[str] = []
         self.allowed: dict[str, set] = {}     # id kind → ids apply may write (defence in depth)
+        # (host, its id | template, its name; macro) that change on what exists, for zbx_lld.macro_notes (#363)
+        self.macro_changes: list[tuple[str, str, str]] = []
         self.wanted_hg: set[str] = set()      # groups config.yaml wants that this plan couldn't create (an error
         self.wanted_tg: set[str] = set()      # says why): not reported again as missing for each host
 
@@ -275,6 +278,11 @@ class Plan:
 def macro_ops(plan: Plan, kind: str, target: str, owner_ref: dict, actual: list[dict], desired: dict):
     """Per-macro usermacro.create/update/delete for a host or template (owner_ref = {"$host": …}/{"$template": …})."""
     have = {m["macro"]: m for m in actual or []}
+    known = owner_ref.get("$hostid") or owner_ref.get("$template")      # a host this plan creates has no rules yet
+
+    def changed(macro: str):
+        if known:
+            plan.macro_changes.append((kind, str(known), macro))
     for macro, want in sorted((desired or {}).items()):
         secret = is_secret(want)
         wtype = "1" if secret else str((want or {}).get("type", "0")) if isinstance(want, dict) else "0"
@@ -286,6 +294,7 @@ def macro_ops(plan: Plan, kind: str, target: str, owner_ref: dict, actual: list[
             plan.add(kind, "create", target, "usermacro.create",
                      {"hostid": owner_ref, "macro": macro, "value": wval, "type": wtype, "description": wdesc},
                      [f"macro {macro} +" + (" (secret)" if secret else f" = {wval}")])
+            changed(macro)
             continue
         diff = []
         if str(cur.get("type", "0")) != wtype:
@@ -301,10 +310,13 @@ def macro_ops(plan: Plan, kind: str, target: str, owner_ref: dict, actual: list[
             plan.add(kind, "update", target, "usermacro.update",
                      {"hostmacroid": cur.get("hostmacroid"), "value": wval, "type": wtype, "description": wdesc},
                      [f"macro {macro}: " + ", ".join(diff)])
+            if diff != ["description"]:
+                changed(macro)
     for macro in sorted(set(have) - set(desired or {})):
         plan.allow("hostmacro", have[macro].get("hostmacroid"))
         plan.add(kind, "delete", target, "usermacro.delete", [have[macro].get("hostmacroid")],
                  [f"macro {macro} -"], destructive=True)
+        changed(macro)
 
 
 # --------------------------------------------------------------------------- groups and their rights (#245)
@@ -1299,7 +1311,8 @@ def cmd_plan(a, cfg) -> int:
         admin_c = zbxlib.connect(cfg, "admin")
         admin_c.role = "ro"          # planning only reads, whatever the token could do
     rotate = bool(getattr(a, "rotate_psk", False))
-    plan, _ = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), a.admin, rotate)
+    plan, st = compute(cfg, c, admin_c, zabbix_api.inventory(root, cfg), a.admin, rotate)
+    plan.notes += zbx_lld.macro_notes(c, plan, st)
     print(plan_text(plan))
     if plan.errors:
         print(f"{len(plan.errors)} error(s): fix zabbix/config.yaml (nothing saved)", file=sys.stderr)
@@ -1513,6 +1526,8 @@ def cmd_apply(a, cfg) -> int:
         print(f"  done {o['kind']} {o['target']}: {'; '.join(o['changes'])}")
     path.unlink(missing_ok=True)
     print(f"Applied {done} change(s); removed {a.plan_file}. Refresh: zabbix_api.py discover")
+    for n in zbx_lld.macro_notes(c, plan, st):
+        print(f"  note: {n}")
     problems = zbx_objects.verify(applied, admin_c or c, st.get("_refs")) if st.get("_refs") is not None else []
     for p in problems:
         print(f"  VERIFY: {p}", file=sys.stderr)

@@ -208,6 +208,23 @@ engine (`zbx_objects.py`, a spec table per kind) reads, compares, plans and appl
 plan is exactly the same, checks every ID against the plan and resolves all secrets before the first write. The
 guard asks for every apply. Commit `zabbix/config.yaml` with the change; `plan.json` is deleted after the apply.
 
+### LLD filter macros: when a change takes effect (GitHub issue #363)
+
+A macro such as `{$VFS.FS.FSNAME.NOT_MATCHES}` works in an LLD rule's filter, and the filter runs only on a list
+that got through the rule's preprocessing. Many stock rules have "Discard unchanged with heartbeat" (1h or 6h): an
+unchanged list is dropped until the heartbeat is over, a run by hand included. So a changed macro takes up to
+heartbeat + interval (6h + 1h), and the excluded items keep their triggers until then. `plan` and `apply` print a
+note with that upper bound for each host or wrapper macro they change that a rule's filter or overrides use (not
+for global macros); tell the user that time, not the rule's interval. Zabbix has no "last processed" time, so the
+exact moment isn't known.
+
+`execute-now <host> <key> [--wait 60]` (rw token, managed hosts, the guard asks) runs an item or LLD rule now: for
+a dependent one its master item; active agent checks, trappers and SNMP traps are refused, Zabbix can't run them.
+It prints an item's new value, or which discovered items changed. "No change seen" is not a failure: the result is
+the same as before, or the run was discarded (it says beforehand when a heartbeat can do that). The server runs
+the check with its cached configuration, reloaded every 10 s by default, so after 20 s without a result it asks
+for a second run.
+
 ## New hosts, renames, decommissioning
 
 - **New guest**: the plan for it lists three steps up front (tofu, `zabbix-agent2.yml`, the `zabbix/` entry with

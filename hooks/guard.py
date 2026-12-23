@@ -122,6 +122,8 @@ RULES: list[tuple[re.Pattern, str, str]] = [
      "Deletes ended Zabbix maintenance windows the skill opened (GitHub issue #348)."),
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\sack\b"), ASK,
      "Acknowledges (and may close) Zabbix problems on a host."),
+    (re.compile(r"zabbix_api\.py\b[^\n;&|]*\sexecute-now\b"), ASK,
+     "Runs a Zabbix item or discovery rule now (GitHub issue #363)."),
     (re.compile(r"zabbix_api\.py\b(?![^\n;&|]*--compare)[^\n;&|]*\stemplate-import\b"), ASK,
      "Imports a template into Zabbix (updates it on every host that links it)."),
     (re.compile(r"zabbix_api\.py\b[^\n;&|]*\s(template-fetch\b|templates\b[^\n;&|]*--upstream\b)"), ASK,
@@ -1895,6 +1897,7 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
                               write=("start", "stop"), writes=_APPLY),
         "gate": Cmd(opts={"--phase": V, "--hosts": M, "--min": V, "--since": V, "--settle": V}),
         "ack": WRITE,
+        "execute-now": WRITE,   # task.create (GitHub issue #363)
         "audit": Cmd(opts={"--no-write": F}),
         "templates": Cmd(opts={"--branch": V}, writes={"--upstream": F}),   # --upstream downloads from GitHub
         "template-fetch": WRITE,

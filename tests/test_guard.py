@@ -995,6 +995,7 @@ class GuardConfigTests(unittest.TestCase):
         w = "python3 /p/with_secrets.py zabbix-rw -- python3 /p/zabbix_api.py"
         for cmd in (f"{w} apply zabbix/plan.json", f"{w} maintenance start --hosts web01 --hours 2",
                     f"{w} maintenance stop --name x", f"{w} maintenance prune --older-than 0 --apply", f"{w} ack web01 --message fixed --close",
+                    f"{w} execute-now web01 'vfs.fs.get[short]'",   # GitHub issue #363
                     f"{w} template-import zabbix/templates/a.yaml", "python3 /p/zabbix_api.py template-fetch 'Linux'",
                     "python3 /p/zabbix_api.py templates --upstream"):
             self.assertEqual(self.d(cmd), "ask", cmd)

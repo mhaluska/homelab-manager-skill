@@ -28,6 +28,7 @@ dashboards, maps and reports; the plan names the token per object kind):
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
                      | prune [--older-than DAYS] [--apply]
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix
+    zabbix_api.py execute-now <host> <key> [--wait 60]      # run an item or LLD rule now, report what changed (#363)
     zabbix_api.py template-import <file.yaml> [--compare] [--admin]  # rollback copy, then import (--compare: diff only;
                                                             # --admin: only for a template group the server lacks;
                                                             # --allow-removals: the file drops triggers, items …)
@@ -413,7 +414,8 @@ def main(argv=None) -> int:
     import zbx_audit  # noqa: E402
     import zbx_templates  # noqa: E402
     import zbx_query  # noqa: E402
-    modules = (zbx_sync, zbx_reports, zbx_ops, zbx_audit, zbx_templates, zbx_query)
+    import zbx_lld  # noqa: E402
+    modules = (zbx_sync, zbx_reports, zbx_ops, zbx_audit, zbx_templates, zbx_query, zbx_lld)
     for mod in modules:
         mod.add_parsers(sub)
     a = ap.parse_args(argv)
