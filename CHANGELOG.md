@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Zabbix host macros can be changed and removed again, and you now learn when a changed discovery filter really takes
+effect.
+
+### New
+- **Know when a changed Zabbix discovery filter takes effect.** `zabbix_api.py plan` and `apply` now add a note when a
+  macro they change is used to filter a discovery rule, with the longest time until it works. Many stock rules ignore
+  an unchanged list for up to 6 hours, so excluding a file system can take far longer than the rule's interval.
+  ([#363](https://github.com/mhaluska/homelab-manager-skill/issues/363))
+- **Run a Zabbix check right away.** `zabbix_api.py execute-now <host> <key>` runs an item or discovery rule on a
+  managed host after your yes, and shows the new value or which discovered items changed. It tells you beforehand
+  when Zabbix may ignore the run. ([#363](https://github.com/mhaluska/homelab-manager-skill/issues/363))
+
+### Fixed
+- **Changing or removing a host macro works.** `zabbix_api.py apply` failed for every macro that already existed on a
+  host, because its ID was never read from the server. ([#362](https://github.com/mhaluska/homelab-manager-skill/issues/362))
+- **A bad ID stops `apply` before it changes anything.** All IDs in a plan are checked before the first write; until
+  now, earlier changes in the plan could already be applied when a later one was refused.
+  ([#362](https://github.com/mhaluska/homelab-manager-skill/issues/362))
+
 ## 0.88.4 — 2026-12-20
 
 Two small report fixes: the security report no longer keeps stale copies of its NAS and DNS sections, and
