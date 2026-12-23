@@ -1328,8 +1328,7 @@ def check_psk(op: dict, res: "Resolver"):
     """A PSK the op writes must be one Zabbix takes (32+ hex digits); checked before the first write, never shown."""
     ref = op["params"].get("tls_psk") if isinstance(op["params"], dict) else None
     if isinstance(ref, dict) and "$secret" in ref and not psk_ok(res.secret(ref["$secret"])):
-        raise PlanError(f"secret {ref['$secret']!r} is not a PSK (Zabbix needs at least 32 hex digits): nothing "
-                        "applied")
+        raise PlanError(f"secret {ref['$secret']!r} is not a PSK (Zabbix needs at least 32 hex digits)")
 
 
 def plan_secrets(ops) -> list[str]:
@@ -1439,7 +1438,8 @@ DELETE_KIND = {"host.delete": "host", "usermacro.delete": "hostmacro", "maintena
 
 
 def check_ids(op: dict, plan: Plan):
-    """Defence in depth: an update or delete may only name ids the rebuilt plan resolved."""
+    """Defence in depth: an update or delete may only name ids the rebuilt plan resolved; an id field that is there
+    but empty is refused too (GitHub issue #362)."""
     if op["action"] == "create":
         hid = op["params"].get("hostid") if isinstance(op["params"], dict) else None
         if isinstance(hid, str) and hid not in plan.allowed.get("host", set()):
@@ -1454,7 +1454,8 @@ def check_ids(op: dict, plan: Plan):
         bad = [i for i in op["params"] if str(i) not in plan.allowed.get(kind, set())]
     else:
         bad = [f"{f}={op['params'][f]}" for f, kind in ID_FIELDS.items()
-               if isinstance(op["params"].get(f), str) and op["params"][f] not in plan.allowed.get(kind, set())]
+               if f in op["params"] and (not op["params"][f] or isinstance(op["params"][f], str)
+                                         and op["params"][f] not in plan.allowed.get(kind, set()))]
         bad += [f"interfaceid={i['interfaceid']}" for i in op["params"].get("interfaces") or []   # GitHub #309
                 if isinstance(i, dict) and "interfaceid" in i
                 and str(i["interfaceid"]) not in plan.allowed.get("interface", set())]
@@ -1486,15 +1487,15 @@ def cmd_apply(a, cfg) -> int:
     st["items_by_key"] = {(i["hostid"], i["key_"]): i["itemid"] for i in st.get("cert_items") or []}
     res = Resolver(c, st, cfg)
     try:
-        for o in plan.ops:                 # every secret resolvable (and every PSK valid) before the first write
+        for o in plan.ops:                 # every ID ours (GitHub issue #362), every secret resolvable (and every
+            check_ids(o, plan)             # PSK valid) before the first write
             for s in plan_secrets([o]):
                 res.secret(s)
             check_psk(o, res)
     except PlanError as e:
-        raise hmlib.ConfigError(str(e)) from None
+        raise hmlib.ConfigError(f"{e}: nothing was applied") from None
     done, applied = 0, []
     for o in plan.ops:
-        check_ids(o, plan)
         client = admin_c if o["admin"] else c
         try:
             params = res(o["params"])

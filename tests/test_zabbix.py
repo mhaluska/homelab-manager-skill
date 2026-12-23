@@ -59,7 +59,12 @@ class FakeZabbix(zbxlib.Client):
                 rows = [r for r in rows if r["hostid"] in params["hostids"]]
             if api == "problem" and "hostids" in params:
                 rows = [r for r in rows if set(r.get("_hostids", [])) & set(params["hostids"])]
-            return copy.deepcopy(rows)
+            rows = copy.deepcopy(rows)
+            fields = (params or {}).get("selectMacros")
+            if isinstance(fields, list):      # as the server does: only the fields asked for (GitHub issue #362)
+                for r in rows:
+                    r["macros"] = [{k: v for k, v in m.items() if k in fields} for m in r.get("macros") or []]
+            return rows
         self.writes.append((method, copy.deepcopy(params)))
         api, verb = method.split(".", 1)
         idf = {"hostgroup": "groupids", "templategroup": "groupids", "host": "hostids", "template": "templateids",
@@ -730,6 +735,62 @@ class ApplyTests(unittest.TestCase):
         macro = c.writes[2][1]
         self.assertEqual(macro["hostid"], "90002")
         self.assertEqual(macro["value"], "s3cret")
+
+    def run_apply(self, conf, data, tamper=None):
+        """plan + apply of conf on data: (exit code, writes, stdout, stderr). tamper(ops) edits the rebuilt plan."""
+        import argparse
+        from unittest import mock
+        self.write_conf(conf)
+        clients = []
+
+        def connect(cfg, role="ro", env=None):
+            clients.append(FakeZabbix(data, role=role))
+            return clients[-1]
+
+        build = zbx_sync.build_plan
+
+        def built(*a, **k):
+            plan = build(*a, **k)
+            if tamper:
+                tamper(plan.ops)
+            return plan
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(zbxlib, "connect", connect), mock.patch.object(zbx_sync, "build_plan", built), \
+                mock.patch.object(zabbix_api, "inventory", lambda root, cfg: INV), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(zbx_sync.cmd_plan(argparse.Namespace(out=None, admin=False, rotate_psk=False), self.cfg), 0)
+            try:
+                rc = zbx_sync.cmd_apply(argparse.Namespace(plan_file=str(self.d / "zabbix" / "plan.json")), self.cfg)
+            except hmlib.ConfigError as e:
+                rc = str(e)
+        return rc, clients[-1].writes, out.getvalue(), err.getvalue()
+
+    def macro_data(self):
+        data = base_data()
+        data["host"][0]["macros"] = [
+            {"hostmacroid": "71", "macro": "{$A}", "value": "1", "type": "0", "description": ""},
+            {"hostmacroid": "72", "macro": "{$B}", "value": "1", "type": "0", "description": ""}]
+        return data
+
+    def test_host_macro_update_and_delete_name_the_macro_id(self):  # GitHub issue #362
+        rc, writes, out, err = self.run_apply({"hosts": {"web1": {"macros": {"{$A}": "2"}}}}, self.macro_data())
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(writes, [("usermacro.update", {"hostmacroid": "71", "value": "2", "type": "0",
+                                                        "description": ""}),
+                                  ("usermacro.delete", ["72"])])
+
+    def test_missing_or_foreign_id_stops_apply_before_the_first_write(self):  # GitHub issue #362
+        conf = {"hosts": {"web1": {"macros": {"{$A}": "2"}}}}
+        for i, bad in ((0, None), (0, ""), (0, "999"), (1, None)):
+            def tamper(ops):
+                if i == 0:
+                    ops[0]["params"]["hostmacroid"] = bad
+                else:
+                    ops[1]["params"] = [bad]
+            rc, writes, _, _ = self.run_apply(conf, self.macro_data(), tamper)
+            self.assertIn("not in the managed scope", str(rc), (i, bad))
+            self.assertIn("nothing was applied", str(rc))
+            self.assertEqual(writes, [], (i, bad))
 
     def test_psk_resolves_at_apply_and_must_be_hex(self):  # GitHub issue #230
         cfg = {**PSK_CFG, "_root": str(self.d)}

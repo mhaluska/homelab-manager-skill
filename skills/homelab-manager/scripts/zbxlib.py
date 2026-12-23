@@ -358,7 +358,7 @@ def read_hosts(c: Client) -> list[dict]:
               "selectHostGroups": ["groupid", "name"],
               "selectParentTemplates": ["templateid", "host", "name"],
               "selectTags": ["tag", "value"],
-              "selectMacros": ["macro", "value", "type", "description"],
+              "selectMacros": ["hostmacroid", "macro", "value", "type", "description"],   # id: GitHub issue #362
               "selectInventory": "extend"}
     if c.major() < (7, 0):
         params["output"] = [f for f in HOST_OUTPUT if f not in ("monitored_by", "proxy_groupid")]
