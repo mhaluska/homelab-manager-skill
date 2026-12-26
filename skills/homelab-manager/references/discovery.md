@@ -107,9 +107,11 @@ python3 $HM/scripts/nmap_scan.py --site home --profile services --only-live  # a
   Terminal) and blocks it and every program it starts (Python, nmap, ping, nc, ssh) from the Mac's own network,
   while the default gateway may still answer. Signs: the ICMP sweep can't send ("No route to host"), `--arp` reads an
   empty ARP table, nmap shows every port `filtered` (`host-unreach`). `nmap_scan.py` then names the app and its
-  state from the macOS setting (`check_env.py` reports it too, without touching the network). A blocked sweep still
-  runs nmap's TCP probes, which macOS blocks the same way: the scan says it is unreliable and marks **no** host
-  missing; an empty ARP table is left out of the sweep's probes. Tell the user to turn the named app on in System
+  state from the macOS setting (`check_env.py` reports it too, without touching the network). Each range is judged
+  on its own (one wider than /24 per /24): a blocked one still gets nmap's TCP probes, which macOS blocks the same
+  way, and the scan says it is unreliable there and marks **none** of its hosts missing; the other ranges of a
+  `--site` sweep keep their normal result. A blocked range behind a gateway is a routing or VPN problem instead,
+  and the message says so. An empty ARP table is left out of the sweep's probes. Tell the user to turn the named app on in System
   Settings > Privacy & Security > Local Network, then **restart it**: a running process keeps the old decision.
   An app that was never asked (no decision recorded, as for Claude Code on a Mac without a screen) may be missing
   from that list: then run the scan in the Claude desktop app's Terminal panel, whose shell the desktop app's
