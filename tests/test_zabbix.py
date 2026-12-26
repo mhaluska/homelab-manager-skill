@@ -6,7 +6,9 @@ import contextlib
 import copy
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1253,6 +1255,54 @@ class OpsTests(unittest.TestCase):
         finally:
             zbxlib.Client.version = orig
         self.assertEqual((c.role, c.token), ("ro", "t"))
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class PatchTasksTests(unittest.TestCase):   # GitHub issue #365
+    """tasks/zabbix.yml around a patched host, with a stand-in for zabbix_api.py that records its calls."""
+    STUB = """import os, sys
+a = sys.argv[1:]
+open(os.environ["STUB_LOG"], "a").write(" ".join(a) + "\\n")
+mode = os.environ["STUB_MODE"]
+if a[:3] == ["gate", "--phase", "post"]:
+    print("Zabbix gate post: OK for 1 host(s)\\nStill open below high:\\n  web1: average Service restarted")
+    sys.exit(mode == "gate-fails")
+if "--settle-minutes" in a and mode == "old-scripts":
+    sys.exit("unrecognized arguments: --settle-minutes")
+"""
+
+    def play(self, mode):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "ansible/playbooks/tasks").mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent / "assets/repo-template/ansible/playbooks/tasks/zabbix.yml",
+                    d / "ansible/playbooks/tasks/zabbix.yml")
+        (d / "zabbix_api.py").write_text(self.STUB)
+        (d / "ansible/playbooks/t.yml").write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [
+                {"ansible.builtin.include_tasks": "tasks/zabbix.yml", "vars": {"zabbix_phase": p}}
+                for p in ("check", "window", "done")]}]))
+        env = {**os.environ, "STUB_LOG": str(d / "log"), "STUB_MODE": mode, "ANSIBLE_LOCALHOST_WARNING": "false"}
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "ansible/playbooks/t.yml"),
+                            "-e", f"hm_scripts={d}"], cwd=d, env=env, capture_output=True, text=True, timeout=120)
+        stops = [x.partition("--name patch localhost")[2].strip() for x in (d / "log").read_text().splitlines()
+                 if x.startswith("maintenance stop")]
+        return r, stops
+
+    def test_passed_gate_settles_and_shows_lower_problems(self):
+        r, stops = self.play("ok")
+        self.assertEqual((r.returncode, stops), (0, ["--settle-minutes"]), r.stdout + r.stderr)
+        self.assertIn("web1: average Service restarted", r.stdout)
+
+    def test_failed_gate_closes_at_once_and_fails(self):
+        r, stops = self.play("gate-fails")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(stops, [""], r.stdout + r.stderr)
+
+    def test_scripts_without_the_option_close_at_once(self):
+        r, stops = self.play("old-scripts")
+        self.assertEqual((r.returncode, stops), (0, ["--settle-minutes", ""]), r.stdout + r.stderr)
+        self.assertIn("unrecognized arguments", r.stdout)
 
 
 class ReportTests(unittest.TestCase):

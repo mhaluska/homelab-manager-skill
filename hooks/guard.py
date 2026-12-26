@@ -2553,7 +2553,7 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "f4f96e7efda6b03d5a0ad658d3442a67d88389bbbedd4ba2cdc7d86653ed459d": "playbooks/tasks/dnf-autoremove.yml",
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
-    "221be9ca70f699b931e35b46628503eb3e2aa1c613177f7687cc4b91f66e6b41": "playbooks/tasks/zabbix.yml",
+    "334310c759501ab601e083f5ee6fc5a6fc5055d870bf10209e267f8968188a8c": "playbooks/tasks/zabbix.yml",
     # win_shell reading four registry keys and LastBootUpTime (Get-ItemProperty, Test-Path, Get-CimInstance)
     "d541f63be1c9a47a0ce7080e431be60595a5f0c3644125a0618eeda039543643": "playbooks/tasks/win-reboot-pending.yml",
     # two check_mode: false reads: `ufw status`, and the agent packages with their status and version (dpkg-query/rpm)

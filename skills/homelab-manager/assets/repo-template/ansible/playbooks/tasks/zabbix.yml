@@ -6,7 +6,10 @@
 #   zabbix_phase: window  a maintenance window `homelab-manager patch <host>` (ends by itself after
 #                         zabbix.maintenance_hours, so a failed run never leaves alerts muted)
 #   zabbix_phase: done    wait (zabbix_settle seconds, default 600) until every agent answers again and no new
-#                         problem at that severity started since `check`; the window closes either way
+#                         problem at that severity started since `check`. Passed: lower-severity problems still open
+#                         are shown and the window ends by itself after zabbix.maintenance_settle_minutes (default 15,
+#                         0 = now), so a restart's own problems clear unalerted; the run doesn't wait (#365).
+#                         Failed: the window closes at once, so a broken host alerts
 # zabbix_hosts: the inventory hosts the gate and window cover (default: this host). Proxmox guest names that
 # are inventory short names count too. zabbix_guests_of: a Proxmox node whose plan's guests the window adds,
 # and for a standalone node its site's zabbix.site_groups: every host at the location, matched or not (#196).
@@ -43,7 +46,7 @@
   changed_when: "'open for' in hm_zbx_started.stdout"
   when: zabbix_phase == 'window' and not ansible_check_mode
 
-- name: Zabbix gate after patching, then close the window
+- name: Zabbix gate after patching, then settle or close the window
   when: zabbix_phase == 'done'
   block:
     - name: Zabbix gate after patching (agents back, no new problems)
@@ -54,10 +57,27 @@
         chdir: "{{ playbook_dir }}/../.."
       delegate_to: localhost
       become: false
+      register: hm_zbx_gate
       changed_when: false
       check_mode: false
+
+    - name: Lower-severity problems since patching started (not waited for)
+      ansible.builtin.debug:
+        msg: "{{ hm_zbx_gate.stdout_lines[1:] }}"
+      when: hm_zbx_gate.stdout_lines | length > 1
   always:
-    - name: Close the Zabbix maintenance window
+    - name: Let the Zabbix maintenance window end after the settle time (gate passed)
+      ansible.builtin.command:
+        argv: "{{ hm_zbx_cmd + ['maintenance', 'stop', '--name', hm_zbx_window, '--settle-minutes'] }}"
+        chdir: "{{ playbook_dir }}/../.."
+      delegate_to: localhost
+      become: false
+      register: hm_zbx_settled
+      changed_when: hm_zbx_settled.rc == 0 and 'nothing to stop' not in hm_zbx_settled.stdout
+      failed_when: false          # e.g. plugin scripts older than --settle-minutes: closed at once below
+      when: not ansible_check_mode and hm_zbx_gate.rc | default(1) == 0
+
+    - name: Close the Zabbix maintenance window now (gate failed, or no settle time possible)
       ansible.builtin.command:
         argv: "{{ hm_zbx_cmd + ['maintenance', 'stop', '--name', hm_zbx_window] }}"
         chdir: "{{ playbook_dir }}/../.."
@@ -65,4 +85,9 @@
       become: false
       register: hm_zbx_stopped
       changed_when: "'Closed' in hm_zbx_stopped.stdout"
-      when: not ansible_check_mode
+      when: not ansible_check_mode and (hm_zbx_gate.rc | default(1) != 0 or hm_zbx_settled.rc | default(1) != 0)
+
+    - name: Why the window closed at once after a passed gate
+      ansible.builtin.debug:
+        msg: "{{ hm_zbx_settled.stderr | default('', true) }}"
+      when: not ansible_check_mode and hm_zbx_gate.rc | default(1) == 0 and hm_zbx_settled.rc | default(1) != 0
