@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Patching a host with a CI runner no longer cuts off a job or fails because of one that has finished.
+
+### Improved
+- **A fix can get a second test result.** When a "works" result covered only a part and the issue still asks for a
+  test, `issues.py tested` now also takes a result for the resolved entry. `issues.py fixed --github` lists such
+  entries, and `--apply` leaves them resolved. ([#370](https://github.com/mhaluska/homelab-manager-skill/issues/370))
+
+### Fixed
+- **Updates no longer kill running CI jobs.** An upgrade of Docker, containerd or the runner restarts it, so
+  `patch-linux.yml` now waits for running jobs before the update too, not only before a reboot. Without a reboot it
+  starts the runner again itself. ([#367](https://github.com/mhaluska/homelab-manager-skill/issues/367))
+- **GitLab runners finish their job before they are stopped.** A runner still pulling a job's image or sending its
+  result looked idle and could be stopped too early. It is now asked to finish first, within the same time limit.
+  ([#367](https://github.com/mhaluska/homelab-manager-skill/issues/367))
+- **A finished CI job no longer fails the patch run.** Its containers were expected to run again after patching, so
+  Docker was restarted for nothing and the host failed.
+  ([#369](https://github.com/mhaluska/homelab-manager-skill/issues/369))
+
 ## 0.90.0 — 2026-12-26
 
 Patch runs get quieter and safer: they wait for running CI jobs, restart alerts no longer page you, and you hear about
