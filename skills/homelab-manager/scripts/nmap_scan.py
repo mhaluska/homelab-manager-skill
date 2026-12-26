@@ -45,8 +45,9 @@ discovery/network.json under the site. Banners, hostnames and OS strings are UNT
 A ping sweep marks the known hosts inside its targets (not excluded) that did not answer with `missing_since`
 (the first sweep they missed); any scan they answer clears it. A host found before only by probes the sweep
 didn't send (e.g. by --tcp, when this sweep is ICMP only) is not marked. drift_report.py and overview.py list them apart
-from current devices (GitHub issue #127). When macOS Local Network privacy blocks the sweep ("No route to host"), nmap's
-TCP probes still run but nothing is marked, and the output names the app to allow (GitHub issue #253); an empty ARP
+from current devices (GitHub issue #127). A range the requests can't be sent to ("No route to host") is judged on its
+own: nmap's TCP probes still run there but none of its hosts is marked, and the output names the app to allow when
+macOS Local Network privacy blocks the Mac's own segment (GitHub issues #253, #364); an empty ARP
 table leaves ARP out of the sweep's probes. Every scan marks the hosts at this Mac's own addresses (`ifconfig`)
 `this_host: {iface, mac}` (GitHub issue #250) and guesses the device type of every host of the site again (#252). The deeper profiles never mark: with --open they leave out hosts that
 are up without open ports. --forget-missing DAYS scans nothing: it drops the site's hosts missing for more than
@@ -336,17 +337,18 @@ def icmp_reply_type(data: bytes) -> int | None:
     return data[0] if data else None
 
 
-class SweepBlocked(Exception):
-    """Nearly every ICMP request failed to go out ("No route to host"): on macOS, Local Network privacy blocks this
-    process (GitHub issue #253). The message says how many failed and why."""
+BLOCKED_SHARE = 0.9   # a range is blocked when this share of its requests could not be sent
 
 
-def icmp_sweep(addrs: list[str], rate: int = 400, rounds: int = 2, wait: float = 1.5) -> set[str] | None:
+def icmp_sweep(addrs: list[str], rate: int = 400, rounds: int = 2, wait: float = 1.5,
+               unsent: dict | None = None) -> set[str] | None:
     """Addresses that answered an ICMP echo request, sent from Python's unprivileged ICMP socket (macOS; Linux
     when net.ipv4.ping_group_range allows it): nmap sends ICMP only as root (GitHub issue #128). Unanswered
-    addresses get a second request. None when the socket cannot be opened; SweepBlocked when nearly every request
-    failed to go out (e.g. macOS Local Network privacy: "No route to host"). "Host is down" is no failure: on the
-    Mac's own segment it means ARP found no host at that address."""
+    addresses get a second request. None when the socket cannot be opened. unsent, when given, gets {address: error}
+    of the requests that could not go out (e.g. macOS Local Network privacy: "No route to host", GitHub issue #253),
+    for blocked_ranges() (#364). "Host is down" is no such failure: on the Mac's own segment it means ARP found no
+    host at that address."""
+    unsent = {} if unsent is None else unsent
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
     except OSError as e:
@@ -372,30 +374,69 @@ def icmp_sweep(addrs: list[str], rate: int = 400, rounds: int = 2, wait: float =
 
     with s:
         for rnd in range(rounds):
-            todo, failed = [a for a in addrs if a not in answered], {}
+            todo = [a for a in addrs if a not in answered]
+            if len(unsent) >= BLOCKED_SHARE * len(todo):   # nearly all blocked: asking those again is no use
+                todo = [a for a in todo if a not in unsent]
             for i, a in enumerate(todo):
                 hdr = struct.pack("!BBHHH", 8, 0, 0, ident, rnd * 0x8000 + i % 0x8000) + b"homelab-manager"
                 pkt = hdr[:2] + struct.pack("!H", _icmp_checksum(hdr)) + hdr[4:]
                 for _ in range(3):
                     try:
                         s.sendto(pkt, (a, 0))
+                        unsent.pop(a, None)
                         break
                     except (BlockingIOError, InterruptedError):   # send buffer full: let it drain
                         drain(time.monotonic() + 0.05)
                     except OSError as e:
                         if e.errno == errno.EHOSTDOWN:   # on the Mac's own segment: ARP got no answer, no host there
+                            unsent.pop(a, None)
                             break
                         if e.errno != errno.ENOBUFS:
-                            failed[e.strerror] = failed.get(e.strerror, 0) + 1   # e.g. no route to that address
+                            unsent[a] = e.strerror   # e.g. no route to that address
                             break
                         drain(time.monotonic() + 0.05)
                 drain(time.monotonic() + 1 / rate)
             drain(time.monotonic() + wait)
-            if rnd == 0 and todo and sum(failed.values()) >= 0.9 * len(todo):
-                why = ", ".join(f"{err} ({n})" for err, n in failed.items())
-                raise SweepBlocked(f"the ICMP sweep could not send to {sum(failed.values())} of {len(todo)} "
-                                   f"addresses ({why}).")
     return answered
+
+
+def unsent_text(unsent: dict, addrs: list[str]) -> str:
+    """How many of addrs got no request, and why."""
+    errors = [unsent[a] for a in addrs if a in unsent]
+    why = ", ".join(f"{err} ({errors.count(err)})" for err in dict.fromkeys(errors))
+    return f"the ICMP sweep could not send to {len(errors)} of {len(addrs)} addresses ({why})."
+
+
+def blocked_ranges(targets: list[str], addrs: list[str], unsent: dict) -> dict:
+    """{network: its swept addresses} of the ranges nearly no request went out to (GitHub issue #364): each target
+    on its own, one wider than /24 per /24, so the Mac's own blocked segment shows up among routed ranges."""
+    nets = [n for t in targets for n in hmlib.target_to_network(t) or [] if n.version == 4]
+    narrow, parts = [n for n in nets if n.prefixlen >= 24], {}
+    for a in addrs:
+        ip = ipaddress.ip_address(a)
+        net = next((n for n in narrow if ip in n), None) or ipaddress.ip_network(f"{a}/24", strict=False)
+        parts.setdefault(net, []).append(a)
+    return {n: part for n, part in parts.items() if sum(a in unsent for a in part) >= BLOCKED_SHARE * len(part)}
+
+
+def net_names(nets) -> str:
+    return ", ".join(str(n) for n in ipaddress.collapse_addresses(nets))
+
+
+def blocked_message(blocked: dict, unsent: dict, all_addrs: list[str]) -> str:
+    """What to tell the user about blocked ranges: macOS Local Network privacy blocks only the Mac's own segments;
+    a range behind a gateway (e.g. a VPN that is down) needs its route looked at instead."""
+    own = [n for n in blocked if not route_get(probe_ip(str(n)))[1]]
+    text = []
+    for nets, mine in ((own, True), ([n for n in blocked if n not in own], False)):
+        if not nets:
+            continue
+        addrs = [a for n in nets for a in blocked[n]]
+        where = "" if len(addrs) == len(all_addrs) else f"{net_names(nets)}: "
+        head = f"nmap_scan: {where}{unsent_text(unsent, addrs)}"
+        text.append(local_network_hint(head) if mine else head + " These addresses are behind a gateway: check the "
+                    "route or VPN to them. Until then, don't conclude that a host there is down.")
+    return "\n".join(text)
 
 
 ARP_RX = re.compile(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5})\b(.*)$")
@@ -854,16 +895,24 @@ def main():
     extra += ["--stats-every", "30s"]   # a --tcp sweep of routed ranges takes minutes too
 
     nmap = shutil.which("nmap") or "/opt/homebrew/bin/nmap"
-    icmp, addrs, use_nmap, blocked = None, [], a.profile != "ping" or a.tcp, False
+    icmp, addrs, use_nmap, nmap_targets = None, [], a.profile != "ping" or a.tcp, targets
+    blocked: dict = {}   # ranges the ICMP requests could not be sent to
+    unsent: dict = {}
     if a.profile == "ping":   # ICMP first; nmap's TCP probes (--tcp) and the ARP table (--arp) when asked (#128)
         addrs = sweep_addresses(targets, excluded)
         print(f"ICMP echo sweep of {len(addrs)} address(es), no root…", file=sys.stderr)
-        try:
-            icmp = icmp_sweep(addrs)
-        except SweepBlocked as e:   # GitHub issue #253: still try nmap, but trust no "down"
-            blocked = True
-            print(local_network_hint(f"nmap_scan: {e}") + " nmap's TCP probes run instead, and macOS blocks them "
-                  "the same way: this scan is unreliable and marks no host missing.", file=sys.stderr)
+        icmp = icmp_sweep(addrs, unsent=unsent)
+        blocked = blocked_ranges(targets, addrs, unsent)
+        if sum(len(part) for part in blocked.values()) == len(addrs):
+            icmp = None   # every range
+        if blocked:   # GitHub issues #253, #364: still try nmap there, but trust no "down"
+            print(blocked_message(blocked, unsent, addrs) + "\nnmap's TCP probes run there instead, and are "
+                  "probably blocked the same way: "
+                  + ("this scan is unreliable and marks no host missing." if icmp is None else
+                     f"the scan of {net_names(blocked)} is unreliable and marks no host there missing; the other "
+                     "ranges are not affected."), file=sys.stderr)
+            if icmp is not None and not use_nmap:   # the other ranges had their ICMP sweep
+                use_nmap, nmap_targets = True, [str(n) for n in ipaddress.collapse_addresses(blocked)]
         if icmp is None:
             use_nmap = True   # no ICMP socket, or blocked: nmap's TCP probes instead of finding nothing
     hosts, raw = [], None
@@ -876,7 +925,7 @@ def main():
                 cmd += ["--host-timeout", a.host_timeout]
         if excluded:
             cmd += ["--exclude", ",".join(str(n) for n in excluded)]
-        cmd += targets
+        cmd += nmap_targets
         if a.profile == "os":
             cmd = ["sudo", "-n", *cmd]
         print("Running:", " ".join(cmd), file=sys.stderr)
@@ -900,11 +949,12 @@ def main():
                   f"interface> or --only-live. Raw: {raw.relative_to(root)}", file=sys.stderr)
             return 5
         hosts = parse_xml(raw, ping=a.profile == "ping")
-    probes = set()
+    probes, probes_blocked = set(), set()   # sent to the ranges, and to the blocked ones
     if a.profile == "ping":
         hosts, arp_read = add_local_probes(hosts, icmp, addrs, routes if a.arp else {}, nmap, where)
-        probes = {p for p, sent in (("icmp", icmp is not None), ("tcp", use_nmap), ("arp", a.arp and arp_read))
-                  if sent}
+        probes = {p for p, sent in (("icmp", icmp is not None), ("tcp", use_nmap and nmap_targets is targets),
+                                    ("arp", a.arp and arp_read)) if sent}
+        probes_blocked = probes - {"icmp"} | {"tcp"}
     if "--disable-arp-ping" in extra:
         flag_shared_os(hosts)
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -912,14 +962,16 @@ def main():
         prev = db["hosts"].get(h["ip"], {})
         merged = merge_host(prev, h, a.profile, now)
         if a.profile == "ping":   # what answered now, plus what answered before to probes this sweep didn't send
-            merged["discovered_by"] = sorted(set(prev.get("discovered_by") or []) - probes | set(h["discovered_by"]))
+            sent = probes_blocked if in_any(h["ip"], blocked) else probes
+            merged["discovered_by"] = sorted(set(prev.get("discovered_by") or []) - sent | set(h["discovered_by"]))
         elif h["discovered_by"] or prev.get("discovered_by"):   # services/os: what nmap's own ping saw, added
             merged["discovered_by"] = sorted(set(prev.get("discovered_by") or []) | set(h["discovered_by"]))
         else:
             merged.pop("discovered_by", None)
         db["hosts"][h["ip"]] = merged
-    gone = (mark_missing(db, targets, excluded, {h["ip"] for h in hosts}, now, probes)
-            if a.profile == "ping" and not blocked else [])
+    # not judged: the blocked ranges, and single addresses no request went out to (GitHub issue #364)
+    gone = (mark_missing(db, targets, [*excluded, *blocked], {h["ip"] for h in hosts} | set(unsent), now, probes)
+            if a.profile == "ping" else [])
     own = own_interfaces()
     mine = mark_this_host(db["hosts"], own, {h["ip"] for h in hosts}, lambda: mac_vendors(nmap))
     reguess(db["hosts"])
@@ -933,8 +985,9 @@ def main():
 
     by = ""
     if a.profile == "ping":
+        sent = probes | probes_blocked if blocked else probes
         by = " (" + ", ".join(f"{p.upper()}: {sum(p in h['discovered_by'] for h in hosts)}"
-                              for p in ("icmp", "tcp", "arp") if p in probes) + ")"
+                              for p in ("icmp", "tcp", "arp") if p in sent) + ")"
     src = f"raw: {raw.relative_to(root)}, " if raw else ""
     print(f"{len(hosts)} host(s) up{by} — {src}merged into discovery/{where}\n")
     if mine:
@@ -943,9 +996,13 @@ def main():
     if gone:
         print(f"{len(gone)} known host(s) did not answer (marked missing_since; `--forget-missing DAYS` drops old "
               f"ones): {', '.join(gone)}\n")
-    if blocked:
-        print("Unreliable: macOS Local Network privacy blocked this scan (see above), so hosts that did not answer may "
-              "well be up. No known host was marked missing. Allow the app, restart it, then scan again.\n")
+    if blocked and icmp is None:
+        print("Unreliable: the scan's requests could not be sent (see above), so hosts that did not answer may well "
+              "be up. No known host was marked missing. Fix what is named above, then scan again.\n")
+    elif blocked:
+        print(f"Unreliable for {net_names(blocked)}: requests there could not be sent (see above), so hosts that did "
+              "not answer may well be up. No known host there was marked missing. Fix what is named above, then scan "
+              "that range again.\n")
     elif a.profile == "ping":
         nxt = [] if use_nmap else [f"--tcp (nmap's TCP probes to ports {DISCOVERY_PORTS})"]
         if not a.arp and any(i and not gw for i, gw in (route_get(probe_ip(t)) for t in a.targets)):

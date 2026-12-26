@@ -3053,11 +3053,15 @@ import json, os, sys
 sys.path.insert(0, os.environ["HM_SCRIPTS"])
 import nmap_scan
 answers = set(filter(None, os.environ.get("FAKE_ICMP", "").split(",")))
-def fake_icmp(addrs, **kw):
+def fake_icmp(addrs, unsent=None, **kw):
     if os.environ.get("FAKE_ICMP") == "none":   # no unprivileged ICMP socket
         return None
     if os.environ.get("FAKE_ICMP") == "blocked":   # macOS Local Network privacy (GitHub issue #253)
-        raise nmap_scan.SweepBlocked("the ICMP sweep could not send to 9 of 9 addresses (No route to host (9)).")
+        unsent.update(dict.fromkeys(addrs, "No route to host"))
+        return set()
+    if os.environ.get("FAKE_BLOCKED"):   # only this network is blocked (GitHub issue #364)
+        net = nmap_scan.ipaddress.ip_network(os.environ["FAKE_BLOCKED"])
+        unsent.update({a: "No route to host" for a in addrs if nmap_scan.ipaddress.ip_address(a) in net})
     with open(os.environ["FAKE_NMAP_LOG"] + ".icmp", "a") as f:
         f.write(json.dumps(addrs) + "\n")
     return {a for a in addrs if a in answers}
@@ -3759,7 +3763,7 @@ class NmapLocalProbeTests(unittest.TestCase):  # GitHub issue #128
 
         class Sock:
             AF_INET = SOCK_DGRAM = IPPROTO_ICMP = 0
-            fail, queue, sent = None, [], []
+            fail, queue, sent, tries = None, [], [], 0
 
             def __init__(self, *a):
                 pass
@@ -3774,6 +3778,7 @@ class NmapLocalProbeTests(unittest.TestCase):  # GitHub issue #128
                 pass
 
             def sendto(self, pkt, addr):
+                Sock.tries += 1
                 if Sock.fail:
                     raise OSError(Sock.fail, os.strerror(Sock.fail))
                 Sock.sent.append(addr[0])
@@ -3794,14 +3799,29 @@ class NmapLocalProbeTests(unittest.TestCase):  # GitHub issue #128
             self.assertEqual(Sock.sent.count("10.0.0.1"), 2)                    # unanswered: asked twice
             self.assertEqual(Sock.sent.count("10.0.0.2"), 1)
             Sock.fail = errno.EHOSTUNREACH
-            with self.assertRaises(n.SweepBlocked) as cm:                       # nothing went out (#253)
-                n.icmp_sweep(addrs, rate=10000, wait=0)
-            self.assertIn("could not send to 5 of 5 addresses (No route to host (5))", str(cm.exception))
+            unsent, Sock.tries = {}, 0
+            self.assertEqual(n.icmp_sweep(addrs, rate=10000, wait=0, unsent=unsent), set())   # nothing went out (#253)
+            self.assertEqual(Sock.tries, 5)                                     # and isn't asked again
+            self.assertIn("could not send to 5 of 5 addresses (No route to host (5))", n.unsent_text(unsent, addrs))
             Sock.fail = errno.EHOSTDOWN                                         # own segment, ARP found nobody
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                self.assertEqual(n.icmp_sweep(addrs, rate=10000, wait=0), set())  # a sweep, not a blocked one
-            self.assertEqual(err.getvalue(), "")
+            unsent = {}
+            self.assertEqual(n.icmp_sweep(addrs, rate=10000, wait=0, unsent=unsent), set())
+            self.assertEqual(unsent, {})                                        # a sweep, not a blocked one
+
+    def test_blocked_ranges(self):  # GitHub issue #364
+        n = self.n
+        own = [f"192.0.2.{i}" for i in range(1, 255)]
+        routed = [f"198.51.{j}.{i}" for j in range(100, 104) for i in range(1, 255)]
+        gone = dict.fromkeys(own, "No route to host")
+
+        def names(targets, addrs, unsent):
+            return [str(x) for x in n.blocked_ranges(targets, addrs, unsent)]
+        self.assertEqual(names(["192.0.2.0/24", "198.51.100.0/22"], own + routed, gone), ["192.0.2.0/24"])
+        self.assertEqual(names(["192.0.2.0/24", "198.51.100.0/22"], own + routed, {}), [])
+        self.assertEqual(names(["198.51.100.0/22"], routed, dict.fromkeys(routed[:254], "x")), ["198.51.100.0/24"])
+        halves = ["192.0.2.0/25", "192.0.2.128/25"]                             # narrower than /24: each on its own
+        self.assertEqual(names(halves, own, dict.fromkeys(own[:127], "x")), ["192.0.2.0/25"])
+        self.assertEqual(names(["192.0.2.0/24"], own, dict.fromkeys(own[:200], "x")), [])   # below 90 %
 
     def test_parse_arp(self):
         out = ("? (192.0.2.5) at 8:55:31:2b:39:83 on en0 ifscope [ethernet]\n"
@@ -3874,12 +3894,13 @@ class NmapLocalNetworkTests(unittest.TestCase):  # GitHub issues #253, #251: mac
         home = self.h.site(self.h.load_config(self.d), "home")
         self.h.write_site_part(self.h.network_file(self.d), home, {"hosts": {
             "10.0.0.7": {"ip": "10.0.0.7", "discovered_by": ["icmp"]}}})
-        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_LN_APP=json.dumps(self.CLAUDE_CODE))
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_ROUTE="en0",
+                      FAKE_LN_APP=json.dumps(self.CLAUDE_CODE))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-PS22,80,443", " ".join(json.loads(self.log.read_text().splitlines()[-1])))  # TCP fallback
         self.assertEqual(self.hosts()["10.0.0.5"]["discovered_by"], ["tcp"])
         self.assertNotIn("missing_since", self.hosts()["10.0.0.7"])               # not trusted as down
-        self.assertIn("could not send to 9 of 9 addresses", r.stderr)
+        self.assertIn("could not send to 253 of 253 addresses", r.stderr)
         self.assertIn("Local Network privacy probably blocks Claude Code (com.anthropic.claude-code) (never asked",
                       r.stderr)
         self.assertIn("restart Claude Code", r.stderr)
@@ -3890,13 +3911,40 @@ class NmapLocalNetworkTests(unittest.TestCase):  # GitHub issues #253, #251: mac
         self.assertIn("Unreliable:", r.stdout)
         self.assertNotIn("marked missing_since", r.stdout)
         self.assertNotIn("Re-run with", r.stdout)                                # more probes don't help
-        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_PYTHON=self.CLT,
+        r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="blocked", FAKE_PYTHON=self.CLT, FAKE_ROUTE="en0",
                       FAKE_LN_APP=json.dumps({**self.CLAUDE_CODE, "decided": True}))
         self.assertIn("(turned off there)", r.stderr)
         self.assertNotIn("Terminal panel", r.stderr)
         self.assertNotIn("/usr/bin/python3", r.stderr)                            # already the system Python (#251)
         r = self.nmap("10.0.0.0/24", "--site", "home", FAKE_ICMP="10.0.0.5")       # a working sweep marks again
         self.assertIn("missing_since", self.hosts()["10.0.0.7"])
+
+    def test_blocked_range_among_others(self):  # GitHub issue #364
+        home = self.h.site(self.h.load_config(self.d), "home")
+        known = {ip: {"ip": ip, "discovered_by": ["icmp"]} for ip in ("10.0.0.7", "10.0.0.5", "10.0.0.200")}
+        scan = ("10.0.0.0/25", "10.0.0.128/25", "--site", "home")
+        self.h.write_site_part(self.h.network_file(self.d), home, {"hosts": known})
+        r = self.nmap(*scan, FAKE_BLOCKED="10.0.0.0/25", FAKE_ICMP="10.0.0.130", FAKE_ROUTE="en0",
+                      FAKE_LN_APP=json.dumps(self.CLAUDE_CODE))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmd = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(cmd[cmd.index("--exclude") + 2:], ["10.0.0.0/25"])   # TCP probes only where blocked
+        self.assertIn("10.0.0.0/25: the ICMP sweep could not send to 125 of 125", r.stderr)
+        self.assertIn("Local Network privacy probably blocks Claude Code", r.stderr)
+        self.assertIn("Unreliable for 10.0.0.0/25", r.stdout)
+        hosts = self.hosts()
+        self.assertNotIn("missing_since", hosts["10.0.0.7"])                      # blocked: not judged
+        self.assertIn("missing_since", hosts["10.0.0.200"])                       # the other range is, as usual
+        self.assertEqual(hosts["10.0.0.5"]["discovered_by"], ["icmp", "tcp"])     # no ICMP went there: kept
+        # the blocked range is behind a gateway: a route problem, not Local Network privacy
+        r = self.nmap(*scan, FAKE_BLOCKED="10.0.0.0/25", FAKE_ROUTE="en0,gw", FAKE_ICMP="10.0.0.130")
+        self.assertIn("10.0.0.0/25: the ICMP sweep could not send", r.stderr)
+        self.assertIn("behind a gateway", r.stderr)
+        self.assertNotIn("Local Network", r.stderr)
+        r = self.nmap(*scan, FAKE_ICMP="blocked", FAKE_ROUTE="en0,gw")
+        self.assertIn("behind a gateway", r.stderr)
+        self.assertNotIn("Local Network", r.stderr)
+        self.assertIn("marks no host missing", r.stderr)
 
     def test_empty_arp_table_is_no_probe(self):
         home = self.h.site(self.h.load_config(self.d), "home")
