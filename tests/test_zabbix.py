@@ -1052,6 +1052,92 @@ class OpsTests(unittest.TestCase):
             zbx_ops.cmd_maintenance(self.args(action="stop", name="homelab-manager patch web1"), CFG)
         self.assertEqual(self.c.writes, [("maintenance.delete", ["7"])])
 
+    def window(self, since_min, till_min, hosts=("10001",), groups=()):   # GitHub issue #365
+        """One window of a patch run, its times in minutes from now (whole minutes, as Zabbix stores them)."""
+        now = int(time.time()) // 60 * 60
+        self.c.data["maintenance"] = [{
+            "maintenanceid": "7", "name": "homelab-manager patch web1", "active_since": str(now + since_min * 60),
+            "active_till": str(now + till_min * 60), "hosts": [{"hostid": h} for h in hosts],
+            "hostgroups": [{"groupid": g} for g in groups]}]
+        return now
+
+    def stop(self, settle="config", minutes=None):
+        cfg = copy.deepcopy(CFG)
+        if minutes is not None:
+            cfg["zabbix"]["maintenance_settle_minutes"] = minutes
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(zbx_ops.cmd_maintenance(
+                self.args(action="stop", name="patch web1", settle_minutes=settle), cfg), 0)
+        return out.getvalue()
+
+    def assert_one_period(self, params):
+        """The time period covers exactly the window, and is one the API takes (at least 5 minutes)."""
+        (tp,) = params["timeperiods"]
+        self.assertEqual((tp["timeperiod_type"], tp["start_date"], tp["start_date"] + tp["period"]),
+                         (0, params["active_since"], params["active_till"]))
+        self.assertGreaterEqual(tp["period"], 300)
+
+    def test_passed_gate_shortens_the_window_to_the_settle_time(self):   # GitHub issue #365
+        now = self.window(-20, 100)
+        self.assertIn("stays open until", self.stop())                   # key unset: 15 minutes
+        (method, params), = self.c.writes
+        self.assertEqual((method, params["maintenanceid"]), ("maintenance.update", "7"))
+        self.assertTrue(15 * 60 <= params["active_till"] - now <= 17 * 60, params)
+        self.assertEqual(params["active_since"], now - 20 * 60)
+        self.assertNotIn("hosts", params)                                # members stay as they are
+        self.assert_one_period(params)
+        self.c.writes.clear()
+        self.stop(minutes=30)
+        self.assertTrue(30 * 60 <= self.c.writes[0][1]["active_till"] - now <= 32 * 60)
+        self.c.writes.clear()
+        self.stop(settle="5", minutes=30)                                # --settle-minutes 5 wins over the config
+        self.assertTrue(5 * 60 <= self.c.writes[0][1]["active_till"] - now <= 7 * 60)
+
+    def test_settling_a_short_run_keeps_the_api_minimum_period(self):    # GitHub issue #365
+        now = self.window(0, 120)
+        self.stop(minutes=1)
+        (_, params), = self.c.writes
+        self.assertLessEqual(params["active_till"] - now, 3 * 60)        # it starts earlier, it doesn't end later
+        self.assert_one_period(params)
+
+    def test_settling_never_extends_a_window(self):                      # GitHub issue #365
+        self.window(-110, 10)
+        self.assertIn("stays open until", self.stop())
+        self.assertEqual(self.c.writes, [])
+
+    def test_failed_gate_settle_zero_or_an_ended_window_closes_at_once(self):   # GitHub issue #365
+        for settle, minutes, till in ((None, 15, 100), ("config", 0, 100), ("0", 15, 100), ("config", 15, -5)):
+            self.window(-20, till)
+            self.c.writes.clear()
+            self.assertIn("Closed", self.stop(settle, minutes))
+            self.assertEqual(self.c.writes, [("maintenance.delete", ["7"])], (settle, minutes, till))
+
+    def test_bad_settle_time_writes_nothing(self):                       # GitHub issue #365
+        self.window(-20, 100)
+        for bad in (-1, "soon", 100000, "nan"):
+            with self.assertRaises(hmlib.ConfigError):
+                self.stop(minutes=bad)
+        with self.assertRaises(hmlib.ConfigError):
+            zbx_ops.cmd_maintenance(self.args(hosts=["web1"], settle_minutes="5"), CFG)
+        self.assertEqual(self.c.writes, [])
+
+    def test_start_replaces_an_ended_window_and_joins_an_open_one(self):   # GitHub issue #365
+        self.window(-60, -5, hosts=["10002"], groups=["100"])
+        with _quiet():
+            zbx_ops.cmd_maintenance(self.args(hosts=["web1"], name="patch web1", hours=2), CFG)
+        (method, params), = self.c.writes
+        self.assertEqual((method, params["maintenanceid"]), ("maintenance.update", "7"))
+        self.assertEqual((params["hosts"], params["groups"]), ([{"hostid": "10001"}], []))
+        self.assert_one_period(params)
+        self.window(-60, 10, hosts=["10002"], groups=["100"])            # open or settling: its hosts stay muted
+        self.c.writes.clear()
+        with _quiet():
+            zbx_ops.cmd_maintenance(self.args(hosts=["web1"], name="patch web1", hours=2), CFG)
+        (_, params), = self.c.writes
+        self.assertEqual(params["hosts"], [{"hostid": "10001"}, {"hostid": "10002"}])
+        self.assertEqual(params["groups"], [{"groupid": "100"}])
+
     def test_start_never_doubles_the_prefix(self):
         with _quiet():
             zbx_ops.cmd_maintenance(self.args(hosts=["web1"], name="homelab-manager patch web1", hours=2), CFG)
@@ -1127,6 +1213,21 @@ class OpsTests(unittest.TestCase):
             self.c.data["host"][0]["active_available"] = "2"
             self.c.data["host"][0]["interfaces"][0]["available"] = "2"
             self.assertEqual(zbx_ops.cmd_gate(self.args(phase="post", hosts=["web1"], since=2000), CFG), 1)
+
+    def test_passed_post_gate_lists_lower_problems_since_patching(self):   # GitHub issue #365
+        self.problem("1", "10001", severity="2", clock=1000)             # older than the patching
+        self.problem("2", "10001", severity="3", clock=3000)
+        self.c.data["problem"][1]["name"] = "Service has been restarted"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(zbx_ops.cmd_gate(self.args(phase="post", hosts=["web1"], since=2000), CFG), 0)
+        self.assertEqual(out.getvalue().splitlines()[1:],
+                         ["Still open below high, started since the patching (not waited for):",
+                          "  web1: average Service has been restarted"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):                            # nothing newer: one line, as before
+            self.assertEqual(zbx_ops.cmd_gate(self.args(phase="post", hosts=["web1"], since=4000), CFG), 0)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
 
     def test_ack_closes_only_where_the_trigger_allows(self):
         self.problem("1", "10001", manual_close="1")

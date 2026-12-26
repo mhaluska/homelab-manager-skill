@@ -25,8 +25,8 @@ dashboards, maps and reports; the plan names the token per object kind):
     zabbix_api.py plan [--out zabbix/plan.json] [--admin]   # diff of zabbix/config.yaml against the server (rw token reads)
                        [--rotate-psk]                       # write agent PSKs again (Zabbix never returns them)
     zabbix_api.py apply zabbix/plan.json                    # exactly that plan, refused if the server changed since
-    zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N] | stop --name N
-                     | prune [--older-than DAYS] [--apply]
+    zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N]
+                     | stop --name N [--settle-minutes [M]] | prune [--older-than DAYS] [--apply]
     zabbix_api.py ack <host> --message M [--close]          # acknowledge (and close) its open problems after a fix
     zabbix_api.py execute-now <host> <key> [--wait 60]      # run an item or LLD rule now, report what changed (#363)
     zabbix_api.py template-import <file.yaml> [--compare] [--admin]  # rollback copy, then import (--compare: diff only;

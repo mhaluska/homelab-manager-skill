@@ -994,7 +994,8 @@ class GuardConfigTests(unittest.TestCase):
     def test_zabbix_writes_and_downloads_ask(self):  # GitHub issues #168-#174
         w = "python3 /p/with_secrets.py zabbix-rw -- python3 /p/zabbix_api.py"
         for cmd in (f"{w} apply zabbix/plan.json", f"{w} maintenance start --hosts web01 --hours 2",
-                    f"{w} maintenance stop --name x", f"{w} maintenance prune --older-than 0 --apply", f"{w} ack web01 --message fixed --close",
+                    f"{w} maintenance stop --name x", f"{w} maintenance stop --name x --settle-minutes 15",
+                    f"{w} maintenance prune --older-than 0 --apply", f"{w} ack web01 --message fixed --close",
                     f"{w} execute-now web01 'vfs.fs.get[short]'",   # GitHub issue #363
                     f"{w} template-import zabbix/templates/a.yaml", "python3 /p/zabbix_api.py template-fetch 'Linux'",
                     "python3 /p/zabbix_api.py templates --upstream"):
@@ -1477,7 +1478,9 @@ class ReadonlyTests(unittest.TestCase):
             py("cm_migrate.py", "rudder decommission --host a --undo"),
             py("scheduled_check.py", "run --config-check"), py("scheduled_check.py", "run --config-check --enforce"),
             py("scheduled_check.py", "install --time 06:00 --config-check"),
-            py("zabbix_api.py", "maintenance start --hosts a"), py("zabbix_api.py", "maintenance prune --apply"),
+            py("zabbix_api.py", "maintenance start --hosts a"),
+            py("zabbix_api.py", "maintenance stop --name x --settle-minutes"),
+            py("zabbix_api.py", "maintenance list --settle-minutes"), py("zabbix_api.py", "maintenance prune --apply"),
             py("zabbix_api.py", "maintenance prune --bogus"), py("zabbix_api.py", "maintenance prune --app"), py("zabbix_api.py", "maintenance --name x stop"),
             py("zabbix_api.py", "ack a --message m"), py("zabbix_api.py", "templates --upstream"),
             py("zabbix_api.py", "template-fetch x"), py("zabbix_api.py", "template-import t.yaml"),

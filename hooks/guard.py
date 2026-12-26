@@ -1894,7 +1894,7 @@ READONLY_SCRIPTS: dict[str, Cmd | str] = {
         "report": Cmd(opts={"--no-write": F}),
         "propose": Cmd(opts={"--host": M}, writes={"--write": F}),
         "maintenance": _choices(_MAINTENANCE, {"list": {}, "prune": {}},   # prune only lists without --apply (#348)
-                              write=("start", "stop"), writes=_APPLY),
+                              write=("start", "stop"), writes={**_APPLY, "--settle-minutes": V}),   # stop (#365)
         "gate": Cmd(opts={"--phase": V, "--hosts": M, "--min": V, "--since": V, "--settle": V}),
         "ack": WRITE,
         "execute-now": WRITE,   # task.create (GitHub issue #363)

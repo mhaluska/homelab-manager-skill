@@ -2,7 +2,7 @@
 
     zabbix_api.py maintenance list
     zabbix_api.py maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours 2] [--name N]  (rw)
-    zabbix_api.py maintenance stop --name N                                                 (rw token)
+    zabbix_api.py maintenance stop --name N [--settle-minutes [M]]                          (rw token)
     zabbix_api.py maintenance prune [--older-than DAYS] [--apply]                           (preview: ro; --apply: rw)
     zabbix_api.py gate --phase pre|post --hosts H… [--min high] [--since EPOCH] [--settle 600]  (ro token)
     zabbix_api.py ack <host> --message M [--commit REF] [--close] [--min warning]           (rw token)
@@ -10,6 +10,9 @@
 Hosts are inventory names or zabbix/config.yaml `hosts:` keys, as `plan` manages them (GitHub issue #294); only
 managed Zabbix hosts (matched, in scope) are touched, the rest is listed with the reason and skipped. Windows the skill opens are named `homelab-manager <name>` and always end by themselves (default
 zabbix.maintenance_hours, at most 24 h): a failed run can't leave alerts muted. Others' windows are only listed.
+`maintenance stop` deletes the window at once; with --settle-minutes (after a passed gate) it is shortened to end by
+itself after M minutes (default zabbix.maintenance_settle_minutes, 15; 0 = delete), never later than it would have,
+so lower-severity problems from the restart clear without an alert (GitHub issue #365).
 `maintenance prune` removes ended windows the skill opened (prefix and "Opened by homelab-manager" description) that
 ended more than --older-than days ago (default 1, 0 = every ended one); without --apply it only lists them (GitHub
 issue #348). --name takes the name with or without that prefix, as `list` shows it (GitHub issue #207).
@@ -28,6 +31,8 @@ import zbxlib
 
 PREFIX = zbxlib.MAINTENANCE_PREFIX
 MAX_HOURS = 24
+SETTLE_MINUTES = 15             # zabbix.maintenance_settle_minutes when the repo doesn't set it
+MIN_PERIOD = 300                # the API refuses a shorter time period (CMaintenance.php, `period`: 5 minutes)
 OPENED_BY = "Opened by homelab-manager"
 
 
@@ -177,8 +182,48 @@ def prune_maintenance(a, cfg) -> int:
     return 0
 
 
+def settle_minutes(z: dict, given) -> float:
+    """Minutes a window stays open after a passed gate: --settle-minutes M, else zabbix.maintenance_settle_minutes."""
+    v = z.get("maintenance_settle_minutes") if given == "config" else given
+    try:
+        minutes = float(SETTLE_MINUTES if v is None or v == "" else v)
+    except (TypeError, ValueError):
+        minutes = -1
+    if not 0 <= minutes <= MAX_HOURS * 60:
+        raise hmlib.ConfigError(f"zabbix.maintenance_settle_minutes / --settle-minutes must be a number from 0 to "
+                                f"{MAX_HOURS * 60}")
+    return minutes
+
+
+def window_times(since: int, till: int) -> dict:
+    """The time fields of a window from since to till: one period over all of it. A window shorter than the API's
+    minimum starts earlier instead of ending later, so nothing stays muted longer than asked."""
+    since = min(since, till - MIN_PERIOD)
+    return {"active_since": since, "active_till": till,
+            "timeperiods": [{"timeperiod_type": 0, "start_date": since, "period": till - since}]}
+
+
+def stop_maintenance(c: zbxlib.Client, name: str, window: dict, minutes: float) -> int:
+    """Delete the window, or with minutes > 0 let an active one end by itself after them (GitHub issue #365)."""
+    now = int(time.time())
+    since, till = int(window.get("active_since") or 0), int(window.get("active_till") or 0)
+    if minutes and since <= now < till:
+        end = -(-(now + int(minutes * 60)) // 60) * 60          # Zabbix cuts times to whole minutes
+        if end < till:
+            c.call("maintenance.update", {"maintenanceid": window["maintenanceid"], **window_times(since, end)})
+        print(f"Maintenance window {name!r} stays open until {time.strftime('%H:%M', time.localtime(min(end, till)))} "
+              "while the services settle, then ends by itself.")
+        return 0
+    c.call("maintenance.delete", [window["maintenanceid"]])
+    print(f"Closed maintenance window {name!r}.")
+    return 0
+
+
 def cmd_maintenance(a, cfg) -> int:
     z = zbxlib.settings(cfg)
+    settle = getattr(a, "settle_minutes", None)
+    if settle is not None and a.action != "stop":
+        raise hmlib.ConfigError("--settle-minutes goes with maintenance stop")
     if a.action == "list":
         c = zbxlib.connect(cfg, "ro")
         rows = c.call("maintenance.get", {"output": ["maintenanceid", "name", "active_since", "active_till"],
@@ -195,12 +240,14 @@ def cmd_maintenance(a, cfg) -> int:
         return 0
     if a.action == "prune":
         return prune_maintenance(a, cfg)
+    minutes = 0.0 if settle is None else settle_minutes(z, settle)
     c = zbxlib.connect(cfg, "rw")
     # --name as `list` shows it (with the prefix) or without it: never a doubled prefix (GitHub issue #207)
     base = (a.name or "").strip()
     base = base[len(PREFIX):].strip() if base.lower().startswith(PREFIX.lower()) else base
     name = PREFIX + (base or time.strftime("patch %Y-%m-%d %H:%M"))
-    existing = next((r for r in c.call("maintenance.get", {"output": ["maintenanceid", "name"],
+    existing = next((r for r in c.call("maintenance.get", {"output": ["maintenanceid", "name", "active_since",
+                                                                       "active_till"],
                                                             "selectHosts": ["hostid"], "selectHostGroups": ["groupid"],
                                                             "filter": {"name": name}}) or []), None)
     if a.action == "stop":
@@ -209,9 +256,7 @@ def cmd_maintenance(a, cfg) -> int:
         if existing is None:
             print(f"No maintenance window {name!r}: nothing to stop.")
             return 0
-        c.call("maintenance.delete", [existing["maintenanceid"]])
-        print(f"Closed maintenance window {name!r}.")
-        return 0
+        return stop_maintenance(c, name, existing, minutes)
     names = list(a.hosts or [])
     groups = list(getattr(a, "groups", None) or [])
     guests = []
@@ -249,15 +294,15 @@ def cmd_maintenance(a, cfg) -> int:
         return 0
     now = int(time.time())
     till = now + int(hours * 3600)
-    hostids = sorted({zh["hostid"] for zh in found.values()}
-                     | {h["hostid"] for h in (existing or {}).get("hosts") or []})
-    groupids = sorted({r["groupid"] for r in group_rows}
-                      | {g["groupid"] for g in (existing or {}).get("hostgroups") or []})
-    params = {"name": name, "active_since": now - 60, "active_till": till, "maintenance_type": 0,
+    # an open window of that name (also one that settles after its gate) keeps its hosts, so none starts alerting in
+    # the middle of its work; an ended one mutes nothing any more: its old hosts don't come back (GitHub issue #365)
+    kept = existing if existing and int(existing.get("active_till") or 0) > now else {}
+    hostids = sorted({zh["hostid"] for zh in found.values()} | {h["hostid"] for h in kept.get("hosts") or []})
+    groupids = sorted({r["groupid"] for r in group_rows} | {g["groupid"] for g in kept.get("hostgroups") or []})
+    params = {"name": name, "maintenance_type": 0, **window_times(now - 60, till),
               "description": "Opened by homelab-manager for a patch run; ends by itself.",
-              "hosts": [{"hostid": h} for h in hostids],
-              "timeperiods": [{"timeperiod_type": 0, "start_date": now - 60, "period": till - now + 60}]}
-    if groupids:
+              "hosts": [{"hostid": h} for h in hostids]}
+    if groupids or existing:                # an update without the key would keep the ended window's groups
         params["groups"] = [{"groupid": g} for g in groupids]
     if existing:
         c.call("maintenance.update", {"maintenanceid": existing["maintenanceid"], **params})
@@ -274,7 +319,8 @@ def cmd_gate(a, cfg) -> int:
     """pre: refuse when the hosts have open, unacknowledged problems at --min or above (patching would hide an
     outage; an acknowledged one is known and passes).
     post: wait up to --settle seconds until every host's agent is available and no problem at --min or above
-    started since --since."""
+    started since --since. Lower ones that started since then and are still open are listed, not waited for: they
+    alert when they outlast the maintenance window (GitHub issue #365)."""
     c = zbxlib.connect(cfg, "ro")
     z = zbxlib.settings(cfg)
     floor = zbxlib.severity_level(a.min or z.get("patch_gate_severity") or "high")
@@ -283,10 +329,11 @@ def cmd_gate(a, cfg) -> int:
         why: dict[str, str] = {}
         found, skipped = managed_hosts(c, cfg, a.hosts, why)
         ids = {zh["hostid"]: n for n, zh in found.items()}
-        probs = [p for p in zbxlib.read_problems(c, list(ids)) if zbxlib.severity_level(p["severity"]) >= floor
+        every = zbxlib.read_problems(c, list(ids))
+        probs = [p for p in every if zbxlib.severity_level(p["severity"]) >= floor
                  and (not p["acknowledged"] if a.phase == "pre" else p["since"] >= int(a.since or 0))]
-        bad = [f"{', '.join(ids.get(i, i) for i in p['hostids'] if i in ids)}: {p['severity']} {p['name']}"
-               for p in probs]
+        line = lambda p: f"{', '.join(ids[i] for i in p['hostids'] if i in ids)}: {p['severity']} {p['name']}"
+        bad = [line(p) for p in probs]
         down = []
         if a.phase == "post":
             fresh = {h["hostid"]: h for h in zbxlib.read_hosts(c) if h["hostid"] in ids}
@@ -295,6 +342,11 @@ def cmd_gate(a, cfg) -> int:
             note = (" (not managed Zabbix hosts: " + ", ".join(f"{n}: {why.get(n, 'not matched')}" for n in skipped)
                     + ")") if skipped else ""
             print(f"Zabbix gate {a.phase}: OK for {len(found)} host(s){note}")
+            low = [line(p) for p in every if a.phase == "post" and a.since and p["since"] >= int(a.since)
+                   and zbxlib.severity_level(p["severity"]) < floor]
+            if low:
+                print(f"Still open below {zbxlib.severity_name(floor)}, started since the patching (not waited for):\n  "
+                      + "\n  ".join(low))
             return 0
         if time.time() >= deadline:
             break
@@ -349,6 +401,9 @@ def add_parsers(sub):
     p.add_argument("--apply", action="store_true", help="prune: delete (default: only list)")
     p.add_argument("--name", help="the window's name; `homelab-manager ` is added unless it starts with it, so the "
                                   "name as `list` shows it works too")
+    p.add_argument("--settle-minutes", nargs="?", const="config", metavar="M",
+                   help="stop: end the window M minutes from now instead of at once (without M: "
+                        f"zabbix.maintenance_settle_minutes, default {SETTLE_MINUTES}; 0 = at once)")
     p = sub.add_parser("gate")
     p.add_argument("--phase", choices=["pre", "post"], required=True)
     p.add_argument("--hosts", nargs="+", required=True)
