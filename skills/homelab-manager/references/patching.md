@@ -148,7 +148,7 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
    before the reboot, e.g. `k0s stop`, `k3s-killall.sh`, `microk8s stop`) so it shuts down clean and fast, and
    raise `reboot_timeout` if it still needs longer. It runs only when the host really reboots; a failure stops
    the run before the reboot. A host that stays slow: patch it in its own run (`--limit`), not in a batch.
-   A host with a CI runner reboots only once no job runs ("CI runners" below).
+   A host with a CI runner is updated and reboots only once no job runs ("CI runners" below).
    Proxmox LXC guests: an in-guest reboot can leave the container stopped. Pass `-e hm_scripts=$HM/scripts`
    with any reboot: after `lxc_reboot_timeout` (300 s) the run starts a stopped container once through the API
    (`pve_guest.py start`, provisioning token) and reports it, instead of failing after 900 s.
@@ -178,31 +178,42 @@ DSM or TrueNAS version (TrueNAS also its apps' updates) over their APIs; OVERVIE
 
 ### CI runners
 
-A reboot kills the jobs a CI runner on the host runs. So right before the reboot (and `pre_reboot_command`)
-patch-linux.yml waits until no job runs, then stops the idle runner service so that it takes no new one; the boot
-starts it again (`tasks/ci-jobs.yml`, `tasks/ci-jobs.sh`; only hosts that really reboot, not in `--check`).
-patch-proxmox-node.yml does the same for the guests that go down with the node: **stop**, **keep**, and containers
-that are migrated (a restart; asked again before they go back). Live-migrated VMs aren't affected.
+A reboot kills the jobs a CI runner on the host runs, and so does an upgrade of Docker, containerd or the runner,
+which restarts them. So patch-linux.yml waits until no job runs, then stops the idle runner service so that it takes
+no new one (`tasks/ci-jobs.yml`, `tasks/ci-jobs.sh`; not in `--check`): before the update on a host with a runner and
+updates to install, and right before a reboot (and `pre_reboot_command`). The boot starts the runner again; without a
+reboot, or when the update fails, the run does. patch-proxmox-node.yml does the same for the guests that go down with
+the node: **stop**, **keep**, and containers that are migrated (a restart; asked again before they go back).
+Live-migrated VMs aren't affected.
 - Seen: GitLab jobs of the Docker executor (container names) and of the shell and custom executors (child
   processes of `gitlab-runner run`), GitHub Actions (`Runner.Worker`), Forgejo and Gitea (`FORGEJO-`/
   `GITEA-ACTIONS-TASK-…` containers, or child processes of the daemon). Only GitLab runners were tried on real
-  hosts, and only idle ones; the rest follows the runners' sources. Not seen: jobs a GitLab runner only controls
-  from the host (ssh, kubernetes and autoscaling executors) and containers of a rootless Podman: check those by hand.
+  hosts; the rest follows the runners' sources. Not seen: jobs a GitLab runner only controls from the host (ssh,
+  kubernetes and autoscaling executors) and containers of a rootless Podman: check those by hand.
+- A GitLab runner can work without a visible job: it pulls a job's images before the first container exists, and
+  sends the result after the last one is gone. So it is asked to finish first (`SIGQUIT`: current jobs, no new ones) and
+  counts as a job ("GitLab runner still finishing its work") until it has exited. If the run gives up meanwhile, the
+  runner ends its job and systemd starts it again (`Restart=always`, as GitLab's package sets it up; without it, the
+  runner is only stopped). Other runners are judged by the visible jobs alone.
 - `-e ci_jobs_timeout=<seconds>` (default 1800): when it passes, the run fails before anything goes down and names
   the jobs; the runners it had stopped, also on the batch's other hosts, are started again. Tell the user, and
-  run again later. A runner that is never idle: pause it in GitLab or Gitea first. `-e ci_jobs=ignore` reboots
+  run again later. A runner that is never idle: pause it in GitLab or Gitea first. `-e ci_jobs=ignore` goes on
   without looking and loses the jobs: only after the user's yes for exactly that.
-- patch-linux.yml's host is already updated then, and with `zabbix=true` its maintenance window is still open (it
-  ends by itself; the message has the command that closes it). The Proxmox run waits before it opens the window.
+- With `zabbix=true` patch-linux.yml's maintenance window is still open then (it ends by itself; the message has the
+  command that closes it). At the wait before the reboot the host is already updated. The Proxmox run waits before it
+  opens the window.
 - Only an enabled systemd service is stopped. A runner in a container, or a service that is not enabled, keeps
-  running and can take a job until the reboot: the run says so. A job that starts in the moment between the last look
-  and the stop is lost as well.
+  running and can take a job until the reboot: the run says so. A job of a runner other than GitLab's that starts in
+  the moment between the last look and the stop is lost as well. An upgrade of the `gitlab-runner` package starts the
+  runner again: a job it takes while the same run still upgrades Docker can be lost.
 - Proxmox guests are matched to the inventory by `proxmox_vmid` or their name and asked over SSH from this Mac. The
   run lists the ones it did not check (not in the inventory, not Linux, unreachable) and goes on: name them to
   the user before a reboot run if one may be a runner. Containers that go back to the node wait up to the time
   limit too, but then go back anyway with a warning, so that the cluster isn't left half restored.
-- A run that is interrupted or loses its connection between the stop and the reboot leaves the runner stopped until the
-  next boot: `systemctl start <unit>` (the run printed its name).
+- A run that is interrupted or loses its connection between the stop and the reboot (or the end of the
+  update) leaves the runner stopped until the next boot: `systemctl start <unit>` (the run printed its name).
+
+Containers of CI jobs are not among those that must run again after patching: they end with their job.
 
 ### SSSD socket conflict
 
