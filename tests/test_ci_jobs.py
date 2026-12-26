@@ -30,10 +30,21 @@ DOCKER = textwrap.dedent("""\
       inspect) case "$4" in *-build) echo https://git.example/g/p/-/jobs/7 ;; *) echo '<no value>' ;; esac ;;
     esac
     """)
+# `systemctl kill -s QUIT` ends the runner (pid 10) at once, or after as many calls as `working` has lines
 SYSTEMCTL = textwrap.dedent("""\
     #!/bin/sh
     case "$1" in
       is-enabled) [ -e "$HM_CI_ROOT/disabled" ] && { echo disabled; exit 1; }; echo enabled ;;
+      list-units) [ -e "$HM_CI_ROOT/auto-restart" ] && cat "$HM_CI_ROOT/auto-restart"; exit 0 ;;
+      show) case "$3 $4" in
+              "Restart "*) echo "Restart=$(cat "$HM_CI_ROOT/restart" 2>/dev/null || echo always)" ;;
+              "ExecStart gitlab-runner.service") echo "ExecStart={ path=/usr/bin/gitlab-runner ; argv[]=/usr/bin/gitlab-runner run --config x ; }" ;;
+              *) echo "ExecStart={ path=/usr/bin/other ; argv[]=/usr/bin/other run ; }" ;;
+            esac ;;
+      kill) echo "$*" >> "$HM_CI_ROOT/kill.log"
+            if [ -s "$HM_CI_ROOT/working" ]; then
+              sed 1d "$HM_CI_ROOT/working" > "$HM_CI_ROOT/w.new"; mv "$HM_CI_ROOT/w.new" "$HM_CI_ROOT/working"
+            else echo "10 (gitlab-runner) Z 1 1 1 0 -1" > "$HM_CI_ROOT/proc/10/stat"; fi ;;
       *) echo "$*" >> "$HM_CI_ROOT/systemctl.log" ;;
     esac
     """)
@@ -53,7 +64,7 @@ class Hosts:
         for name, text in (("docker", DOCKER), ("systemctl", SYSTEMCTL), ("podman", "#!/bin/sh\nexit 0\n")):
             (self.top / "bin" / name).write_text(text)
             (self.top / "bin" / name).chmod(0o755)
-        self.env = dict(os.environ, PATH=f"{self.top / 'bin'}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
+        self.env = dict(os.environ, HM_CI_DRAIN="0", PATH=f"{self.top / 'bin'}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
                         ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_INVENTORY_UNPARSED_WARNING="false")
 
     def host(self, name="h", *procs, containers=None):
@@ -82,8 +93,8 @@ class Hosts:
         assert r.returncode == 0, r.stderr
         return r.stdout.splitlines()
 
-    def log(self, name="h"):
-        f = self.top / name / "systemctl.log"
+    def log(self, name="h", what="systemctl"):
+        f = self.top / name / f"{what}.log"
         return f.read_text().splitlines() if f.exists() else []
 
 
@@ -143,6 +154,46 @@ class DetectionTests(unittest.TestCase):
                            (12, 1, "act_runner", ["act_runner", "register"], cg))
         self.assertEqual(self.h.script(root, "check")[0], "job Gitea job on the host itself (bash, pid 11)")
 
+    def test_gitlab_runner_finishes_before_it_is_stopped(self):  # no container shows an image pull or the final update
+        quit_ = "kill -s QUIT --kill-who=main gitlab-runner.service"
+        root = self.h.host("h", (10, 1, *GITLAB, UNIT))
+        (root / "working").write_text("1\n2\n")
+        busy = ["runner gitlab-runner.service", "job GitLab runner still finishing its work (gitlab-runner.service)"]
+        self.assertEqual(self.h.script(root, "check"), busy[:1])
+        self.assertEqual(self.h.log(what="kill"), [])           # check is read-only
+        self.assertEqual(self.h.script(root, "stop"), busy)
+        self.assertEqual(self.h.script(root, "stop"), busy)
+        self.assertEqual(self.h.log(), [])
+        self.assertEqual(self.h.script(root, "stop"), [busy[0], "stopped gitlab-runner.service"])
+        self.assertEqual((self.h.log(what="kill"), self.h.log()), ([quit_] * 3, ["stop gitlab-runner.service"]))
+        # a visible job: not asked yet, the next look comes
+        root = self.h.host("job", (10, 1, *GITLAB, UNIT), containers=[JOB])
+        self.h.script(root, "stop")
+        self.assertEqual(self.h.log("job", "kill"), [])
+
+    def test_gitlab_runner_that_exited_between_two_looks(self):  # systemd would start it again before the reboot
+        root = self.h.host("h")
+        (root / "auto-restart").write_text("gitlab-runner.service loaded activating auto-restart GitLab Runner\n"
+                                           "other.service loaded activating auto-restart Other\n")
+        self.assertEqual(self.h.script(root, "check"), ["runner gitlab-runner.service"])
+        self.assertEqual(self.h.script(root, "stop"), ["runner gitlab-runner.service", "stopped gitlab-runner.service"])
+        self.assertEqual((self.h.log(what="kill"), self.h.log()), ([], ["stop gitlab-runner.service"]))
+
+    def test_gitlab_runner_systemd_would_not_bring_back(self):  # it is only stopped, as before
+        root = self.h.host("h", (10, 1, *GITLAB, UNIT))
+        (root / "restart").write_text("on-failure\n")
+        self.assertEqual(self.h.script(root, "stop")[-1], "stopped gitlab-runner.service")
+        self.assertEqual(self.h.log(what="kill"), [])
+
+    def test_no_runner_is_stopped_while_another_one_finishes(self):  # only the last answer counts in the playbook
+        cg = "0::/system.slice/forgejo-runner.service\n"
+        root = self.h.host("h", (9, 1, "forgejo-runner", ["forgejo-runner", "daemon"], cg), (10, 1, *GITLAB, UNIT))
+        (root / "working").write_text("1\n")
+        self.assertIn("job GitLab runner still finishing its work (gitlab-runner.service)", self.h.script(root, "stop"))
+        self.assertEqual(self.h.log(), [])
+        self.assertEqual(sorted(self.h.script(root, "stop"))[-2:],
+                         ["stopped forgejo-runner.service", "stopped gitlab-runner.service"])
+
     def test_what_is_not_stopped_is_said(self):
         root = self.h.host("c", (10, 1, *GITLAB, "0::/system.slice/docker-0f.scope\n", "S", "container"))
         out = self.h.script(root, "stop")
@@ -154,6 +205,7 @@ class DetectionTests(unittest.TestCase):
         self.assertIn("note docker did not answer: job containers were not checked", out)
         self.assertIn("note gitlab-runner.service is not enabled", out[-1])
         self.assertEqual(self.h.log("c") + self.h.log("d"), [])
+        self.assertEqual(self.h.log("c", "kill") + self.h.log("d", "kill"), [])
 
 
 class PlaybookCase(unittest.TestCase):
@@ -187,7 +239,7 @@ class PatchLinuxTests(PlaybookCase):
         """patch-linux.yml from the CI check to the reboot, which only leaves a file."""
         tasks = self.plays("patch-linux.yml")[-1]["tasks"]
         names = [t.get("name", "") for t in tasks]
-        first = next(i for i, n in enumerate(names) if n.startswith("Wait for running CI jobs"))
+        first = next(i for i, n in enumerate(names) if n.startswith("Wait for running CI jobs, then"))
         last = next(i for i, n in enumerate(names) if n.startswith("Reboot (reboot=always"))
         part = tasks[first:last + 1]
         part[-1]["block"][0] = {"name": "Reboot", "ansible.builtin.shell": "{{ fake_reboot | default('true') }} && "
@@ -242,6 +294,82 @@ class PatchLinuxTests(PlaybookCase):
         code, out, rebooted = self.linux(a={"fake_reboot": "false"})            # the reboot command itself fails
         self.assertNotEqual(code, 0)
         self.assertEqual(self.h.log("a"), both * 2)
+
+    def update(self, *extra, hosts=("a", "b"), **hostvars):
+        """patch-linux.yml from the look for runners to the reboot; packages and reboot only leave a line in `done`."""
+        tasks = json.loads(json.dumps(self.plays("patch-linux.yml")[-1]["tasks"]).replace("ansible_facts.os_family", "family"))
+        names = [t.get("name", "") for t in tasks]
+        part = tasks[names.index("CI runners on this host (tasks/ci-jobs.sh)"):
+                     next(i for i, n in enumerate(names) if n.startswith("Reboot (reboot=always")) + 1]
+        done = f"{self.h.top}/{{{{ inventory_hostname }}}}/done"
+        fake = {"Package lists before the dry run (Debian family with a CI runner)": "true",
+                "Updates to install? (Debian family with a CI runner, dry run)": "true",
+                "Update (Debian family)": f"echo update >> {done}; {{{{ fake_update | default('true') }}}}"}
+        block = next(t for t in part if t["name"] == "Update")["block"]
+        for t in part + block:
+            if t["name"] in fake:
+                t.pop("ansible.builtin.apt")
+                t.pop("check_mode", None)
+                t["ansible.builtin.shell"] = fake.pop(t["name"])
+                if t["name"].startswith("Updates to install?"):
+                    t["changed_when"] = "due | default(true)"
+        self.assertEqual(fake, {})
+        check = next(t for t in block if t["name"].startswith("Reboot required"))
+        check.pop("ansible.builtin.include_tasks")
+        check["ansible.builtin.set_fact"] = {"needs_reboot": False, "reboot_reasons": [], "restart_pending": []}
+        part[-1]["block"][0] = {"name": "Reboot", "ansible.builtin.shell": f"echo reboot >> {done}", "register": "rebooted"}
+        for h in hosts:
+            (self.h.top / h / "done").unlink(missing_ok=True)
+        code, out = self.run_play(
+            {"hosts": "all", "vars": {"family": "Debian", "reboot": "never", "restart_services": False, "restart_exclude": [],
+                                      "reboot_on_stale_services": False, "security_only": False}, "tasks": part},
+            {"all": {"hosts": {h: {"ansible_connection": "local", **hostvars.get(h, {})} for h in hosts}}}, *extra)
+        did = [(self.h.top / h / "done") for h in hosts]
+        return code, out, [f.read_text().split() if f.exists() else [] for f in did]
+
+    def test_update_waits_for_the_jobs(self):
+        self.h.host("a", (10, 1, *GITLAB, UNIT), containers=[JOB, JOB, JOB, "web"])
+        self.h.host("b")
+        both = ["stop gitlab-runner.service", "start gitlab-runner.service"]
+        code, out, did = self.update()                          # no reboot: the run starts the runner again
+        self.assertEqual((code, did), (0, [["update"], ["update"]]), out[-3000:])
+        self.assertIn(f"Waiting up to 30.0 minutes for a: {JOB_LINE}", out)
+        self.assertIn("a: no job runs, stopped gitlab-runner.service until the host is updated", out)
+        self.assertLess(out.index("until the host is updated"), out.index("TASK [Update (Debian family)]"))
+        self.assertEqual((self.h.log("a"), self.h.log("b")), (both, []))
+        code, out, did = self.update("-e", "reboot=always")     # a reboot: looked at again, and the boot starts it
+        self.assertEqual((code, did), (0, [["update", "reboot"]] * 2), out[-3000:])
+        self.assertEqual(self.h.log("a")[2:], ["stop gitlab-runner.service"] * 2)
+        code, out, did = self.update(a={"due": False})          # nothing to install: the runner goes on
+        self.assertEqual((code, did, len(self.h.log("a"))), (0, [["update"]] * 2, 4), out[-3000:])
+
+    def test_update_timeout_ignore_and_failure(self):
+        busy = self.h.host("a", (10, 1, *GITLAB, UNIT), containers=[JOB])
+        self.h.host("b", (10, 1, *GITLAB, UNIT))
+        both = ["stop gitlab-runner.service", "start gitlab-runner.service"]
+        code, out, did = self.update("-e", "ci_jobs_timeout=2")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(did, [[], []])
+        self.assertIn(f"CI jobs still run after 2 seconds, so nothing was updated or rebooted: a: {JOB_LINE}", out)
+        self.assertEqual((self.h.log("a"), self.h.log("b")), ([], both))
+        code, out, did = self.update("-e", "ci_jobs=ignore")
+        self.assertEqual((code, did, len(self.h.log("b"))), (0, [["update"]] * 2, 2), out[-3000:])
+        (busy / "containers").unlink()                          # the update fails on one host of the batch
+        code, out, did = self.update("-e", "reboot=always", b={"fake_update": "echo broken packages >&2; exit 100"})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(did, [["update"], ["update"]])         # none of them reboots
+        self.assertRegex(out, r"TASK \[The update worked\] \*+ skipping: \[a\] .*fatal: \[b\]: FAILED! => .*Update \(Debian family\): ")
+        self.assertEqual((self.h.log("a"), self.h.log("b")), (both, both * 2))
+
+    def test_failure_after_the_update_starts_the_runners_again(self):
+        self.h.host("a", (10, 1, *GITLAB, UNIT))
+        self.h.host("b")
+        # stopped before the update and gone since: the second look has nothing to stop, the start still knows it
+        gone = f"rm -r {self.h.top}/a/proc/10"
+        code, out, did = self.update("-e", "reboot=always", a={"fake_update": gone}, b={"pre_reboot_command": "exit 3"})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(did, [["update"], ["update"]])
+        self.assertEqual(self.h.log("a"), ["stop gitlab-runner.service", "start gitlab-runner.service"])
 
     def test_containers_of_a_finished_job_are_not_expected_back(self):  # GitHub issue #369
         play = self.plays("patch-linux.yml")[-1]
@@ -354,8 +482,10 @@ class PatchProxmoxNodeTests(PlaybookCase):
 class WiringTests(unittest.TestCase):
     def test_order(self):
         linux = (PLAYBOOKS / "patch-linux.yml").read_text()
-        self.assertLess(linux.index("tasks/ci-jobs.yml\n      vars:\n        ci_phase: stop"),
-                        linux.index("- name: Pre-reboot command"))
+        order = [linux.index(s) for s in ("ci_before: the update", "- name: Update (RHEL family)", "- name: Update (Debian family)",
+                                          "- name: The update worked", "- name: No reboot — start the CI runners again",
+                                          "ci_stopped_before:", "- name: Pre-reboot command")]
+        self.assertEqual(order, sorted(order))
         node = (PLAYBOOKS / "patch-proxmox-node.yml").read_text()
         order = [node.index(s) for s in ("- name: LVM-thin pools before the reboot", "- name: Wait for CI jobs running on",
                                          "- name: Zabbix maintenance window", "- name: The control path does not run",
