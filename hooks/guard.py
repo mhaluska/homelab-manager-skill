@@ -147,6 +147,13 @@ RULES: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"\bha-manager\s+(add|remove|set|migrate|relocate|crm-command)\b"), ASK, "Changes Proxmox HA configuration."),
     (re.compile(r"\bpvesm\s+(add|remove|set|free|alloc)\b"), ASK, "Changes Proxmox storage."),
     (re.compile(r"\b(zfs\s+(destroy|rollback)|zpool\s+(destroy|remove|detach|offline|labelclear))\b"), ASK, "Destructive ZFS operation."),
+    # GitHub issue #368: `zpool upgrade` and `zpool upgrade -v` only list; with a pool, -a or -V, or a pool from xargs,
+    # it enables features for good (redirections before the argument are skipped; other options
+    # belong to `ansible … -a 'zpool upgrade' -b`)
+    (re.compile(r"\bzpool\s+upgrade(?:[ \t]+\d*(?:>>?|<|>&|&>)[ \t]*[^\s;|]+)*[ \t]+(?!\d*[<>])(?:-[a-zA-Z]*(?:a\b|V)|--[ \t]|[\"']?[\w$({`\\])"
+                r"|\bxargs\b[^\n;&|]*\bzpool\s+upgrade\b|\bzpool\s+set\b[^\n;&|]*\bfeature@"), ASK,
+     "Enables ZFS pool features: can't be undone, and an older ZFS (a fallback kernel, another host) may not import the "
+     "pool afterwards."),
     (re.compile(r"\b(curl|wget|http|xh)\b[^\n;&|]*api2[^\n;&|]*(-X\s*(POST|PUT|PATCH|DELETE)|--request[\s=]+(POST|PUT|PATCH|DELETE)|\s-d|--data|\s(-F|--form|-T|--upload-file|--json)\b)"
                 r"|\b(curl|wget|http|xh)\b[^\n;&|]*(-X\s*(POST|PUT|PATCH|DELETE)|--request[\s=]+(POST|PUT|PATCH|DELETE)|\s-d|--data|\s(-F|--form|-T|--upload-file|--json)\b)[^\n;&|]*api2"), ASK,
      "Writes to the Proxmox API directly."),
@@ -2965,6 +2972,11 @@ def _verbs(*allowed: str, first: int = 0):
     return test
 
 
+def _zpool(words: list[str], globs: list[bool]) -> bool:
+    """zpool status|list|iostat|get, or `zpool upgrade [-v]` with nothing else: it lists (GitHub issue #368)."""
+    return words in (["upgrade"], ["upgrade", "-v"]) or _verbs("status", "list", "iostat", "get")(words, globs)
+
+
 def _ip(words: list[str], globs: list[bool]) -> bool:
     """ip [options] address|route|link|neigh|rule [show|list|get …]: nothing that adds, deletes or flushes."""
     pos = [w for w in words if not w.startswith("-")]
@@ -3081,7 +3093,7 @@ REMOTE_READS = {
     "qm": _verbs("list", "config", "status", "pending", "listsnapshot"), "pct": _pct,
     "pvesh": _pvesh, "pvecm": _verbs("status", "nodes"), "pveversion": _remote_any,
     "pvesm": _verbs("status", "list"), "ha-manager": _verbs("status", "config"),
-    "zpool": _verbs("status", "list", "iostat", "get"), "zfs": _verbs("list", "get"),
+    "zpool": _zpool, "zfs": _verbs("list", "get"),
     "docker": _verbs("ps", "images", "version"),
     "dpkg": lambda w, g: bool(w) and w[0] in ("-l", "--list", "-s", "-L", "--audit", "-C"),
     "apt": _verbs("list", "policy"), "apt-cache": _verbs("policy", "show", "search"),
