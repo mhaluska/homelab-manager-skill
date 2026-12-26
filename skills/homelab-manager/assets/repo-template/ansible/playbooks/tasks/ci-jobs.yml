@@ -1,0 +1,159 @@
+# Running CI jobs before a reboot or a guest shutdown (GitHub issue #367): a runner on the host would lose the jobs
+# it runs, and the pipeline fails for a reason nobody sees. Included by patch-linux.yml and patch-proxmox-node.yml;
+# tasks/ci-jobs.sh finds the runners and jobs (GitLab, GitHub Actions, Forgejo, Gitea) and says what it can't see.
+#   ci_phase: wait   wait until no job runs; changes nothing
+#   ci_phase: stop   the same, then stop the idle runner services (enabled systemd units only), so that they take
+#                    no new job; the boot starts them again
+#   ci_phase: start  start again what `stop` stopped: the reboot didn't happen
+# ci_hosts: the inventory hosts to look at (default: this host; Proxmox guests are asked through delegation).
+# ci_unchecked: {name: why} of guests that can't be asked. Neither those nor an unreachable guest fail the run; a
+# host that can't look at itself does.
+# ci_on_timeout: fail (default) or go_on (after a warning).
+# The callers don't include this file in --check (nothing goes down then) or with -e ci_jobs=ignore (the user's yes).
+# -e ci_jobs_timeout=<seconds> (default 1800): how long to wait. When it passes, the runners stopped so far are
+# started again (in the whole batch) and the run fails, naming the jobs, before anything goes down.
+# A runner that takes a job in the moment between the last look and the stop (well under a second) still loses it.
+# Sets hm_ci {host: {jobs, stopped, notes, runner, unchecked, blocks}} and hm_ci_stopped {host: [units]}.
+- name: CI jobs before the reboot
+  when: ci_phase != 'start'
+  vars:
+    hm_ci_cmd: "tasks/ci-jobs.sh {{ 'stop' if ci_phase == 'stop' else 'check' }}"
+    hm_ci_limit: "{{ ci_jobs_timeout | default(1800) | int }}"
+    # what the script said on each host, its last answer
+    hm_ci_now: >-
+      {%- set out = {} -%}
+      {%- for r in hm_ci_first.results | default([]) + hm_ci_wait.results | default([]) -%}
+        {%- set l = r.stdout_lines | default([]) -%}
+        {%- set ok = r.rc | default(1) == 0 and not r.unreachable | default(false) -%}
+        {%- set why = '' if ok else ('unreachable' if r.unreachable | default(false) else 'the check failed there') -%}
+        {%- set _ = out.update({r.item: {
+              'jobs': l | select('match', 'job ') | map('regex_replace', '^job ', '') | list,
+              'stopped': l | select('match', 'stopped ') | map('regex_replace', '^stopped ', '') | list,
+              'notes': l | select('match', 'note ') | map('regex_replace', '^note ', '') | list,
+              'runner': l | length > 0,
+              'blocks': l | select('match', 'job ') | list | length > 0 or (why != '' and r.item == inventory_hostname),
+              'unchecked': why}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  block:
+    - name: CI jobs running now (tasks/ci-jobs.sh)
+      ansible.builtin.script: "{{ hm_ci_cmd }}"
+      delegate_to: "{{ item }}"
+      loop: "{{ ci_hosts | default([inventory_hostname]) }}"
+      register: hm_ci_first
+      changed_when: hm_ci_first.stdout | default('') is search('(?m)^stopped ')
+      failed_when: false
+      ignore_unreachable: true
+      any_errors_fatal: false   # the play's true ends the run on an ignored unreachable host too
+
+    - name: What the CI check found
+      ansible.builtin.set_fact:
+        hm_ci: "{{ hm_ci_now }}"
+        hm_ci_until: "{{ now().timestamp() | int + hm_ci_limit | int }}"
+      vars:
+        hm_ci_wait: {}   # not the answers of an earlier phase
+
+    - name: Waiting for CI jobs
+      ansible.builtin.debug:
+        msg: >-
+          Waiting up to {{ (hm_ci_limit | int / 60) | round(1) }} minutes for
+          {% for h in hm_ci if hm_ci[h].jobs %}{{ h }}: {{ hm_ci[h].jobs | join(', ') }}{{ '; ' if not loop.last }}{% endfor %}
+      when: hm_ci.values() | map(attribute='jobs') | select | list | length > 0
+
+    # one time limit for all hosts of the loop: the retries of each are what is left of it
+    - name: Wait until no CI job runs
+      ansible.builtin.script: "{{ hm_ci_cmd }}"
+      delegate_to: "{{ item }}"
+      loop: "{{ hm_ci | dict2items | selectattr('value.jobs') | map(attribute='key') | list }}"
+      register: hm_ci_wait
+      until: hm_ci_wait.stdout | default('') is not search('(?m)^job ')
+      retries: "{{ [((hm_ci_until | int - now().timestamp()) / hm_ci_poll) | round(0, 'ceil') | int, 0] | max }}"
+      delay: "{{ hm_ci_poll }}"
+      vars:
+        hm_ci_poll: "{{ ci_jobs_poll | default(15) | int }}"
+      changed_when: hm_ci_wait.stdout | default('') is search('(?m)^stopped ')
+      failed_when: false
+      ignore_unreachable: true
+      any_errors_fatal: false   # the play's true ends the run on an ignored unreachable host too
+
+    - name: CI runners and jobs now
+      ansible.builtin.set_fact:
+        hm_ci: "{{ hm_ci_now }}"
+        hm_ci_stopped: >-
+          {%- set out = {} -%}
+          {%- for h, v in hm_ci_now.items() if v.stopped -%}{%- set _ = out.update({h: v.stopped}) -%}{%- endfor -%}
+          {{ out }}
+
+    - name: CI runners before the reboot
+      ansible.builtin.debug:
+        msg: "{{ said }}"
+      vars:
+        said: >-
+          {%- set out = [] -%}
+          {%- for h, v in hm_ci.items() -%}
+            {%- if v.stopped -%}{%- set _ = out.append(h ~ ': no job runs, stopped ' ~ v.stopped | join(', ')
+                                                       ~ ' until the boot') -%}{%- endif -%}
+            {%- for n in v.notes -%}{%- set _ = out.append(h ~ ': ' ~ n) -%}{%- endfor -%}
+            {%- if v.jobs and ci_on_timeout | default('fail') == 'go_on' -%}
+              {%- set _ = out.append(h ~ ': still running after the time limit, and lost now: ' ~ v.jobs | join(', ')) -%}
+            {%- endif -%}
+            {%- if v.unchecked -%}{%- set _ = out.append(h ~ ': CI jobs not checked (' ~ v.unchecked ~ ')') -%}{%- endif -%}
+          {%- endfor -%}
+          {%- for h, why in (ci_unchecked | default({})).items() -%}
+            {%- set _ = out.append(h ~ ': CI jobs not checked (' ~ why ~ ')') -%}
+          {%- endfor -%}
+          {{ out }}
+      when: said | length > 0
+
+# Before the failure: a host of the batch still runs a job, so none of its hosts reboots
+- name: Start the stopped CI runners again
+  ansible.builtin.script: "tasks/ci-jobs.sh start {{ item.value | map('quote') | join(' ') }}"
+  delegate_to: "{{ item.key }}"
+  loop: "{{ hm_ci_stopped | default({}) | dict2items if ci_phase == 'start' or hm_ci_timed_out | bool else [] }}"
+  loop_control:
+    label: "{{ item.key }}: {{ item.value | join(', ') }}"
+  register: hm_ci_started
+  failed_when: false
+  ignore_unreachable: true
+  any_errors_fatal: false
+  vars: &hm_ci_timeout
+    hm_ci_timed_out: >-
+      {{ ci_on_timeout | default('fail') == 'fail'
+         and ansible_play_batch | map('extract', hostvars) | selectattr('hm_ci', 'defined') | map(attribute='hm_ci')
+             | map('dict2items') | flatten | selectattr('value.blocks') | list | length > 0 }}
+
+- name: CI runners that could not be started again
+  ansible.builtin.debug:
+    msg: >-
+      Start them by hand (systemctl start), or they stay down until the next boot:
+      {{ down | map(attribute='item') | map(attribute='key') | join(', ') }}
+  vars:
+    down: "{{ hm_ci_started.results | default([]) | rejectattr('rc', 'defined') | list
+              + hm_ci_started.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list }}"
+  when: down | length > 0
+
+- name: Nothing left to start again
+  ansible.builtin.set_fact:
+    hm_ci_stopped: {}
+  when: ci_phase == 'start' or hm_ci_timed_out | bool
+  vars: *hm_ci_timeout
+
+- name: This host could look for its CI jobs
+  ansible.builtin.fail:
+    msg: >-
+      Can't tell whether CI jobs run here ({{ hm_ci[inventory_hostname].unchecked }}), so nothing was rebooted.
+      Reboot without looking: -e ci_jobs=ignore (the user's yes).
+  when: ci_phase != 'start' and (hm_ci[inventory_hostname] | default({})).unchecked | default('') != ''
+
+- name: No CI job runs
+  ansible.builtin.fail:
+    msg: >-
+      CI jobs still run after {{ ci_jobs_timeout | default(1800) }} seconds, so nothing was stopped or rebooted:
+      {% for h in hm_ci if hm_ci[h].jobs %}{{ h }}: {{ hm_ci[h].jobs | join(', ') }}{{ '; ' if not loop.last }}{% endfor %}.
+      Run it again when they are done (a runner that always has jobs: pause it in GitLab or Gitea first), wait
+      longer with -e ci_jobs_timeout=<seconds>, or lose these jobs with -e ci_jobs=ignore (the user's yes).
+      {%- if hm_zbx_started is defined and hm_zbx_started is changed %} The Zabbix maintenance window
+      "{{ hm_zbx_window }}" stays open until it ends by itself, or close it: zabbix_api.py maintenance stop
+      --name "{{ hm_zbx_window }}".{% endif %}
+  when: ci_phase != 'start' and ci_on_timeout | default('fail') == 'fail'
+    and hm_ci.values() | map(attribute='jobs') | select | list | length > 0
