@@ -4,6 +4,7 @@
 #       [-e reboot=never|if_required|always] [-e restart_services=true] [-e reboot_on_stale_services=true]
 #       [-e snapshot=true -e hm_scripts=$HM/scripts [-e snapshot_missing=skip]] [-e autoremove=false] [-e purge=true]
 #       [-e clean_cache=true] [-e patch_min_free_mb=500] [-e patch_compose_up=true]
+#       [-e ci_jobs=wait|ignore] [-e ci_jobs_timeout=1800]
 #       [-e pre_hook=… -e post_hook=… -e health_check=…] [-e order=vip_holder_last -e vip=<ip>]
 #       [-e zabbix=true -e hm_scripts=$HM/scripts]   (under `with_secrets.py zabbix-rw -- ansible-playbook …`)
 #
@@ -38,6 +39,10 @@
 # guests lxc_reboot_timeout) for shutdown and boot together, and a host var pre_reboot_command (a shell command
 # run with sudo right before the reboot, e.g. `k0s stop` on single-node Kubernetes) makes the shutdown clean; it
 # runs only when the host really reboots, and a failure stops the run before the reboot.
+# CI runners (GitHub issue #367, tasks/ci-jobs.yml): right before a reboot the run waits until no CI job runs on the
+# host (GitLab, GitHub Actions, Forgejo, Gitea; ci_jobs_timeout, default 1800 s) and stops the idle runner service, so
+# that it takes no new job; the boot starts it again. When the time is up the run stops before the reboot and names
+# the jobs. ci_jobs=ignore (the user's yes) reboots without looking.
 # snapshot=true: first checks that every target can be snapshotted (pve_snapshot.py / lxd_snapshot.py check)
 # and refuses otherwise, before anything is snapshotted or patched; -e snapshot_missing=skip patches those
 # without one. Hosts with the host var lxd_host are LXD/Incus instances (e.g. on a NAS): lxd_snapshot.py.
@@ -364,6 +369,11 @@
         fail_msg: "reboot={{ reboot }}: use never, if_required or always."
       run_once: true
 
+    - name: ci_jobs is wait or ignore
+      ansible.builtin.assert:
+        that: ci_jobs | default('wait') in ['wait', 'ignore']
+        fail_msg: "ci_jobs={{ ci_jobs | default('wait') }}: use wait or ignore."
+
     - name: Refuse hosts that need their own procedure (patch_requires_approval, e.g. Proxmox nodes)
       ansible.builtin.assert:
         that: guarded | length == 0
@@ -480,9 +490,36 @@
           {{ restart_pending if reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool)
              else (restart_pending | intersect(restart_exclude) if restart_services | bool else restart_pending) }}
 
+    # GitHub issue #367: only on hosts that really reboot now
+    - name: Wait for running CI jobs, then stop the idle runners (ci_jobs=wait)
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: stop
+      when: hm_reboot_why | length > 0 and ci_jobs | default('wait') != 'ignore' and not ansible_check_mode
+
+    # judged two tasks later, after the CI runners of the whole batch run again: none of its hosts reboots then
     - name: Pre-reboot command (host var pre_reboot_command, e.g. k0s stop)
       ansible.builtin.shell: "{{ pre_reboot_command }}"
+      register: hm_pre_reboot
+      failed_when: false
       when: hm_reboot_why | length > 0 and pre_reboot_command | default('', true) | length > 0
+
+    - name: The pre-reboot command failed on a host of the batch — start the CI runners again
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: start
+      when: hm_ci_stopped | default({}) | length > 0 and ansible_play_batch | map('extract', hostvars)
+        | selectattr('hm_pre_reboot', 'defined') | map(attribute='hm_pre_reboot') | rejectattr('skipped', 'defined')
+        | rejectattr('rc', 'defined') | list | length + ansible_play_batch | map('extract', hostvars)
+        | selectattr('hm_pre_reboot.rc', 'defined') | rejectattr('hm_pre_reboot.rc', 'equalto', 0) | list | length > 0
+
+    - name: The pre-reboot command worked
+      ansible.builtin.fail:
+        msg: >-
+          pre_reboot_command failed (rc {{ hm_pre_reboot.rc | default('?') }}), so the host was not rebooted:
+          {{ (hm_pre_reboot.stderr | default('', true) or hm_pre_reboot.stdout | default('', true)
+              or hm_pre_reboot.msg | default('', true)) | trim | truncate(1000) }}
+      when: hm_pre_reboot is not skipped and hm_pre_reboot.rc | default(1) != 0
 
     # A Proxmox LXC container rebooted from inside can end up stopped instead of running (GitHub issue #59):
     # with hm_scripts it gets lxc_reboot_timeout (default 300 s), then is started once through the API
@@ -500,6 +537,13 @@
             msg: "Reboot by homelab-manager patching"
           register: rebooted
       rescue:
+        # a reboot command that failed leaves the host up with its runners stopped; unreachable: the boot starts them
+        - name: Start the CI runners again if the host is up
+          ansible.builtin.include_tasks: tasks/ci-jobs.yml
+          vars:
+            ci_phase: start
+          when: hm_ci_stopped | default({}) | length > 0
+
         - name: The reboot did not come back (not a Proxmox LXC guest, or no hm_scripts to check it)
           ansible.builtin.fail:
             msg: "{{ ansible_failed_result.msg | default('reboot failed') }}"
