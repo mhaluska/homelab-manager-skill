@@ -859,8 +859,11 @@ if a[:2] == ["issue", "list"] and "closed" in a:
 elif a[:2] == ["issue", "list"] and "status:needs-testing" in a:
     print(json.dumps([{"number": n, "state": "OPEN", "labels": [{"name": "status:needs-testing"}]}
                       for n in st.get("needs_testing", [])]))
-elif a[:2] == ["issue", "view"] and a[-1] == "state":
-    print(json.dumps({"state": st.get("state", {}).get(a[2], "OPEN")}))
+elif a[:2] == ["issue", "view"] and a[-1] == "state,labels":
+    if st.get("unreadable"):
+        sys.exit(1)
+    print(json.dumps({"state": st.get("state", {}).get(a[2], "OPEN"),
+                      "labels": [{"name": "status:needs-testing"}] if int(a[2]) in st.get("needs_testing", []) else []}))
 elif a[:2] == ["issue", "view"]:
     print(json.dumps({"comments": []}))
 elif a[:2] == ["issue", "comment"]:
@@ -986,24 +989,113 @@ class TestingStateTests(unittest.TestCase):
             self.assertNotIn("SKILL-001", r.stdout)
             self.assertEqual(self.path.read_text(), before)
         self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
-        # resolved by an older release, or confirmed by a test run already: not pulled back by the label
-        for kw in ({"release": "0.11.0"},
-                   {"note": "**Resolution (2026-01-02):** fixed in homelab-manager 0.11.0 (#9); a test run confirmed "
-                            "it: https://github.com/o/r/issues/9#issuecomment-1"}):
-            self.m.save(self.path, [{**i, "status": "reported", "body": ""} if i["id"] == "SKILL-001" else i
-                                    for i in self.m.load(self.path)])
-            self.resolve_earlier(**kw)
-            r = self.issues("fixed", "--github", "--apply", state={"needs_testing": [9]})
-            self.assertNotIn("SKILL-001", r.stdout)
-            self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
+        # resolved by an older release: not pulled back by the label
+        self.resolve_earlier(release="0.11.0")
+        r = self.issues("fixed", "--github", "--apply", state={"needs_testing": [9]})
+        self.assertNotIn("SKILL-001", r.stdout)
+        self.assertEqual(self.entry("SKILL-001")["status"], "resolved")
 
-    def test_tested_on_resolved_points_at_fixed_github(self):   # GitHub #338
-        self.resolve_earlier()
-        r = self.issues("tested", "SKILL-001", "--ok", "--note", "ran it", "--post")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("is resolved, not testing", r.stderr)
-        self.assertIn("`issues.py fixed --github --apply` marks it testing again", r.stderr)
-        self.assertEqual(self.posts(), [])
+    RESULT = "https://github.com/o/r/issues/9#issuecomment-1"
+
+    def resolve_tested(self, release="0.11.0"):
+        """SKILL-001 resolved by a posted "works" result."""
+        self.resolve_earlier(note=f"**Resolution (2026-01-02):** fixed in homelab-manager {release} (#9); a test run "
+                                  f"confirmed it: {self.RESULT}")
+
+    def test_fixed_note_forms(self):   # GitHub #370: both notes name the release
+        def note(text, n=9):
+            return self.m.fixed_note({"github_number": n, "body": "### Summary\nx\n\n" + text})
+        plain = "**Resolution (2026-01-02):** fixed in homelab-manager 0.11.0 (#9)."
+        tested = f"**Resolution (2026-01-03):** fixed in homelab-manager 0.12.0 (#9); a test run confirmed it: {self.RESULT}"
+        self.assertEqual(note(plain), ("0.11.0", None))
+        self.assertEqual(note(tested), ("0.12.0", self.RESULT))
+        self.assertEqual(note(plain + "\n\n" + tested + "\n\n_Details archived in `x`._"), ("0.12.0", self.RESULT))
+        self.assertIsNone(note(plain, n=10))
+        self.assertIsNone(note(plain + "\n\n**Resolution (2026-01-04):** not needed any more"))
+        self.assertIsNone(note(""))
+
+    def test_fixed_github_lists_tested_entries_still_waiting(self):   # GitHub #370
+        have = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
+        self.m.save(self.path, [{**i, "status": "open"} if i["id"] == "SKILL-002" else i for i in self.m.load(self.path)])
+        for release in ("0.11.0", have):   # whatever release fixed it
+            self.m.save(self.path, [{**i, "body": ""} if i["id"] == "SKILL-001" else i for i in self.m.load(self.path)])
+            self.resolve_tested(release)
+            before = self.path.read_text()
+            for extra in ((), ("--apply",)):
+                self.log.unlink(missing_ok=True)
+                r = self.issues("fixed", "--github", *extra, state={"needs_testing": [9]})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("Resolved here, but the issue still waits for a test", r.stdout)
+                self.assertIn(f"SKILL-001  #9 resolved (fixed in {release})", r.stdout)
+                self.assertIn(f"last result: {self.RESULT}", r.stdout)
+                self.assertIn("issues.py tested SKILL-001 --ok|--failed", r.stdout)
+                self.assertNotIn("nothing for a release to fix", r.stdout)   # the listing is the only output
+                self.assertNotIn("--apply to mark", r.stdout)
+                self.assertNotIn("marked testing", r.stdout)
+                self.assertEqual(self.path.read_text(), before)              # --apply leaves it resolved
+                self.assertEqual(len(self.log.read_text().splitlines()), 2)  # closed issues, labelled issues
+            for state in ({}, {"closed": {"9": "COMPLETED"}}):
+                r = self.issues("fixed", "--github", state=state)
+                self.assertNotIn("SKILL-001", r.stdout)
+                self.assertIn("nothing for a release to fix", r.stdout)
+
+    def test_tested_again_ok_on_resolved(self):   # GitHub #370
+        for resolve in (self.resolve_earlier, self.resolve_tested):   # both note forms
+            self.log.unlink(missing_ok=True)
+            self.m.save(self.path, [{**i, "body": ""} if i["id"] == "SKILL-001" else i for i in self.m.load(self.path)])
+            resolve(release="0.11.0")
+            before = self.path.read_text()
+            args = ("tested", "1", "--ok", "--note", "Ran the missing part from 10.20.30.40")
+            r = self.issues(*args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("(fix from 0.11.0)", r.stdout)
+            self.assertIn("Not posted. Show this to the user", r.stdout)
+            self.assertNotIn("10.20.30.40", r.stdout)
+            self.assertEqual((self.posts(), self.path.read_text()), ([], before))
+            r = self.issues(*args, "--post")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("stays resolved", r.stdout)
+            (post,) = self.posts()
+            self.assertIn("(fix from 0.11.0)", post[-1])
+            self.assertNotIn("10.20.30.40", post[-1])
+            i = self.entry("SKILL-001")
+            self.assertEqual((i["status"], i["resolved"]), ("resolved", "2026-01-02"))
+            self.assertIn("**Resolution (2026-01-02):**", i["body"])       # a further note, the first one stays
+            self.assertEqual(self.m.fixed_note(i), ("0.11.0", "https://github.com/o/r/issues/9#issuecomment-555"))
+            self.assertIn("SKILL-001  #9 resolved (fixed in 0.11.0)", self.issues("fixed", "--github").stdout)
+
+    def test_tested_again_failed_reopens_resolved(self):   # GitHub #370
+        self.resolve_tested()
+        r = self.issues("tested", "1", "--failed", "--note", "The missing part still fails", "--post")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("**Test result: fails**", self.posts()[0][-1])
+        i = self.entry("SKILL-001")
+        self.assertEqual(i["status"], "reported")
+        self.assertNotIn("resolved", i)
+        self.assertIn("with the fix from 0.11.0: The missing part still fails", i["body"])
+        self.assertEqual(i["github_comments"], ["https://github.com/o/r/issues/9#issuecomment-555"])
+        self.assertNotIn("SKILL-001", self.issues("fixed", "--github", state={"needs_testing": [9]}).stdout)
+
+    def test_tested_on_resolved_refused_unless_open_and_labelled(self):   # GitHub #370
+        self.resolve_tested()
+        before = self.path.read_text()
+        for state, code, why in (({"needs_testing": [9], "state": {"9": "CLOSED"}}, 2, "#9 is closed on GitHub"),
+                                 ({}, 2, "#9 is open but not labelled status:needs-testing"),
+                                 ({"needs_testing": [9], "unreadable": True}, 1, "gh can't tell whether #9")):
+            for extra in ((), ("--post",)):
+                for result in ("--ok", "--failed"):
+                    r = self.issues("tested", "1", result, "--note", "ran it", *extra, state=state)
+                    self.assertEqual(r.returncode, code, why)
+                    self.assertIn("Not posted — SKILL-001 is resolved", r.stderr)
+                    self.assertIn(why, r.stderr)
+                    self.assertEqual(r.stdout, "")
+        self.assertEqual((self.posts(), self.path.read_text()), ([], before))
+
+    def test_tested_on_resolved_by_hand_names_no_release(self):   # GitHub #370
+        self.resolve_earlier(note="**Resolution (2026-01-02):** works here")
+        r = self.issues("tested", "1", "--ok", "--note", "ran it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("fix from", r.stdout)
 
     def test_exercise_names_and_bullet(self):
         self.assertEqual(self.m.exercise_names("`patch-windows.yml --check` and `group_vars/windows.yml`, "

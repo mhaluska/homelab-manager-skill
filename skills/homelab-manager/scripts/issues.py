@@ -11,7 +11,8 @@ reported to the plugin's GitHub repository.
                                               # the result of a run that exercised a `testing` entry's fix: prints
                                               # the sanitised comment; --post (only after the user's yes) posts it
                                               # on the entry's GitHub issue, then resolves the entry (--ok) or keeps
-                                              # it open with the evidence (--failed)
+                                              # it open with the evidence (--failed); also takes a further result for
+                                              # a resolved entry while its issue is open with status:needs-testing
     issues.py report [--dry-run] [--match SKILL-002=42] [--new SKILL-003] [--keep WORD] [--force] [IDS…]
                                               # refuses (exit 5) entries that aren't English; `add` refuses
                                               # them too (exit 2): the plugin repository is English-only;
@@ -34,7 +35,8 @@ reported to the plugin's GitHub repository.
                                               # status:needs-testing becomes `testing` (not resolved), with the
                                               # release and what to exercise, until its issue closes; so does
                                               # one `fixed --apply` resolved as fixed in the installed release
-                                              # before the label came
+                                              # before the label came; resolved entries with a posted "works" result
+                                              # whose issue still has the label are listed and stay resolved
     issues.py reopen SKILL-002
     issues.py compact [--older-than DAYS] [--apply]
                                               # resolved entries (--older-than: resolved that long ago) keep their heading,
@@ -1010,32 +1012,45 @@ def exercise_names(text: str, title: str = "") -> list[str]:
                               if not re.search(r"(^|/)(group|host)_vars/", n)))   # settings, not a flow to run
 
 
-# the note `fixed --apply` leaves on an entry it resolves; a test run's resolution ("…; a test run confirmed it")
-# doesn't match: that entry was tested already
-FIXED_NOTE_RE = re.compile(r"\*\*Resolution \(\d{4}-\d{2}-\d{2}\):\*\* fixed in homelab-manager (\d+\.\d+\.\d+) "
-                           r"\(#(\d+)\)\.")
+# the note `fixed --apply` leaves on an entry it resolves ("fixed in homelab-manager X (#N)."), or the one a posted
+# "works" result leaves ("…; a test run confirmed it: URL"): release, issue number, URL of the result
+FIXED_NOTE_RE = re.compile(r"\*\*Resolution \(\d{4}-\d{2}-\d{2}\):\*\* fixed in homelab-manager (\d+\.\d+\.\d+|\?) "
+                           r"\(#(\d+)\)(?:\.|; a test run confirmed it: (\S+))")
+
+
+def fixed_note(i: dict) -> tuple[str | None, str | None] | None:
+    """(release, URL of the posted test result or None) from an entry's last resolution note (`compact` keeps the
+    notes); None when that note is not one `fixed --apply` or `tested --ok` wrote for the entry's issue."""
+    notes = [p for p in paragraphs(i.get("body") or "") if RESOLUTION_RE.match(p)]
+    m = FIXED_NOTE_RE.fullmatch(notes[-1]) if notes else None
+    if not m or i.get("github_number") != int(m.group(2)):
+        return None
+    return (None if m.group(1) == "?" else m.group(1)), m.group(3)
 
 
 def resolved_untested(items) -> list[tuple[dict, str]]:
     """[(entry, release)]: entries `fixed --apply` resolved as fixed in the installed release (their last
-    resolution note says so; `compact` keeps the notes), maybe before the maintainer asked for a test with
-    status:needs-testing (GitHub #338). Older resolutions stay: a long-open issue doesn't pull back an entry an
-    earlier release fixed."""
+    resolution note says so), maybe before the maintainer asked for a test with status:needs-testing (GitHub #338).
+    Older resolutions stay: a long-open issue doesn't pull back an entry an earlier release fixed."""
     have = vtuple(plugin_info().get("version", ""))
     out = []
     for i in items:
-        notes = [p for p in paragraphs(i.get("body") or "") if RESOLUTION_RE.match(p)]
-        m = FIXED_NOTE_RE.fullmatch(notes[-1]) if notes else None
-        if (i["status"] == "resolved" and m and i.get("github_number") == int(m.group(2))
-                and have != (0, 0, 0) and vtuple(m.group(1)) == have):
-            out.append((i, m.group(1)))
+        release, result = (fixed_note(i) if i["status"] == "resolved" else None) or (None, None)
+        if release and not result and have != (0, 0, 0) and vtuple(release) == have:
+            out.append((i, release))
     return out
+
+
+def resolved_tested(items) -> list[tuple[dict, str | None, str]]:
+    """[(entry, release, URL of the result)]: entries a posted "works" result resolved, whatever release fixed them.
+    Their issue may still wait for a test of what that run left out (GitHub #370)."""
+    return [(i, *note) for i in items if i["status"] == "resolved" and (note := fixed_note(i)) and note[1]]
 
 
 def needs_testing(items, cfg) -> set[int]:
     """Numbers of the entries' GitHub issues that are open and labelled status:needs-testing (state only)."""
     nums = {i["github_number"] for i in items if i["status"] != "resolved" and i.get("github_number")}
-    nums |= {i["github_number"] for i, _ in resolved_untested(items)}
+    nums |= {i["github_number"] for i, *_ in resolved_untested(items) + resolved_tested(items)}
     if not nums:
         return set()
     r = gh(["issue", "list", "--repo", plugin_repo(), "--state", "open", "--label", NEEDS_TESTING, "--limit", "1000",
@@ -1052,7 +1067,7 @@ def cmd_fixed(a, cfg):
     items = load(path)
     fixed = fixed_by_release(items)
     have = plugin_info().get("version", "?")
-    newer, closed, to_test = [], {}, []
+    newer, closed, to_test, more_tests = [], {}, [], []
     if not a.github:   # only GitHub knows whether a testing entry's issue closed: leave them
         fixed = [(i, v) for i, v in fixed if i["status"] != "testing"]
     if a.github:   # GitHub #317: a release the closed issue links fixed entries the CHANGELOG doesn't credit
@@ -1065,6 +1080,9 @@ def cmd_fixed(a, cfg):
         fixed = [f for f in fixed if f not in to_test]
         # GitHub #338: resolved by an earlier `fixed --apply`, before the label came: back to testing
         to_test += [(i, v) for i, v in resolved_untested(items) if i["github_number"] in label]
+        # GitHub #370: a "works" result was posted, the issue still has the label. Listed only: it also stays open
+        # until the maintainer has read the result, and `testing` would ask for the same test again
+        more_tests = [t for t in resolved_tested(items) if t[0]["github_number"] in label]
         ids = {i["id"] for i, _ in fixed + to_test}
         links: dict[int, list[str]] = {}
         for i in items:
@@ -1080,7 +1098,7 @@ def cmd_fixed(a, cfg):
                 newer.append(i)
     for i, v in fixed:
         print(f"{i['id']}  #{i['github_number']} fixed in {v}  {i['title']}")
-    if not fixed and not to_test:
+    if not fixed and not to_test and not more_tests:
         print(not_fixed_message(items, have))
     if to_test:
         print("\nFixed, but the maintainer asks for a test (open, status:needs-testing) — "
@@ -1092,6 +1110,13 @@ def cmd_fixed(a, cfg):
                             "exercise": exercise_names(bullet, i["title"])}
         how = {"testing": "already testing", "resolved": "testing (was resolved)"}.get(i["status"], "testing")
         print(f"{i['id']}  #{i['github_number']} {how}  {i['title']}\n    {testing_line(i)}")
+    if more_tests:
+        print("\nResolved here, but the issue still waits for a test (open, status:needs-testing). A \"works\" result "
+              "was posted, so --apply leaves them resolved; when a run exercises what that one left out, draft a "
+              "further result:")
+    for i, v, url in more_tests:
+        print(f"{i['id']}  #{i['github_number']} resolved (fixed in {v or '?'})  {i['title']}\n    last result: {url}\n"
+              f"    issues.py tested {i['id']} --ok|--failed --note \"what ran, what it showed\"")
     if a.github:
         ids = {i["id"] for i, _ in fixed + to_test}
         open_ = [i for i in items if i["status"] != "resolved" and i["id"] not in ids]
@@ -1154,21 +1179,29 @@ def cmd_show(a, cfg):
 
 # ---- results of a test run for a fix the maintainer asked to try (GitHub #337) ----
 
-def issue_state(num: int, cfg) -> str | None:
-    """OPEN / CLOSED of a GitHub issue; None when gh can't tell."""
-    r = gh(["issue", "view", str(num), "--repo", plugin_repo(), "--json", "state"], cfg)
+def issue_state(num: int, cfg) -> tuple[str | None, bool]:
+    """(OPEN / CLOSED, labelled status:needs-testing) of a GitHub issue; (None, False) when gh can't tell."""
+    r = gh(["issue", "view", str(num), "--repo", plugin_repo(), "--json", "state,labels"], cfg)
     if r.returncode != 0:
-        return None
+        return None, False
     try:
-        return str(json.loads(r.stdout or "{}").get("state") or "").upper() or None
+        g = json.loads(r.stdout or "{}")
+        return (str(g.get("state") or "").upper() or None,
+                NEEDS_TESTING in {str(l.get("name")) for l in g.get("labels") or [] if isinstance(l, dict)})
     except (ValueError, AttributeError):
-        return None
+        return None, False
+
+
+def fix_release(i: dict) -> str | None:
+    """The release whose fix a test result is about: the one a `testing` entry waits for, else the one the last
+    resolution note names."""
+    return (i.get("testing") or {}).get("release") or (fixed_note(i) or (None,))[0]
 
 
 def tested_text(i: dict, a, cfg, state: str | None) -> str:
     """The result comment, sanitised as `report` sanitises: a "Seen again" comment report on a closed issue for a
     failure (GitHub #280), a test result on an open one."""
-    t = i.get("testing") or {}
+    release = fix_release(i)
     have = plugin_info().get("version", "?")
     ok = bool(a.ok)
     ev = Path(a.evidence_file).read_text().strip() if a.evidence_file else ""
@@ -1177,10 +1210,10 @@ def tested_text(i: dict, a, cfg, state: str | None) -> str:
             f"- **Host:** {(a.host or '').strip() or '_not stated_'}",
             f"- **Not exercised:** {(a.untested or '').strip() or '_not stated_'}"]
     if state == "CLOSED" and not ok:
-        head = f"**Seen again {today()}** with homelab-manager {have}, testing the fix from {t.get('release') or '?'}"
+        head = f"**Seen again {today()}** with homelab-manager {have}, testing the fix from {release or '?'}"
     else:
-        head = (f"**Test result: {'works' if ok else 'fails'}** with homelab-manager {have} "
-                f"(fix from {t.get('release') or '?'})")
+        head = (f"**Test result: {'works' if ok else 'fails'}** with homelab-manager {have}"
+                + (f" (fix from {release})" if release else ""))
     text = head + "\n\n" + "\n".join(rows) + (f"\n\n### Evidence\n```\n{ev}\n```" if ev else "")
     text += (f"\n\n---\n_Posted with `issues.py tested` (local {i['id']}); host-specific details were redacted._")
     return sanitize(text, cfg)
@@ -1197,14 +1230,21 @@ def cmd_tested(a, cfg):
     if not i.get("github_number"):
         print(f"Not posted — {i['id']} has no GitHub issue to post a test result to.", file=sys.stderr)
         return 2
-    if i["status"] != "testing":
-        more = (" If its issue is open with status:needs-testing (labelled after the entry was resolved), "
-                "`issues.py fixed --github --apply` marks it testing again." if i["status"] == "resolved" else "")
+    if i["status"] not in ("testing", "resolved"):
         print(f"Not posted — {i['id']} is {i['status']}, not testing: only an entry `issues.py fixed --github "
-              "--apply` marked testing takes a test result." + more, file=sys.stderr)
+              "--apply` marked testing, or a resolved one whose issue still waits for a test, takes a test result.",
+              file=sys.stderr)
         return 2
     n = i["github_number"]
-    state = issue_state(n, cfg)
+    state, labelled = issue_state(n, cfg)
+    if i["status"] == "resolved":   # GitHub #370: a further result, only while the maintainer still asks for one
+        why = (f"gh can't tell whether #{n} still waits for a test (gh auth status?)" if state is None
+               else f"#{n} is {state.lower()} on GitHub" if state != "OPEN"
+               else f"#{n} is open but not labelled {NEEDS_TESTING}" if not labelled else None)
+        if why:
+            print(f"Not posted — {i['id']} is resolved and {why}: a resolved entry takes a further test result only "
+                  f"while its issue is open with {NEEDS_TESTING}.", file=sys.stderr)
+            return 1 if state is None else 2
     if state is None:
         if a.post:
             print(f"gh can't read #{n}: nothing posted (gh auth status?).", file=sys.stderr)
@@ -1237,22 +1277,25 @@ def cmd_tested(a, cfg):
         print(f"Not posted: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
         return 1
     url = next((w for w in (r.stdout or "").split() if COMMENT_LINK_RE.search(w)), None) or i.get("github_url")
-    t = i.get("testing") or {}
+    release = fix_release(i)
     i["reported_at"] = now_iso()
     if a.ok:
-        i["status"], i["resolved"] = "resolved", today()
+        again = i["status"] == "resolved"   # a further result: the entry keeps its date
+        if not again:
+            i["status"], i["resolved"] = "resolved", today()
         i.pop("testing", None)
-        i["body"] = (i["body"] + f"\n\n**Resolution ({today()}):** fixed in homelab-manager {t.get('release') or '?'} "
+        i["body"] = (i["body"] + f"\n\n**Resolution ({today()}):** fixed in homelab-manager {release or '?'} "
                      f"(#{n}); a test run confirmed it: {url}").strip()
-        print(f"{i['id']} → commented on #{n} {url}; resolved.")
+        print(f"{i['id']} → commented on #{n} {url}; {'stays ' if again else ''}resolved.")
     else:   # still broken with the fix: open again, and the release that claimed it never credits it again
         i["status"] = "reported"
         i.pop("testing", None)
+        i.pop("resolved", None)
         i["last_seen"], i["last_seen_version"] = today(), plugin_info().get("version", "")
         # a comment report, as #280 records them (not on a legacy entry's own issue: it would lose its plain links)
         if COMMENT_LINK_RE.search(url or "") and (seen_again or i.get("github_comments") or i.get("github_opened")):
             i["github_comments"] = list(dict.fromkeys(i.get("github_comments", []) + [url]))
-        i["body"] = (i["body"] + f"\n\n**Test failed ({today()}):** with the fix from {t.get('release') or '?'}: "
+        i["body"] = (i["body"] + f"\n\n**Test failed ({today()}):** with the fix from {release or '?'}: "
                      f"{a.note.strip()} ({url})").strip()
         print(f"{i['id']} → commented on #{n} {url}; kept open with the evidence.")
     save(path, items)
@@ -1773,8 +1816,9 @@ def main():
                         "a name, a public address or host name); secrets are always removed")
     p.add_argument("--force", action="store_true",
                    help="send although names or tokens that look site-specific are left (after the user checked)")
-    p = sp.add_parser("tested", help="the result of a run that exercised a testing entry's fix, as a comment on "
-                                     "its GitHub issue")
+    p = sp.add_parser("tested", help="the result of a run that exercised the fix of a testing entry (or of a "
+                                     "resolved one whose issue still waits for a test), as a comment on its GitHub "
+                                     "issue")
     p.add_argument("id")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--ok", action="store_true", help="the fix works: resolve the entry after posting")

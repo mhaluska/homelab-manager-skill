@@ -215,7 +215,8 @@ can also open an issue by hand with the *Problem with the skill* or *Idea for th
 
 When a fix you reported waits for a test, Claude notices when a later run exercises it. It drafts a short result
 (what ran, on what kind of host, whether it works), cleaned of site details the same way, and asks you once before
-posting it as a comment on the issue.
+posting it as a comment on the issue. If that run covered only a part, a later one can add a further result while the
+issue still asks for a test.
 
 ## Inside this repository
 
