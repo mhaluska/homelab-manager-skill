@@ -252,11 +252,19 @@ for a second run.
    location goes down). It ends by itself after `zabbix.maintenance_hours` (2, at most 24): a failed run never
    leaves alerts muted.
 3. **Gate after**: up to `zabbix_settle` seconds (600) until every agent answers and no new problem at that
-   severity started; then the window closes either way, so a broken host alerts.
-By hand: `maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours N] --name N` / `stop --name N`,
+   severity started. **Passed**: the window is shortened to end by itself after
+   `zabbix.maintenance_settle_minutes` (15; 0 = close now), never later than it would have, so problems a restart
+   raises by design ("Service has been restarted") clear without an alert. The run doesn't wait for it. Problems
+   below that severity that started since patching and are still open are listed: they alert if they outlast the
+   window, so look at any that a restart doesn't explain. **Failed**: the window closes at once, so a broken host
+   alerts (GitHub issue #365).
+By hand: `maintenance start [--hosts H…] [--groups G…] [--guests-of NODE] [--hours N] --name N` /
+`stop --name N [--settle-minutes [M]]` (without the option it closes at once; without M the configured minutes),
 `gate --phase pre|post --hosts H…`. Windows other people opened are listed, never changed.
-A run that stops before its cleanup step leaves its ended window in Zabbix (it no longer mutes anything):
-`maintenance prune` shows them, `maintenance prune --apply` deletes them.
+A settled window, and one of a run that stopped before its cleanup step, stays in Zabbix after it ended (it no
+longer mutes anything). `start` with the same name reuses it: an ended window gets only the new hosts and groups, one
+still open (also while it settles) keeps its old ones too. `maintenance prune` lists ended windows,
+`maintenance prune --apply` deletes them.
 Host windows cover only managed hosts (an inventory host or a zabbix/config.yaml `hosts:` entry, matched as `plan`
 matches them; the rest is listed with the reason). A Zabbix host neither knows yet (a Windows VM not onboarded)
 stays unmuted; `--guests-of` names such hosts with a warning. A **group window**
