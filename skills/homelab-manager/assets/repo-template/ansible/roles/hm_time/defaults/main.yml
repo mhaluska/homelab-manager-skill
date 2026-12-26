@@ -10,6 +10,10 @@ hm_time_servers: []
 # Time zone, e.g. Europe/Prague or UTC; null = not managed.
 hm_time_timezone: null
 
+# true: the hardware clock is read as UTC (`timedatectl set-local-rtc 0` where LocalRTC is yes); false = not managed.
+# Leave it off on a machine that also boots Windows.
+hm_time_rtc_utc: false
+
 # chrony settings besides the sources (used only with hm_time_servers).
 hm_time_makestep: "1.0 3"       # step the clock when it is off by more than 1 s, in the first 3 updates
 hm_time_chrony_extra: []        # more chrony.conf lines, e.g. ["allow 192.0.2.0/24"] to serve time

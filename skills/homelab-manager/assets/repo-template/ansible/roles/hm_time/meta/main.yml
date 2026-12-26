@@ -1,7 +1,7 @@
 galaxy_info:
   role_name: hm_time
   author: homelab-manager
-  description: Time zone and time synchronisation (chrony) as data
+  description: Time zone, time synchronisation (chrony) and the hardware clock's mode as data
   license: MIT
   min_ansible_version: "2.16"
   platforms:

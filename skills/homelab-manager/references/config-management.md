@@ -14,7 +14,7 @@ variables, examples, the audit findings it fixes and its risky operations):
 | users | [hm_users](../assets/repo-template/ansible/roles/hm_users/README.md) | users, groups, sudo rules, `authorized_keys`, root SSH policy | sudo, key removal |
 | packages | [hm_packages](../assets/repo-template/ansible/roles/hm_packages/README.md) | packages present/absent/pinned, repositories and keys, bootstrap packages (`epel-release`), package manager settings (`fastestmirror`) | removal |
 | services | [hm_services](../assets/repo-template/ansible/roles/hm_services/README.md) | services, systemd units and timers, cron | |
-| time | [hm_time](../assets/repo-template/ansible/roles/hm_time/README.md) | NTP servers (chrony), timezone | |
+| time | [hm_time](../assets/repo-template/ansible/roles/hm_time/README.md) | NTP servers (chrony), timezone, hardware clock in UTC (`hm_time_rtc_utc`, off by default) | |
 | resolver | [hm_resolver](../assets/repo-template/ansible/roles/hm_resolver/README.md) | DNS resolver, search domains, hosts file | |
 | kernel | [hm_kernel](../assets/repo-template/ansible/roles/hm_kernel/README.md) | sysctl, kernel modules, limits | |
 | locale | [hm_locale](../assets/repo-template/ansible/roles/hm_locale/README.md) | locale | |

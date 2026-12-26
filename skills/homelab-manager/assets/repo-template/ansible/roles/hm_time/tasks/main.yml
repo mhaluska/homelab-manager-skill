@@ -56,3 +56,7 @@
         state: started
         enabled: true
       when: not (ansible_check_mode and hm_time_package is changed)
+
+- name: Hardware clock read as UTC
+  ansible.builtin.include_tasks: rtc.yml
+  when: hm_time_rtc_utc | bool

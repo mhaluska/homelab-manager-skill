@@ -151,6 +151,85 @@ class EmptyDataTests(unittest.TestCase):
             self.assertIn("failed=0", recap)
 
 
+FAKE_TIMEDATECTL = """#!/bin/sh
+case "$1" in
+  show) [ -f "$FAKE/state" ] || { echo "Unknown operation show" >&2; exit 1; }; cat "$FAKE/state" ;;
+  *) echo "$*" >> "$FAKE/calls"; sed 's/LocalRTC=yes/LocalRTC=no/' "$FAKE/state" > "$FAKE/s"; mv "$FAKE/s" "$FAKE/state" ;;
+esac
+"""
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class HardwareClockTests(unittest.TestCase):  # GitHub issue #366
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "bin").mkdir()
+        (self.d / "bin/timedatectl").write_text(FAKE_TIMEDATECTL)
+        (self.d / "bin/timedatectl").chmod(0o755)
+
+    def play(self, *args, state=None, container=False, rtc=True):
+        """hm_time against a fake timedatectl: (output, the changing calls it got)."""
+        if state is not None:
+            (self.d / "state").write_text(state)
+        tech = ["container", "lxc"] if container else ["kvm"]
+        (self.d / "play.yml").write_text(json.dumps([{
+            "hosts": "all", "connection": "local", "gather_facts": False,
+            "vars": {"hm_time_rtc_utc": rtc, "ansible_facts": {
+                "os_family": "Debian", "distribution": "Debian", "distribution_major_version": "13",
+                "virtualization_type": tech[-1], "virtualization_tech_guest": tech}},
+            "roles": ["hm_time"]}]))
+        env = dict(os.environ, FAKE=str(self.d), PATH=f"{self.d / 'bin'}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_LOCALHOST_WARNING="false",
+                   ANSIBLE_INVENTORY_UNPARSED_WARNING="false")
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "play.yml", *args], cwd=self.d, env=env,
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-1000:])
+        calls = self.d / "calls"
+        got = calls.read_text().splitlines() if calls.exists() else []
+        calls.unlink(missing_ok=True)
+        return r.stdout, got
+
+    def test_local_rtc_is_set_to_utc_once(self):
+        local = "LocalRTC=yes\nNTPSynchronized=yes\n"
+        out, calls = self.play("--check", state=local)
+        self.assertEqual(calls, [])
+        self.assertIn("a run without --check sets it to UTC", out)
+        self.assertIn("changed=1", out)                       # config_plan.py counts it as drift
+        out, calls = self.play()
+        self.assertEqual(calls, ["set-local-rtc 0"])
+        self.assertIn("changed=1", out)
+        out, calls = self.play()                              # idempotent
+        self.assertEqual(calls, [])
+        self.assertIn("changed=0", out)
+        self.assertNotIn("skipped, ", out)
+
+    def test_left_alone_with_the_reason(self):
+        for state, kw, reason in (
+                ("LocalRTC=yes\nNTPSynchronized=no\n", {}, "not synchronised yet"),
+                ("LocalRTC=yes\nNTPSynchronized=yes\n", {"container": True}, None),
+                ("LocalRTC=yes\nNTPSynchronized=yes\n", {"rtc": False}, None),
+                ("", {}, "timedatectl is missing or does not say")):
+            with self.subTest(state=state, **kw):
+                out, calls = self.play(state=state, **kw)
+                self.assertEqual(calls, [])
+                self.assertIn("changed=0", out)
+                if reason:
+                    self.assertIn(reason, " ".join(out.split()))
+                else:
+                    self.assertNotIn("hardware clock skipped", out)
+        (self.d / "bin/timedatectl").unlink()                 # no timedatectl at all (e.g. Alpine)
+        out, calls = self.play()
+        self.assertIn("timedatectl is missing", out)
+        self.assertIn("changed=0", out)
+
+    def test_off_by_default_and_documented(self):
+        self.assertIn("\nhm_time_rtc_utc: false\n", (ROLES / "hm_time/defaults/main.yml").read_text())
+        readme = (ROLES / "hm_time/README.md").read_text()
+        self.assertIn("| `hm_time_rtc_utc` | `false` |", readme)
+        self.assertIn("Windows", readme)
+
+
 APPEND_PLAY = """- hosts: all
   connection: local
   gather_facts: false
