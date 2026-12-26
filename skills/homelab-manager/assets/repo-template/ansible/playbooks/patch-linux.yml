@@ -78,7 +78,7 @@
 # in the result; -e lxc_mask_known=true masks them so the container reports "running" (files/lxc-known-failures.sh,
 # GitHub issue #285).
 # The failure names SSSD sockets that fail because sssd.conf still lists their responder (GitHub issue #142).
-# Containers (Docker, Podman) that ran before must run again; Docker containers that are down get one
+# Containers (Docker, Podman) that ran before must run again, except those of CI jobs (GitHub issue #369); Docker containers that are down get one
 # restart of containerd and then Docker (an upgraded containerd needs it), else the host fails.
 # Compose containers (GitHub issue #342): the failure names the project, its directory and the fix (cd <dir> &&
 # docker compose up -d, or restart: unless-stopped in the compose file). patch_compose_up=true (host/group var or
@@ -391,11 +391,14 @@
       vars:
         failed_units_phase: before
 
+    # Not the containers of CI jobs: they end with their job (GitHub issue #369). The names are those tasks/ci-jobs.sh
+    # looks for.
     - name: Running containers before patching (Docker, Podman)
       ansible.builtin.shell: |
         for e in docker podman; do
           command -v "$e" >/dev/null 2>&1 || continue
-          "$e" ps --format '{{ '{{' }}.Names{{ '}}' }}' 2>/dev/null | sed "s/^/$e /"
+          "$e" ps --format '{{ '{{' }}.Names{{ '}}' }}' 2>/dev/null |
+            grep -vE '^(runner-.*-project-[0-9]+-concurrent-[0-9]+|(FORGEJO|GITEA)-ACTIONS-TASK-[0-9]+)' | sed "s/^/$e /"
         done
         true
       changed_when: false

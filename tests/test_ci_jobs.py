@@ -243,6 +243,30 @@ class PatchLinuxTests(PlaybookCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(self.h.log("a"), both * 2)
 
+    def test_containers_of_a_finished_job_are_not_expected_back(self):  # GitHub issue #369
+        play = self.plays("patch-linux.yml")[-1]
+        before = next(t for t in play["pre_tasks"] if t["name"].startswith("Running containers before patching"))
+        names = [t["name"] for t in play["post_tasks"]]
+        after = play["post_tasks"][names.index("Containers that ran before run again"):
+                                   names.index("Containers still down after restarting Docker") + 1]
+        show = {"ansible.builtin.debug": {"msg": "DOWN={{ hm_down | join(',') }}."}}
+        services = JOB.replace("build", "docker-0")
+        running = f"web gitlab-runner {JOB} {services} FORGEJO-ACTIONS-TASK-41_WORKFLOW-aa GITEA-ACTIONS-TASK-7_x"
+        self.h.host("job", containers=[running, "web gitlab-runner"])
+        self.h.host("lost", containers=[running, "gitlab-runner"])      # an ordinary container is gone: still noticed
+        code, out = self.run_play({"hosts": "all", "any_errors_fatal": False, "tasks": [before, *after, show]},
+                                  {"all": {"hosts": {h: {"ansible_connection": "local"} for h in ("job", "lost")}}},
+                                  "-e", "container_retries=0")
+        self.assertEqual(code, 0, out[-3000:])
+        self.assertIn("DOWN=.", out)
+        self.assertIn("DOWN=docker web.", out)
+        self.assertEqual((self.h.log("job"), self.h.log("lost")), ([], ["restart containerd", "restart docker"]))
+        # the names are the ones the detection looks for
+        script = SCRIPT.read_text()
+        for pattern in ("runner-.*-project-[0-9]+-concurrent-[0-9]+", "(FORGEJO|GITEA)-ACTIONS-TASK-[0-9]+"):
+            self.assertIn(pattern, script)
+            self.assertIn(pattern, before["ansible.builtin.shell"])
+
     def test_linux_host_that_cannot_be_asked(self):
         self.h.host("a")
         self.h.host("b", (10, 1, *GITLAB, UNIT))
