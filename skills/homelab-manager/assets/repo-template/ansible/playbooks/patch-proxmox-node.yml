@@ -517,6 +517,9 @@
              | map(attribute='name') | select | list }}
       when: zabbix | default(false) | bool
 
+    - name: ZFS pools with features left to enable (GitHub issue #368)
+      ansible.builtin.include_tasks: tasks/zfs-upgrade.yml
+
     # what was done only when the reboot block ran; otherwise the plan as planned_* (GitHub issue #86)
     - name: Result
       ansible.builtin.debug:
@@ -540,6 +543,7 @@
           {%- if restart_pending | default([]) and not needs_reboot | bool and not did_reboot | bool %}. No reboot is
           needed, but these services still run replaced libraries; a reboot that restarts them with the same checks
           (with the user's yes): -e reboot=always{% endif %}
+          {%- if hm_zfs_upgrade_text | default('') %}. {{ hm_zfs_upgrade_text }}{% endif %}
       vars:
         did_reboot: "{{ hm_do_reboot | bool and not ansible_check_mode }}"
         planned_migrate: "{{ by_action.migrate | default([]) | map(attribute='vmid') | list }}"

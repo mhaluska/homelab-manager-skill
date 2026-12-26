@@ -19,6 +19,7 @@ A host that failed or was unreachable gets `error` (the failing step and reason)
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
 `rtc_local_time` marks a KVM guest whose hardware clock is read as local time: it boots with a wrong time until NTP
 corrects it. Information, not a security finding: offer `hm_time_rtc_utc: true` (role hm_time).
+`zfs_upgrade` (Proxmox nodes) names pools with features left to enable: optional information too ("ZFS pool upgrades").
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
 Windows entries carry `os` (the edition, e.g. Windows Server 2022 Datacenter), `os_build`, `last_boot`,
 `reboot_pending` (Windows' own flags, named in `reboot_pending_sources`; see Windows below) besides
@@ -494,6 +495,21 @@ site (`site_<name>` group): add `--site <name>` to both scripts; the playbook ta
    `discovery/updates.json`). Not `ssh_probe.py`: it is for onboarding and reads only OS facts (a managed host by
    its inventory name when those are needed).
 6. Report: migrated, stopped/restored, still pending. Commit `discovery/pve-patch.json` and `discovery/updates.json`.
+
+### ZFS pool upgrades
+
+After a ZFS update a pool can have features that are supported but not enabled. `zpool status -x` still calls it
+healthy, so `check-updates.yml` (`zfs_upgrade`) and the result of `patch-proxmox-node.yml` name them. Nothing is wrong
+with such a pool: mention it once as optional, never as a security finding. Features `zpool upgrade` marks `(*)` are left
+out, as it doesn't enable them.
+`zpool upgrade <pool>` **can't be undone** and the skill never runs it by itself; the guard asks. Before the user decides:
+- Wait until the node has run on the new kernel without trouble for a while: an older kernel or rescue system may not
+  import the pool afterwards. `older_kernels` lists the installed ones with an older ZFS module; the version alone
+  doesn't prove a feature is missing (`zpool upgrade -v` lists what the running one supports).
+- A pool with `boot: true`: check `proxmox-boot-tool status` first. A node that boots through it reads the kernel from
+  the ESP; legacy GRUB reads the pool itself and may not boot from it after the upgrade.
+- One pool at a time, `zpool upgrade <pool>`, never `-a`; a pool that another host may have to import (disks
+  moved to a spare node) only when that host's ZFS is as new.
 
 ### LVM-thin pools
 

@@ -1,0 +1,76 @@
+# Read-only: ZFS pools whose supported features are not all enabled (GitHub issue #368). `zpool status -x` calls such
+# a pool healthy. Included by check-updates.yml and patch-proxmox-node.yml (after patching). Sets:
+#   hm_zfs_upgrade       {} (no pool to upgrade), or
+#                        pools: [{pool, boot (its bootfs is set), features: [...]}]
+#                        older_kernels: [{kernel, zfs}]: installed kernels with an older ZFS module than the running
+#                        one, which may not support the features; or error: the check itself failed
+#   hm_zfs_upgrade_text  the same as one sentence ('' for {})
+# Optional information, never a security finding. `zpool upgrade` without a pool only lists; upgrading one can't be
+# undone and is the user's decision (references/patching.md, "ZFS pool upgrades"). Features marked (*) are left out:
+# `zpool upgrade <pool>` doesn't enable them either.
+- name: ZFS pools with features left to enable (lists only)
+  ansible.builtin.shell: |
+    command -v zpool >/dev/null 2>&1 || exit 0
+    LC_ALL=C; export LC_ALL
+    list=$(zpool upgrade) || exit 1
+    pools=$(printf '%s\n' "$list" | awk '
+      /^POOL[ \t]+FEATURE/ {on = 1; next}
+      !on || /^-+$/ || /^[ \t]*$/ {next}
+      /^[^ \t]/ {if (f) print "pool|" p "|" f; p = $0; sub(/[ \t]+$/, "", p); f = ""; next}
+      $1 !~ /\(\*\)$/ {f = f (f ? "," : "") $1}
+      END {if (f) print "pool|" p "|" f}')
+    [ -n "$pools" ] || exit 0
+    printf '%s\n' "$pools"
+    zpool get -H -o name,value bootfs | awk -F '\t' '$2 != "-" {print "boot|" $1}'
+    run=$(zfs version 2>/dev/null | sed -n 's/^zfs-kmod-//p')
+    [ -n "$run" ] || exit 0
+    for d in /lib/modules/*/; do
+      k=$(basename "$d")
+      v=$(modinfo -k "$k" -F version zfs 2>/dev/null)
+      [ -n "$v" ] && [ "$v" != "$run" ] || continue
+      [ "$(printf '%s\n%s\n' "$v" "$run" | sort -V | head -n 1)" = "$v" ] && echo "kernel|$k|$v"
+    done
+    exit 0
+  register: hm_zfs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Summarise the ZFS check
+  ansible.builtin.set_fact:
+    hm_zfs_upgrade: >-
+      {%- set lines = hm_zfs.stdout_lines | default([]) | map('split', '|') | list -%}
+      {%- set boot = lines | selectattr(0, 'equalto', 'boot') | map(attribute=1) | list -%}
+      {%- set pools = [] -%}
+      {%- for l in lines if l[0] == 'pool' -%}
+        {%- set _ = pools.append({'pool': l[1], 'boot': l[1] in boot, 'features': l[2].split(',')}) -%}
+      {%- endfor -%}
+      {%- set kernels = [] -%}
+      {%- for l in lines if l[0] == 'kernel' -%}
+        {%- set _ = kernels.append({'kernel': l[1], 'zfs': l[2]}) -%}
+      {%- endfor -%}
+      {{ {'error': (hm_zfs.stderr | default('', true) or hm_zfs.msg | default('', true) or 'failed') | trim | truncate(200)}
+         if hm_zfs.rc | default(1) != 0
+         else ({'pools': pools, 'older_kernels': kernels} if pools else {}) }}
+
+- name: The ZFS check in words
+  ansible.builtin.set_fact:
+    hm_zfs_upgrade_text: "{{ hm_zfs_words | default('', true) }}"
+  vars:
+    hm_zfs_words: >-
+      {%- set z = hm_zfs_upgrade -%}
+      {%- if z.error is defined -%}
+        ZFS pool features not checked: {{ z.error }}
+      {%- elif z.pools is defined -%}
+        {%- set out = [] -%}
+        {%- for p in z.pools -%}
+          {%- set _ = out.append(p.pool ~ (' (the node boots from it)' if p.boot else '') ~ ': ' ~ p.features | join(', ')) -%}
+        {%- endfor -%}
+        {%- set old = [] -%}
+        {%- for k in z.older_kernels -%}
+          {%- set _ = old.append(k.kernel ~ ' (ZFS ' ~ k.zfs ~ ')') -%}
+        {%- endfor -%}
+        Optional: ZFS pools with features left to enable: {{ out | join('; ') }}
+        {{- ('. Installed kernels with an older ZFS module, which may not support them: ' ~ old | join(', ')) if old else '' }}
+        {{- ". zpool upgrade <pool> can't be undone: only with the user's yes" }}
+      {%- endif -%}

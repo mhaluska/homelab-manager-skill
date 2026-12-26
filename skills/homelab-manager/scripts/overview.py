@@ -1840,6 +1840,24 @@ def audit_links(cfg: dict, root: Path) -> list[str]:
     return [f"[latest security audit](docs/{dated[-1].name})"] if dated else []
 
 
+def zfs_upgrade_lines(upd: dict) -> list[str]:
+    """A list line per Proxmox node whose pools have features left to enable, or whose check failed (updates.json
+    zfs_upgrade: host output, so escaped)."""
+    out = []
+    for h, d in sorted(upd.items()):
+        z = d.get("zfs_upgrade")
+        if not isinstance(z, dict) or not z:
+            continue
+        if z.get("error"):
+            out.append(f"- {cell(h)}: not checked ({cell(z['error'])})")
+            continue
+        pools = "; ".join(f"{cell(p.get('pool'))}{' (the node boots from it)' if p.get('boot') else ''}: "
+                          + ", ".join(cell(f) for f in p.get("features") or []) for p in z.get("pools") or [])
+        old = ", ".join(f"{cell(k.get('kernel'))} (ZFS {cell(k.get('zfs'))})" for k in z.get("older_kernels") or [])
+        out.append(f"- {cell(h)}: {pools}" + (f". Installed kernels that may not support them: {old}" if old else ""))
+    return out
+
+
 def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]) -> list[str]:
     """Updates of every host that matters (GitHub issue #95): Proxmox nodes and critical hosts always, the rest
     when something is pending; inventory hosts without update data named; BMC, RouterOS, drift."""
@@ -1876,6 +1894,10 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
         if rtc:   # GitHub issue #366
             out += ["", "Hardware clock read as local time (information; a KVM guest's is UTC, so its time is wrong at boot "
                     "until NTP corrects it; `hm_time_rtc_utc: true` sets it): " + ", ".join(cell(h) for h in rtc) + "."]
+        zfs = zfs_upgrade_lines(upd)
+        if zfs:   # GitHub issue #368
+            out += ["", "ZFS pools with features left to enable (optional; `zpool upgrade <pool>` can't be undone, "
+                    "references/patching.md):", ""] + zfs
         missing = sorted(h for h in important if h not in upd)
         if managed:
             nocheck = sorted(h for h, v in managed.items() if h not in upd

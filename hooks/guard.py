@@ -2544,9 +2544,9 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 # tests/test_guard.py checks that every entry still matches the template; after reviewing a changed file again, put
 # its new hash here (the test failure prints it).
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
-    "2fd32a0825790921c79e3d079b2f8923024ceb22b372b3890948ba8f5761cee9": "playbooks/check-updates.yml",
+    "e1ea2e3da70244f72a6bc992c6194af953e27e0fced8886c99b3599bd943b748": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
-    "d3683d09fefff380be6402ff64f44d8621d6cb48cc86738279f0e0aa87999be6": "playbooks/patch-proxmox-node.yml",
+    "fbd6fb910233248b4a5a474536a219289c1241d7fd0cdeeb3d05239c2bfaecec": "playbooks/patch-proxmox-node.yml",
     "35902880d0b9ea7a431bbd2ac514d2bd618dd40f05ac1fd4f20f33adda6ea554": "playbooks/patch-windows.yml",
     "db35f7149681ce1e16b1a7b42d1ba88cca04f353f15a1a2352d99514a6a8cf27": "playbooks/qnap-containers.yml",
     "0ae69e596455a125597ea8d6818fe6ae4472b2dd64514d2e6631c3aaddf0c4e8": "playbooks/routeros-api-setup.yml",
@@ -2561,6 +2561,8 @@ REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "d244de8969af71cd4b262ce6258add917d9637773b8fecc380b73bb1e94d1dfe": "playbooks/tasks/python-package.yml",
     "3e38ab7c7a1bacef2f11feed2cd6dfa57a57494997160a49ccc71c2c2fd46fec": "playbooks/tasks/restart-check.yml",
     "334310c759501ab601e083f5ee6fc5a6fc5055d870bf10209e267f8968188a8c": "playbooks/tasks/zabbix.yml",
+    # one shell task that reads: `zpool upgrade` (no argument: lists), `zpool get`, `zfs version`, `modinfo -F version`
+    "0f3bbe876570cdc055fa40f363cfbe355d7718dad7078345987fbac9ff7c6250": "playbooks/tasks/zfs-upgrade.yml",
     # win_shell reading four registry keys and LastBootUpTime (Get-ItemProperty, Test-Path, Get-CimInstance)
     "d541f63be1c9a47a0ce7080e431be60595a5f0c3644125a0618eeda039543643": "playbooks/tasks/win-reboot-pending.yml",
     # two check_mode: false reads: `ufw status`, and the agent packages with their status and version (dpkg-query/rpm)
