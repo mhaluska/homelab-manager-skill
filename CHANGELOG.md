@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.90.1 — 2026-12-26
 
 Patching a host with a CI runner no longer cuts off a job or fails because of one that has finished.
 
