@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.90.0 — 2026-12-26
 
 Patch runs get quieter and safer: they wait for running CI jobs, restart alerts no longer page you, and you hear about
 ZFS upgrades and wrong hardware clocks. A blocked network scan no longer marks running devices as missing.
