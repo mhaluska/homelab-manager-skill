@@ -32,6 +32,11 @@
 # fails the run only at the end, after the guests are back.
 # After the reboot it waits for Proxmox's own onboot start (pve-guests) to finish, up to pve_guests_timeout
 # seconds (default 1800), before it starts the stopped guests that did not come up by themselves.
+# CI runners (GitHub issue #367, tasks/ci-jobs.yml): a reboot run waits until no CI job runs on the guests it stops,
+# keeps until the reboot or restarts (LXC migration), matched by name or proxmox_vmid to the inventory's Linux hosts,
+# and stops their idle runners; -e ci_jobs_timeout (default 1800 s) stops the run before anything moves or stops,
+# naming the jobs, -e ci_jobs=ignore (the user's yes) skips it. Live-migrated VMs keep running and aren't asked.
+# Containers that go back to the node are asked again; after the time limit they go back anyway, with a warning.
 # The Proxmox node name defaults to the inventory short name; set proxmox_node_name if it differs.
 # -e zabbix=true -e hm_scripts=$HM/scripts (under `with_secrets.py zabbix-rw -- …`, tasks/zabbix.yml, GitHub issue
 # #169): no open Zabbix problem at zabbix.patch_gate_severity on the node before the upgrade; a reboot run puts the
@@ -64,6 +69,25 @@
     plan_keep: "{{ plan.keep_running | default([]) }}"
     plan_running: "{{ plan.guests | selectattr('status', 'equalto', 'running') | map(attribute='vmid') | list }}"
     by_action: "{{ plan.guests | groupby('action') | items2dict(key_name=0, value_name=1) }}"
+    # guests whose CI jobs the reboot run would kill, '<name> (<vmid>)' → inventory host, '' for none (GitHub issue
+    # #367). VMIDs and names repeat across sites: only this node's site counts (no site_<name> group: the default)
+    hm_ci_guests: >-
+      {%- set out = {} -%}
+      {%- for g in plan.guests if g.status == 'running' and (g.action in ['stop', 'keep']
+                                  or (g.type == 'lxc' and g.action in ['migrate', 'ha'])) -%}
+        {%- set ns = namespace(host='') -%}
+        {%- for h in groups['all'] if not ns.host -%}
+          {%- set hv = hostvars[h] -%}
+          {%- set site = hv.group_names | select('match', '^site_') | map('regex_replace', '^site_', '') | first | default('') -%}
+          {%- if (hv.proxmox_vmid | default(hv.inventory_hostname_short)) | string in [g.vmid | string, g.name | default('', true)]
+                 and (site in [hm_site, plan_site] if site else (not hm_site or plan.default_site | default(false))) -%}
+            {%- set ns.host = h -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set _ = out.update({(g.name | default('?', true)) ~ ' (' ~ g.vmid ~ ')': ns.host}) -%}
+      {%- endfor -%}
+      {{ out }}
+    hm_ci_not_linux: "{{ groups['windows'] | default([]) + groups['appliances'] | default([]) + groups['qnap'] | default([]) }}"
     # start one guest unless it runs; a guest that another start (onboot, HA) brought up meanwhile makes
     # `start` fail with "already running": a guest that runs within 30 s counts as started (GitHub issue #141)
     hm_start_guest: |
@@ -88,6 +112,11 @@
       ansible.builtin.assert:
         that: reboot in ['never', 'if_required', 'always']
         fail_msg: "reboot must be never, if_required or always (got {{ reboot }})."
+
+    - name: ci_jobs is wait or ignore
+      ansible.builtin.assert:
+        that: ci_jobs | default('wait') in ['wait', 'ignore']
+        fail_msg: "ci_jobs={{ ci_jobs | default('wait') }}: use wait or ignore."
 
     - name: A plan exists for this node
       ansible.builtin.assert:
@@ -286,6 +315,20 @@
           loop_control:
             label: "{{ item.item.vg_name }}/{{ item.item.lv_name }}"
 
+    # GitHub issue #367: the long wait comes before the maintenance window opens; nothing is stopped yet
+    - name: Wait for CI jobs running on the guests that go down (ci_jobs=wait)
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: wait
+        ci_hosts: "{{ hm_ci_guests.values() | select | reject('in', hm_ci_not_linux) | unique | list }}"
+        ci_unchecked: >-
+          {%- set out = {} -%}
+          {%- for g, h in hm_ci_guests.items() if not h or h in hm_ci_not_linux -%}
+            {%- set _ = out.update({g: 'not a Linux host' if h else 'not in the inventory'}) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: hm_do_reboot | bool and ci_jobs | default('wait') != 'ignore' and not ansible_check_mode
+
     - name: Zabbix maintenance window for the node and the guests it moves or stops (zabbix=true)
       ansible.builtin.include_tasks: tasks/zabbix.yml
       vars:
@@ -331,6 +374,13 @@
     - name: Move guests off, reboot, bring them back
       when: hm_do_reboot | bool and not ansible_check_mode
       block:
+        - name: Stop the idle CI runners on those guests (a job that started meanwhile is waited for)
+          ansible.builtin.include_tasks: tasks/ci-jobs.yml
+          vars:
+            ci_phase: stop
+            ci_hosts: "{{ hm_ci | dict2items | selectattr('value.runner') | map(attribute='key') | list }}"
+          when: ci_jobs | default('wait') != 'ignore'
+
         - name: HA node maintenance on (HA moves its guests away)
           ansible.builtin.command: ha-manager crm-command node-maintenance enable {{ pve_node }}
           when: by_action.ha | default([]) | length > 0
@@ -477,6 +527,23 @@
             hm_guest_cmd: "{{ 'qm' if item.type == 'vm' else 'pct' }}"
             hm_guest_id: "{{ item.vmid }}"
 
+        # Their runners started with the first migration and may have taken jobs since. The run goes on after the
+        # time limit: stopping here would leave HA maintenance on and the guests away from their node
+        - name: Wait for CI jobs on the containers that go back (another restart)
+          ansible.builtin.include_tasks: tasks/ci-jobs.yml
+          vars:
+            ci_phase: stop
+            ci_on_timeout: go_on
+            ci_hosts: >-
+              {%- set out = [] -%}
+              {%- for g in by_action.ha | default([]) + (by_action.migrate | default([]) if migrate_back | bool else [])
+                  if g.type == 'lxc' -%}
+                {%- set h = hm_ci_guests[(g.name | default('?', true)) ~ ' (' ~ g.vmid ~ ')'] | default('') -%}
+                {%- if h and hm_ci[h].runner | default(false) -%}{%- set _ = out.append(h) -%}{%- endif -%}
+              {%- endfor -%}
+              {{ out }}
+          when: ci_jobs | default('wait') != 'ignore'
+
         - name: HA node maintenance off (HA brings its guests back)
           ansible.builtin.command: ha-manager crm-command node-maintenance disable {{ pve_node }}
           when: by_action.ha | default([]) | length > 0
@@ -490,6 +557,17 @@
           vars:
             src: "{{ guest.target }}"
             dst: "{{ pve_node }}"
+
+        - name: Every guest restarted, and its CI runner with it
+          ansible.builtin.set_fact:
+            hm_ci_stopped: {}
+      always:
+        # a run that failed on the way: guests that never went down have their runner stopped
+        - name: Start the stopped CI runners again (the run failed)
+          ansible.builtin.include_tasks: tasks/ci-jobs.yml
+          vars:
+            ci_phase: start
+          when: hm_ci_stopped | default({}) | length > 0
 
   post_tasks:
     - name: Guests after patching
