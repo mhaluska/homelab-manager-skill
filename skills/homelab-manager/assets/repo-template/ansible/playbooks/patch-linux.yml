@@ -39,10 +39,12 @@
 # guests lxc_reboot_timeout) for shutdown and boot together, and a host var pre_reboot_command (a shell command
 # run with sudo right before the reboot, e.g. `k0s stop` on single-node Kubernetes) makes the shutdown clean; it
 # runs only when the host really reboots, and a failure stops the run before the reboot.
-# CI runners (GitHub issue #367, tasks/ci-jobs.yml): right before a reboot the run waits until no CI job runs on the
-# host (GitLab, GitHub Actions, Forgejo, Gitea; ci_jobs_timeout, default 1800 s) and stops the idle runner service, so
-# that it takes no new job; the boot starts it again. When the time is up the run stops before the reboot and names
-# the jobs. ci_jobs=ignore (the user's yes) reboots without looking.
+# CI runners (GitHub issue #367, tasks/ci-jobs.yml): on a host with updates to install, and again right before a
+# reboot, the run waits until no CI job runs on the host (GitLab, GitHub Actions, Forgejo, Gitea; ci_jobs_timeout,
+# default 1800 s) and stops the idle runner service, so that it takes no new job: an upgrade of Docker, containerd or
+# the runner restarts it and kills the job, as a reboot does. The boot starts the runner again, or the run does when
+# the host doesn't reboot. When the time is up the run stops before the update (or the reboot) and names the jobs.
+# ci_jobs=ignore (the user's yes) goes on without looking.
 # snapshot=true: first checks that every target can be snapshotted (pve_snapshot.py / lxd_snapshot.py check)
 # and refuses otherwise, before anything is snapshotted or patched; -e snapshot_missing=skip patches those
 # without one. Hosts with the host var lxd_host are LXD/Incus instances (e.g. on a NAS): lxd_snapshot.py.
@@ -449,36 +451,93 @@
       loop: "{{ patch_exclude | default([]) | select('in', ansible_facts.packages | default({})) | list }}"
       when: ansible_facts.os_family == "Debian"
 
-    - name: Update (RHEL family)
-      ansible.builtin.dnf:
+    # GitHub issue #367: packages restart Docker, containerd and the runner itself, which kills a running job. Only
+    # hosts with a runner are asked whether they have updates (a dry run), and only those with updates wait.
+    - name: CI runners on this host (tasks/ci-jobs.sh)
+      ansible.builtin.script: tasks/ci-jobs.sh check
+      register: hm_ci_look
+      changed_when: false
+      failed_when: false
+      when: ci_jobs | default('wait') != 'ignore' and not ansible_check_mode
+
+    - name: Package lists before the dry run (Debian family with a CI runner)
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+      when: hm_ci_look.stdout | default('') | trim | length > 0 and ansible_facts.os_family == "Debian"
+
+    - name: Updates to install? (Debian family with a CI runner, dry run)
+      ansible.builtin.apt:
+        upgrade: "{{ 'yes' if security_only | bool else 'dist' }}"
+      check_mode: true
+      register: hm_ci_due_deb
+      when: hm_ci_look.stdout | default('') | trim | length > 0 and ansible_facts.os_family == "Debian"
+
+    - name: Updates to install? (RHEL family with a CI runner, dry run)
+      ansible.builtin.dnf: &hm_dnf_update
         name: "*"
         state: latest
         security: "{{ security_only | bool }}"
         update_only: true
         exclude: "{{ patch_exclude | default([]) }}"
-      when: ansible_facts.os_family == "RedHat"
-      register: upd_rh
+      check_mode: true
+      register: hm_ci_due_rh
+      when: hm_ci_look.stdout | default('') | trim | length > 0 and ansible_facts.os_family == "RedHat"
 
-    - name: Update (Debian family)
-      ansible.builtin.apt:
-        upgrade: "{{ 'yes' if security_only | bool else 'dist' }}"
-        update_cache: true
-      environment:
-        NEEDRESTART_MODE: a
-      when: ansible_facts.os_family == "Debian"
-      register: upd_deb
+    - name: Wait for running CI jobs before the update, then stop the idle runners (ci_jobs=wait)
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: stop
+        ci_before: the update
+      when: hm_ci_due_deb is changed or hm_ci_due_rh is changed
 
-    - name: Reboot required, services still running replaced code
-      ansible.builtin.include_tasks: tasks/restart-check.yml
+    # A failure is judged after the block, when the CI runners of the whole batch run again
+    - name: Update
+      block:
+        - name: Update (RHEL family)
+          ansible.builtin.dnf: *hm_dnf_update
+          when: ansible_facts.os_family == "RedHat"
+          register: upd_rh
 
-    # Before the reboot decision (GitHub issue #199): what a restart can't fix is what reboot_on_stale_services
-    # reboots for. A host that reboots anyway (kernel, flag, reboot=always) skips the restarts.
-    - name: Restart services still running replaced code (only with restart_services=true)
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        state: restarted
-      loop: "{{ restart_pending | difference(restart_exclude) }}"
-      when: restart_services | bool and not (reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool))
+        - name: Update (Debian family)
+          ansible.builtin.apt:
+            upgrade: "{{ 'yes' if security_only | bool else 'dist' }}"
+            update_cache: true
+          environment:
+            NEEDRESTART_MODE: a
+          when: ansible_facts.os_family == "Debian"
+          register: upd_deb
+
+        - name: Reboot required, services still running replaced code
+          ansible.builtin.include_tasks: tasks/restart-check.yml
+
+        # Before the reboot decision (GitHub issue #199): what a restart can't fix is what reboot_on_stale_services
+        # reboots for. A host that reboots anyway (kernel, flag, reboot=always) skips the restarts.
+        - name: Restart services still running replaced code (only with restart_services=true)
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: restarted
+          loop: "{{ restart_pending | difference(restart_exclude) }}"
+          when: restart_services | bool and not (reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool))
+      rescue:   # any_errors_fatal brings the batch's other hosts here too: only the one that failed has a failed task
+        - name: What failed
+          ansible.builtin.set_fact:
+            hm_update_failed: >-
+              {{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('', true)
+                 or ansible_failed_result.stderr | default('', true) or 'failed' }}
+          when: ansible_failed_task is defined
+
+    - name: The update failed on a host of the batch — start the CI runners again
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: start
+      when: hm_ci_stopped | default({}) | length > 0 and ansible_play_batch | map('extract', hostvars)
+        | selectattr('hm_update_failed', 'defined') | list | length > 0
+
+    - name: The update worked
+      ansible.builtin.fail:
+        msg: "{{ hm_update_failed }}"
+      when: hm_update_failed is defined
 
     - name: Services left to restart, and whether and why to reboot
       ansible.builtin.set_fact:
@@ -493,11 +552,19 @@
           {{ restart_pending if reboot == 'always' or (reboot == 'if_required' and needs_reboot | bool)
              else (restart_pending | intersect(restart_exclude) if restart_services | bool else restart_pending) }}
 
-    # GitHub issue #367: only on hosts that really reboot now
+    - name: No reboot — start the CI runners again
+      ansible.builtin.include_tasks: tasks/ci-jobs.yml
+      vars:
+        ci_phase: start
+      when: hm_ci_stopped | default({}) | length > 0 and hm_reboot_why | length == 0
+
+    # GitHub issue #367: only on hosts that really reboot now. Also after the wait before the update: a host without
+    # updates had none, and an upgrade of the runner's package starts the runner again
     - name: Wait for running CI jobs, then stop the idle runners (ci_jobs=wait)
       ansible.builtin.include_tasks: tasks/ci-jobs.yml
       vars:
         ci_phase: stop
+        ci_stopped_before: "{{ hm_ci_stopped | default({}) }}"
       when: hm_reboot_why | length > 0 and ci_jobs | default('wait') != 'ignore' and not ansible_check_mode
 
     # judged two tasks later, after the CI runners of the whole batch run again: none of its hosts reboots then

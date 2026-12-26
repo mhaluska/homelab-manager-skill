@@ -3,16 +3,20 @@
 # tasks/ci-jobs.sh finds the runners and jobs (GitLab, GitHub Actions, Forgejo, Gitea) and says what it can't see.
 #   ci_phase: wait   wait until no job runs; changes nothing
 #   ci_phase: stop   the same, then stop the idle runner services (enabled systemd units only), so that they take
-#                    no new job; the boot starts them again
+#                    no new job; the boot starts them again. A GitLab runner is asked to finish first and counts as a
+#                    job until it has (tasks/ci-jobs.sh)
 #   ci_phase: start  start again what `stop` stopped: the reboot didn't happen
 # ci_hosts: the inventory hosts to look at (default: this host; Proxmox guests are asked through delegation).
 # ci_unchecked: {name: why} of guests that can't be asked. Neither those nor an unreachable guest fail the run; a
 # host that can't look at itself does.
 # ci_on_timeout: fail (default) or go_on (after a warning).
+# ci_before: what waits for the jobs, for the messages (default: the reboot; patch-linux.yml: the update).
+# ci_stopped_before: hm_ci_stopped of an earlier `stop` whose runners are still to be started again.
 # The callers don't include this file in --check (nothing goes down then) or with -e ci_jobs=ignore (the user's yes).
 # -e ci_jobs_timeout=<seconds> (default 1800): how long to wait. When it passes, the runners stopped so far are
-# started again (in the whole batch) and the run fails, naming the jobs, before anything goes down.
-# A runner that takes a job in the moment between the last look and the stop (well under a second) still loses it.
+# started again (in the whole batch) and the run fails, naming the jobs, before anything goes down. A GitLab runner
+# that was asked to finish and still works comes back by itself (Restart=always).
+# A runner other than GitLab's that takes a job in the moment between the last look and the stop (well under a second) still loses it.
 # Sets hm_ci {host: {jobs, stopped, notes, runner, unchecked, blocks}} and hm_ci_stopped {host: [units]}.
 - name: CI jobs before the reboot
   when: ci_phase != 'start'
@@ -80,8 +84,10 @@
       ansible.builtin.set_fact:
         hm_ci: "{{ hm_ci_now }}"
         hm_ci_stopped: >-
-          {%- set out = {} -%}
-          {%- for h, v in hm_ci_now.items() if v.stopped -%}{%- set _ = out.update({h: v.stopped}) -%}{%- endfor -%}
+          {%- set out = dict(ci_stopped_before | default({})) -%}
+          {%- for h, v in hm_ci_now.items() if v.stopped -%}
+            {%- set _ = out.update({h: (out.get(h, []) + v.stopped) | unique}) -%}
+          {%- endfor -%}
           {{ out }}
 
     - name: CI runners before the reboot
@@ -92,7 +98,8 @@
           {%- set out = [] -%}
           {%- for h, v in hm_ci.items() -%}
             {%- if v.stopped -%}{%- set _ = out.append(h ~ ': no job runs, stopped ' ~ v.stopped | join(', ')
-                                                       ~ ' until the boot') -%}{%- endif -%}
+                                                       ~ (' until the host is updated' if ci_before | default('') == 'the update'
+                                                          else ' until the boot')) -%}{%- endif -%}
             {%- for n in v.notes -%}{%- set _ = out.append(h ~ ': ' ~ n) -%}{%- endfor -%}
             {%- if v.jobs and ci_on_timeout | default('fail') == 'go_on' -%}
               {%- set _ = out.append(h ~ ': still running after the time limit, and lost now: ' ~ v.jobs | join(', ')) -%}
@@ -142,13 +149,14 @@
   ansible.builtin.fail:
     msg: >-
       Can't tell whether CI jobs run here ({{ hm_ci[inventory_hostname].unchecked }}), so nothing was rebooted.
-      Reboot without looking: -e ci_jobs=ignore (the user's yes).
+      Go on without looking: -e ci_jobs=ignore (the user's yes).
   when: ci_phase != 'start' and (hm_ci[inventory_hostname] | default({})).unchecked | default('') != ''
 
 - name: No CI job runs
   ansible.builtin.fail:
     msg: >-
-      CI jobs still run after {{ ci_jobs_timeout | default(1800) }} seconds, so nothing was stopped or rebooted:
+      CI jobs still run after {{ ci_jobs_timeout | default(1800) }} seconds, so nothing was {{ 'updated' if ci_before | default('') == 'the update'
+      else 'stopped' }} or rebooted:
       {% for h in hm_ci if hm_ci[h].jobs %}{{ h }}: {{ hm_ci[h].jobs | join(', ') }}{{ '; ' if not loop.last }}{% endfor %}.
       Run it again when they are done (a runner that always has jobs: pause it in GitLab or Gitea first), wait
       longer with -e ci_jobs_timeout=<seconds>, or lose these jobs with -e ci_jobs=ignore (the user's yes).
