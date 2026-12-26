@@ -2546,7 +2546,7 @@ PLAYBOOK_SCAN_LIMIT = 400   # files; more and the playbook is not judged check-s
 REVIEWED_CHECK_MODE_READS: dict[str, str] = {
     "e1ea2e3da70244f72a6bc992c6194af953e27e0fced8886c99b3599bd943b748": "playbooks/check-updates.yml",
     "52da977672b3a7f0e22a1da7c1f3c219c62a51cf6fa5e7ba83673e4827857189": "playbooks/docker-containers.yml",
-    "fbd6fb910233248b4a5a474536a219289c1241d7fd0cdeeb3d05239c2bfaecec": "playbooks/patch-proxmox-node.yml",
+    "df1650dd2771461318fb6b88d4ee7a68630356c835fc56225ad8e44b4240af1f": "playbooks/patch-proxmox-node.yml",
     "35902880d0b9ea7a431bbd2ac514d2bd618dd40f05ac1fd4f20f33adda6ea554": "playbooks/patch-windows.yml",
     "db35f7149681ce1e16b1a7b42d1ba88cca04f353f15a1a2352d99514a6a8cf27": "playbooks/qnap-containers.yml",
     "0ae69e596455a125597ea8d6818fe6ae4472b2dd64514d2e6631c3aaddf0c4e8": "playbooks/routeros-api-setup.yml",
