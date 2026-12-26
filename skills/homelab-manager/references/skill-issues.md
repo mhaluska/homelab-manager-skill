@@ -30,16 +30,19 @@ SKILL.md §6 says when to note one. This is how: `python3 $HM/scripts/issues.py 
   playbooks that line names (`list` shows them, `show ID` the line). It stays `testing` while the issue is open and
   resolves once it closes; `fixed` without `--github` leaves it alone. An entry an earlier `fixed --apply` resolved
   as fixed in the installed release, before the label came, goes back to `testing` the same way (its resolution
-  note stays); older resolutions stay resolved.
-- **After a run, check `testing` entries yourself** (`issues.py list --status testing`): one matches when the run
+  note stays); older resolutions stay resolved. `fixed --github` also lists resolved entries with a posted "works"
+  result whose issue still has the label, whatever release fixed them; `--apply` leaves those resolved.
+- **After a run, check `testing` entries yourself** (`issues.py list --status testing`), and the resolved ones
+  `fixed --github` lists as still waiting (a run that covers what their last result left out): one matches when the run
   exercised the script, playbook or flow its CHANGELOG line or title names, on a host it applies to; decide the match
   yourself, don't ask. Then draft the result: `issues.py tested ID --ok|--failed --note "what ran (playbook, mode)
   and what it showed" --host "kind of host, e.g. Debian 13 VM" --untested "what the run did not cover"`
   (`--evidence-file F` for a failure's log). It prints the comment, sanitised as `report` is (exit 6: names or tokens
   left, `--keep`/`--force` as there; exit 5: not English), and posts nothing. Show it and ask the user **once**
   whether to post it (the repository is public; a comment can't really be taken back). On their yes re-run with
-  `--post`: `--ok` resolves the entry; `--failed` keeps it open with the evidence, and on an issue already closed goes
-  in as a "Seen again" comment report. Never label or close the issue: the comment is the maintainer's signal.
-  Refused (exit 2): an entry without a GitHub issue or not `testing`. A partial run (`--check` only, one host of
-  several) is still a result: say what it left out in `--untested`.
+  `--post`: `--ok` resolves the entry; `--failed` keeps it open with the evidence (a resolved one is open again), and
+  for a `testing` entry whose issue is already closed goes in as a "Seen again" comment report. Never label or close
+  the issue: the comment is the maintainer's signal. Refused (exit 2): an entry without a GitHub issue, one still open
+  or reported, and a resolved one unless its issue is open with `status:needs-testing` (exit 1: gh can't read it). A
+  partial run (`--check` only, one host of several) is still a result: say what it left out in `--untested`.
   `compact [--older-than DAYS] [--apply]` moves resolved entries' details to `docs/skill-issues-archive.md` (stubs stay).
