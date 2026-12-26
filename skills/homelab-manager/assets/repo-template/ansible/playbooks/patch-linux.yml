@@ -11,7 +11,7 @@
 # zabbix=true (GitHub issue #169, tasks/zabbix.yml): each host must have no open Zabbix problem at
 # zabbix.patch_gate_severity or above before it is touched (-e zabbix_gate=ignore after the user's yes), is in a
 # maintenance window while it is patched (it ends by itself), and must come back with its agent answering and no
-# new problem before the next host; the window closes either way.
+# new problem before the next host; the window then ends by itself after a settle time, or at once when that fails.
 # Free space first (GitHub issue #57): before any host is snapshotted or patched, every target needs
 # patch_min_free_mb (default 500) free on / and /var and patch_min_free_boot_mb (default 100) on a separate
 # /boot, else the run stops listing them: a full disk would fail one host's update mid-batch and leave the
