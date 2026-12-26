@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+Patch runs get quieter and safer: they wait for running CI jobs, restart alerts no longer page you, and you hear about
+ZFS upgrades and wrong hardware clocks. A blocked network scan no longer marks running devices as missing.
+
+### New
+- **Reboots wait for running CI jobs.** Before a patch run reboots a host, or shuts down or restarts Proxmox guests,
+  it waits until their GitLab, GitHub Actions, Forgejo or Gitea runners are idle and stops them until the boot. After
+  30 minutes (`-e ci_jobs_timeout`) it stops with the jobs named, before anything goes down; `-e ci_jobs=ignore`
+  reboots anyway. ([#367](https://github.com/mhaluska/homelab-manager-skill/issues/367))
+- **You hear about ZFS pools with features left to enable.** `check-updates.yml` and `patch-proxmox-node.yml` name them
+  as optional information, with whether the node boots from the pool and which installed kernels have an older ZFS.
+  ([#368](https://github.com/mhaluska/homelab-manager-skill/issues/368))
+- **Linux VMs can start with the right time.** `hm_time_rtc_utc: true` (role `hm_time`, off by default) switches a
+  hardware clock read as local time to UTC, so a VM from an old install no longer boots with a wrong clock.
+  `check-updates.yml` names the VMs it would help. Leave it off on a machine that also boots Windows.
+  ([#366](https://github.com/mhaluska/homelab-manager-skill/issues/366))
+
+### Improved
+- **Restart notices after patching no longer page you.** With `-e zabbix=true`, a host that passes its health check
+  keeps its maintenance window for another 15 minutes (`zabbix.maintenance_settle_minutes`, 0 = close at once). The run
+  doesn't wait and lists lower-severity problems still open; a failed check still closes the window at once.
+  ([#365](https://github.com/mhaluska/homelab-manager-skill/issues/365))
+
+### Fixed
+- **A blocked network segment no longer makes its devices look missing.** When macOS blocked the Mac's own segment
+  during a `nmap_scan.py --site` sweep of several ranges, nothing said so and its devices were marked missing. Each
+  range is now judged on its own, and the output names the blocked one. ([#364](https://github.com/mhaluska/homelab-manager-skill/issues/364))
+- **Enabling ZFS pool features asks first.** `zpool upgrade <pool>`, `zpool upgrade -a` and `zpool set feature@…` can't
+  be undone, but ran without a question. ([#368](https://github.com/mhaluska/homelab-manager-skill/issues/368))
+
 ## 0.89.0 — 2026-12-23
 
 Zabbix host macros can be changed and removed again, and you now learn when a changed discovery filter really takes
