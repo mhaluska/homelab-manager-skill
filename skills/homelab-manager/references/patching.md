@@ -17,6 +17,8 @@ A reboot is due when a newer kernel than the running one is installed (plain Deb
 services whose processes still map deleted binaries or libraries: they run the old (maybe vulnerable) code.
 A host that failed or was unreachable gets `error` (the failing step and reason) and `last_ok_at` instead of
 counts; the play's last task lists them. They are findings too: report them in the table. Commit the JSON.
+`rtc_local_time` marks a KVM guest whose hardware clock is read as local time: it boots with a wrong time until NTP
+corrects it. Information, not a security finding: offer `hm_time_rtc_utc: true` (role hm_time).
 QNAP NAS entries carry `firmware` and `apps` instead of package counts (references/windows-appliances.md, QNAP NAS).
 Windows entries carry `os` (the edition, e.g. Windows Server 2022 Datacenter), `os_build`, `last_boot`,
 `reboot_pending` (Windows' own flags, named in `reboot_pending_sources`; see Windows below) besides

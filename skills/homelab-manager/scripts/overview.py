@@ -1872,6 +1872,10 @@ def health(cfg: dict, root: Path, docs: dict, managed: dict, warnings: list[str]
                                   reboot(upd[h]), checked(upd[h]),
                                   upd[h].get("error") or ("up to date" if h not in pending else "updates pending")]
                                  for h in show])
+        rtc = sorted(h for h, d in upd.items() if d.get("rtc_local_time"))
+        if rtc:   # GitHub issue #366
+            out += ["", "Hardware clock read as local time (information; a KVM guest's is UTC, so its time is wrong at boot "
+                    "until NTP corrects it; `hm_time_rtc_utc: true` sets it): " + ", ".join(cell(h) for h in rtc) + "."]
         missing = sorted(h for h in important if h not in upd)
         if managed:
             nocheck = sorted(h for h, v in managed.items() if h not in upd
